@@ -1,0 +1,33 @@
+# 文档目录
+
+文档按开发流程环节分文件夹，编号即阅读顺序。每个环节先读“规范 / 定稿”，再按需看提案与评审。
+
+| 文件夹 | 环节 | 放什么 |
+| --- | --- | --- |
+| [00-workflow](00-workflow/) | 协作流程 | 角色分工、每张单的流程、发布审批，Agent 分支、提交、PR 规则 |
+| [01-requirements](01-requirements/) | 需求与规划 | 项目 spec、User Stories、路线图；数据报告放 `data-reports/` |
+| `02-design` | 方案设计 | 各方向的设计提案、合成方案与设计稿；按 `frontend/`、`backend/` 等方向分 |
+| `03-specs` | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
+| `04-reviews` | 评审 | 代码与方案的同行评审记录 |
+| `05-delivery` | 开发、交付与部署 | 本地开发、CI/CD、发布要求；发布报告放 `releases/` |
+| `06-post-launch` | 上线后 | 上线后的数据分析和复盘 |
+
+没有链接的文件夹还没建，写第一份文档时再建。
+
+## 00 协作流程
+
+- [多 Agent 协作流程 v2（Opus）](00-workflow/collaboration-process-opus.md)：角色泳道、需求到上线后的六个阶段、每张单的合并闭环；原图 [collaboration-flow.webp](00-workflow/collaboration-flow.webp)
+- [Agent 分支、提交与文档命名规则](00-workflow/agent-workflow.md)，包括 README 固定区的规则
+- 需求、数据需求单、派活单用 GitHub Issue 模板，PR 用 [PR 模板](../.github/pull_request_template.md)
+
+## 01 需求与规划
+
+- [项目 spec v0.1（Opus）](01-requirements/project-spec-opus.md)：目标、不做什么、功能优先级、六个用户故事与验收标准、五层架构、状态机、四轮路线图、待决策的问题
+
+## 新文档放哪里
+
+节点文档按[规则 4](00-workflow/agent-workflow.md#规则-4开发节点按需求算) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。各阶段产出放哪里见[协作流程第 10 节](00-workflow/collaboration-process-opus.md#10-产出放哪里)，其他材料按下列步骤归档。
+
+1. 先判断环节：数据报告放 `01-requirements/data-reports/`；三份方案、合成方案和设计稿放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`；发布报告放 `05-delivery/releases/`；上线后的分析和复盘放 `06-post-launch/`。
+2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
+3. 新增或移动文档时同步更新本页，并检查相对链接。
