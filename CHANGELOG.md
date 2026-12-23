@@ -1,0 +1,16 @@
+# Changelog
+
+一个需求从拍板到全量发布是一个开发节点（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。每张单合并时在「未发布」末尾加一行；节点全量发布时，把属于它的行移到新的一节。不上线部署的节点（纯文档、流程或本地工具）合并时直接写在节点的标题下。格式：
+
+```text
+## 未发布
+- <新增/变更/修复/移除>：<一句话>（#PR，节点 <node>）
+
+## <日期> · <节点名> · <模型名>
+- 新增 / 变更 / 修复 / 移除：……
+- 节点文档：docs/<node>/
+```
+
+## 未发布
+
+- 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
