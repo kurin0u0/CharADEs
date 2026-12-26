@@ -86,6 +86,12 @@
 
 ---
 
+## 2026-12-26 · 试着叫停一次正在改代码的任务（Astra）
+
+运行 `python3 -B tools/charades-lab/serve.py`，或在 Mac 上双击 [CharADEs.command](tools/charades-lab/CharADEs.command)。选“每次加五”，勾选“模拟慢任务”并确认。看到文件已修改后点停止，检查保留的 Diff。再试一轮时也可以让它跑完，预览后提交到临时分支。
+
+实验用真实 Codex CLI 和模拟 provider，只改一次性样例。页面另有可选的本地媒体自检，默认不采集。浏览器回归已通过，真实通话和模型理解仍待验证。详见 [运行说明](tools/charades-lab/README.md) 和 [验收表](docs/local-loop/ac-astra.md)。
+
 ## 2026-12-26 · 本地跑通确认、停止与丢弃（Astra）
 
 在 [实验目录](tools/charades-lab/README.md) 执行 `python3 -B -m unittest -v test_lab test_provider worktree_probe`。真实 Codex CLI 连接本地模拟服务，在临时仓库改一行代码。测试覆盖批准、子命令失败、停止、提交和丢弃。30 个测试通过，详细计时见 [TDD](docs/local-loop/tdd-astra.md)。尚未测真实模型的语音和视觉理解。
