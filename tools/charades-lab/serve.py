@@ -1,0 +1,135 @@
+"""One local, short-lived UI for the local-loop fixture. No arbitrary paths or external endpoints."""
+
+import argparse
+import json
+import secrets
+import subprocess
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from lab import Lab, LabError
+
+ROOT = Path(__file__).resolve().parent
+FILES = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/media.js": ("media.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+}
+
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def __init__(self, lab):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.lab = lab
+        self.token = secrets.token_hex(32)
+        self.host = f"127.0.0.1:{self.server_port}"
+        self.origin = "http://" + self.host
+        self.touched = time.monotonic()
+        self.timeout = 1
+
+
+def unique_fields(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate fields")
+    return data
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(4)
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, code, payload, kind="application/json"):
+        if kind == "application/json":
+            payload = json.dumps(payload, ensure_ascii=False)
+        data = payload.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Permissions-Policy",
+            "camera=(self), microphone=(self), display-capture=(self), on-device-speech-recognition=(self)",
+        )
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; "
+            "style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self' blob:; base-uri 'none'; "
+            "form-action 'none'; frame-ancestors 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Host") != self.server.host:
+            return self.reply(403, {"error": "仅限本机访问。"})
+        if self.path == "/state":
+            self.server.touched = time.monotonic()
+            return self.reply(200, self.server.lab.state())
+        if self.path not in FILES:
+            return self.reply(404, {"error": "无此资源。"})
+        name, kind = FILES[self.path]
+        if not (ROOT / name).is_file():
+            return self.reply(404, {"error": "当前分支没有此页面。"})
+        content = (ROOT / name).read_text(encoding="utf-8")
+        self.reply(200, content.replace("__LAB_TOKEN__", self.server.token), kind)
+
+    def do_POST(self):
+        if (
+            self.path != "/action"
+            or self.headers.get("Host") != self.server.host
+            or self.headers.get("Origin") != self.server.origin
+            or self.headers.get_content_type() != "application/json"
+            or not secrets.compare_digest(
+                self.headers.get("X-Lab-Token", "").encode(), self.server.token.encode()
+            )
+        ):
+            return self.reply(403, {"error": "请求来源无效。请刷新页面。"})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 512:
+                raise ValueError()
+            payload = json.loads(self.rfile.read(size), object_pairs_hook=unique_fields)
+            self.server.touched = time.monotonic()
+            self.reply(200, self.server.lab.action(payload))
+        except ValueError:
+            self.reply(400, {"error": "请求格式无效。"})
+        except LabError as exc:
+            self.reply(409, {"error": str(exc)})
+        except (subprocess.SubprocessError, OSError):
+            self.reply(500, {"error": "Git 操作未能完成，请检查样例分支。"})
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument("--no-open", action="store_true")
+    options = args.parse_args()
+    lab = Lab()
+    try:
+        with LocalServer(lab) as server:
+            print(f"CharADEs · Local loop   {server.origin}/", flush=True)
+            print("仅在本机运行。按 Ctrl+C 退出，闲置 60 分钟后自动关闭并清理临时样例。", flush=True)
+            if not options.no_open:
+                webbrowser.open(server.origin + "/")
+            while time.monotonic() - server.touched < 3600:
+                server.handle_request()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        lab.close()
+
+
+if __name__ == "__main__":
+    main()
