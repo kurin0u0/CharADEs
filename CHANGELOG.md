@@ -16,3 +16,4 @@
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 - 新增：[本地执行闭环实验契约](docs/local-loop/spec-astra.md)，明确确认、停止、临时提交、丢弃和独立验收条件（节点 `local-loop`）。
 - 新增：本地执行实验 Core，含一次性批准、真实 Codex CLI 与模拟 provider、Git 隔离、停止、Diff 校验、临时提交和丢弃（节点 `local-loop`）。
+- 新增：计数器交互实验、进度播报与插话打断、可选本机媒体自检，以及不使用真实设备的浏览器回归（节点 `local-loop`）。

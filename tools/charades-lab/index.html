@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="lab-token" content="__LAB_TOKEN__">
+  <title>计数器实验 · CharADEs</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+  <script defer src="/media.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wordmark">
+      <svg viewBox="0 0 42 42" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+        <path d="M19 3q1 22 4 36M3 23l36-5M7 9l27 23M10 36Q20 22 32 5"/>
+        <path d="M16 11q5 12 12 17M11 26q9-4 17-10" stroke-width="3"/>
+      </svg>
+      CharADEs
+    </div>
+    <span class="edition">本地执行实验 <span>／</span> 计数器</span>
+    <span class="local">仅本机</span>
+    <button type="button" id="media-open" aria-haspopup="dialog" aria-controls="media-panel">
+      <svg viewBox="0 0 20 20" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" aria-hidden="true"><path d="M2 8v4m4-8v12m4-14v16m4-12v8m4-6v4"/></svg>
+      本地媒体自检
+    </button>
+  </header>
+
+  <main>
+    <div id="notice" role="alert" hidden><span id="message"></span><button id="refresh" hidden>重新连接</button></div>
+    <div class="heading">
+      <h1 id="title">正在读取实验状态…</h1>
+      <ol class="path" aria-label="实验进度" hidden>
+        <li>确认 Spec</li>
+        <li>运行</li>
+        <li>预览</li>
+        <li>结果</li>
+      </ol>
+    </div>
+
+    <div id="workspace" hidden>
+      <section class="bench" aria-label="交互式计数器">
+        <div class="canvas">
+          <div class="panel-top">
+            <span id="version"></span>
+            <button type="button" id="zero">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 3v5h5M3 8a7.15 7.15 0 1 1 .8 6"/>
+              </svg>
+              重置
+            </button>
+          </div>
+          <output id="value" aria-label="当前计数" aria-live="polite">0</output>
+          <div class="dial">
+            <button type="button" id="increment"></button>
+            <svg class="hand" viewBox="0 0 154 100" fill="none" aria-hidden="true">
+              <g stroke-linecap="round" stroke-linejoin="round">
+                <path stroke="currentColor" stroke-width="2.7" fill="var(--paper)"
+                  d="M141 32l-13 1c-16-2-34-17-53-13l-12 4-38-5c-10-1-16 7-8 12 6 4 21 6 41 11-8 2-9 10-3 14-7 6-3 13 4 15-3 6 0 11 11 13 19 4 38-8 54-5l16 1"/>
+                <path stroke="currentColor" stroke-width="2.55"
+                  d="M59 42l19-1c11 1 12 13 3 15-9 2-20 1-26 0m23 1c8 0 8 12-1 14l-18 .3m17 .1c7 2 6 10-3 12M85 51q13 1 19 9"/>
+                <path stroke="currentColor" stroke-width="1.8" d="M21 24l6 .4m43 21h6m-9 16 6 .1M66 76l4 .1M111 40l7 2"/>
+                <path stroke="currentColor" stroke-width="2.6" d="M145 29l-13-2q-8 22-7 59l20 1"/>
+                <path stroke="currentColor" stroke-width="1.45" d="M137 31q-8 20-7 53m-2-16 4-6m-4 13 4-6m-4 12 4-6"/>
+                <circle cx="140" cy="76" r="3" stroke="currentColor" stroke-width="1.8"/>
+                <path stroke="var(--red)" stroke-width="3" d="M9 10 4 2m5 35-8 6m19-31-1-8"/>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div id="editor" hidden>
+          <div class="editor-head"><label for="request">新步长</label><span>可选取、听写或键入</span></div>
+          <div class="options" role="group" aria-label="选择步长">
+            <button data-step="2">+2</button>
+            <button data-step="5">+5</button>
+            <button data-step="10">+10</button>
+          </div>
+          <form id="phrase">
+            <input id="request" type="text" autocomplete="off" maxlength="48" spellcheck="false" placeholder="试试用 Mac 听写「每次加五」" aria-label="听写或输入新步长" aria-describedby="suggestion">
+            <button type="submit">更新 Spec <span aria-hidden="true">↵</span></button>
+          </form>
+          <p id="suggestion" aria-live="polite" hidden></p>
+        </div>
+
+        <section id="journal" hidden aria-label="执行记录">
+          <div class="editor-head"><strong>执行记录</strong><span id="duration" class="mono"></span></div>
+          <ol id="events"></ol>
+          <p id="usage"></p>
+        </section>
+        <div class="audio-controls">
+          <label><input id="speak" type="checkbox"> 本机播报</label>
+          <label id="barge-setting" hidden><input id="barge" type="checkbox"> 插话打断（使用麦克风）</label>
+          <span id="audio-note" role="status"></span>
+        </div>
+      </section>
+
+      <section class="sheet" aria-label="Spec 和变更">
+        <div class="sheet-head">
+          <h2 id="sheet-title">Spec</h2>
+          <span class="mono" id="revision"></span>
+        </div>
+        <dl id="spec">
+          <div><dt>目标</dt><dd>每次点击，步长从 <b>+1</b> 改为 <strong id="target"></strong></dd></div>
+          <div><dt>范围</dt><dd>只改 <code>counter.py</code> 中的 <code>STEP</code></dd></div>
+          <div><dt>保留</dt><dd>初始值仍为 0，其他文件不动</dd></div>
+          <div><dt>验收</dt><dd>连续点击两次，再重置<br><span class="sequence" id="sequence"></span></dd></div>
+        </dl>
+        <div id="review" hidden>
+          <div class="file"><code>counter.py</code><span id="result"></span></div>
+          <pre tabindex="0" aria-label="Git diff" id="diff"></pre>
+          <p id="check"></p>
+        </div>
+        <div id="repository">
+          <div><span>Base</span><code id="base"></code></div>
+          <div id="branch-line"><span>Branch</span><code id="branch"></code></div>
+          <div id="commit-line"><span>Commit</span><code id="commit"></code></div>
+        </div>
+        <label class="slow-mode" id="speed"><input type="checkbox" id="slow"> 模拟慢任务 <span>写入后等 8 秒，方便叫停</span></label>
+        <div class="actions">
+          <p id="note" role="status"></p>
+          <div class="row">
+            <button data-action="stop" class="primary" hidden>停止任务，保留现场</button>
+            <button data-action="discard" hidden>丢弃改动</button>
+            <button data-action="approve" class="primary" hidden>确认 Spec 并运行 <span aria-hidden="true">→</span></button>
+            <button data-action="commit" class="primary" hidden>提交到临时分支 <span aria-hidden="true">→</span></button>
+            <button data-action="reset" class="primary" hidden>再试一轮 <span aria-hidden="true">↺</span></button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <span>真实 Codex CLI <i>×</i> 本地模拟 provider</span>
+    <span>无需账号 · 只操作临时 Git 样例 · 不合并</span>
+  </footer>
+  <dialog id="media-panel" aria-labelledby="media-heading" aria-describedby="media-privacy">
+    <div class="media-bar">
+      <h2 id="media-heading">本地媒体自检</h2>
+      <button type="button" id="media-close" autofocus>关闭 <span aria-hidden="true">×</span></button>
+    </div>
+    <p id="media-privacy">音画只在本页预览，不录制、不上传、不参与计数器推理。未经同意，请勿分享他人的画面、屏幕或声音。</p>
+    <div class="media-bar media-test">
+      <button type="button" id="media-synthetic" aria-pressed="false">合成信号</button>
+      <span>无需授权，无声音外放</span>
+    </div>
+    <div class="media-choices" role="group" aria-label="手动选择输入">
+      <button type="button" id="media-screen" aria-pressed="false">屏幕共享</button>
+      <button type="button" id="media-camera" aria-pressed="false">摄像头</button>
+      <button type="button" id="media-mic" aria-pressed="false">麦克风</button>
+    </div>
+    <p class="media-hint">屏幕和摄像头二选一。共享不含音频，麦克风需单独开启。</p>
+    <div id="media-stage">
+      <video id="media-video" muted playsinline disablepictureinpicture disableremoteplayback aria-label="本机画面预览" hidden></video>
+      <span id="media-placeholder">尚无画面</span>
+    </div>
+    <div class="media-readouts">
+      <span>关键帧 <b id="media-keyframes">0</b></span>
+      <label for="media-level">音量</label>
+      <meter id="media-level" min="0" max="100" value="0"></meter>
+      <span id="media-level-text">0%</span>
+    </div>
+    <p class="media-hint">每秒采样 5 次。首帧和画面明显变化时计数，停止后清零。</p>
+    <div class="media-bar media-bottom">
+      <div role="status" aria-live="polite">
+        <p id="media-visual-status"></p>
+        <p id="media-audio-status"></p>
+      </div>
+      <button type="button" id="media-stop" disabled>全部停止</button>
+    </div>
+  </dialog>
+</body>
+</html>
