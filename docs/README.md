@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | [00-workflow](00-workflow/) | 协作流程 | 角色分工、每张单的流程、发布审批，Agent 分支、提交、PR 规则 |
 | [01-requirements](01-requirements/) | 需求与规划 | 项目 spec、User Stories、路线图；数据报告放 `data-reports/` |
-| `02-design` | 方案设计 | 各方向的设计提案、合成方案与设计稿；按 `frontend/`、`backend/` 等方向分 |
-| `03-specs` | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
+| [02-design](02-design/) | 方案设计 | 各方向的设计提案、合成方案与设计稿；按 `frontend/`、`backend/` 等方向分 |
+| [03-specs](03-specs/) | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
 | `04-reviews` | 评审 | 代码与方案的同行评审记录 |
 | `05-delivery` | 开发、交付与部署 | 本地开发、CI/CD、发布要求；发布报告放 `releases/` |
 | `06-post-launch` | 上线后 | 上线后的数据分析和复盘 |
@@ -23,6 +23,15 @@
 ## 01 需求与规划
 
 - [项目 spec v0.1（Opus）](01-requirements/project-spec-opus.md)：目标、不做什么、功能优先级、六个用户故事与验收标准、五层架构、状态机、四轮路线图、待决策的问题
+
+## 02 方案设计
+
+- [M1 可行性与工作量评估（Astra）](02-design/backend/m1-feasibility-astra.md) · 独立草案和本地实验记录
+
+## 本地执行闭环
+
+- [Spec](local-loop/spec-astra.md) · [AC](local-loop/ac-astra.md) · [TDD](local-loop/tdd-astra.md) · [HLD](local-loop/hld-astra.md) · [LLD](local-loop/lld-astra.md)
+- [ADR 0001](adr/0001-local-loop-fixture-astra.md) · [API 说明](local-loop/api-astra.md) · [HTTP 契约](03-specs/api/local-loop-api-astra.md)
 
 ## 新文档放哪里
 
