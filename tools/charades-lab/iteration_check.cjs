@@ -117,6 +117,15 @@ async function check(p, url, repo) {
   }
 
   await p.goto(url);
+  // Check the actual project page with both its shared and page-specific CSS.
+  const badge = p.locator("header .edition").getByText("项目预览", {exact:true});
+  assert(await badge.isVisible(), "missing 项目预览 in the project header");
+  const appearance = await badge.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.color, css.backgroundColor, css.fontWeight, css.borderRadius, css.padding];
+  });
+  assert.deepEqual(appearance, ["rgb(30, 58, 138)", "rgb(219, 234, 254)", "700", "6px", "4px 10px"]);
+
   await p.evaluate(() => { fixture.mode = "play"; });
   for (const [i, file] of ["home.html", "theme.css"].entries()) {
     await field("file").selectOption(file);
