@@ -157,6 +157,8 @@ class Project:
         single = isinstance(file, str)
         names = [file] if single else file
         validate_selection(names, self.files)
+        if self.stack and self.stack.api_entry:
+            require(self.stack.api_entry in names and len(names) >= 2, "请同时选择 API 入口和前端源码。")
         return Task(self, tuple(names), single)
 
 
@@ -257,7 +259,7 @@ class Task:
             return
         allowed = self.can_discard
         self.can_discard = False
-        self.project.stack.verify(self.path)
+        self.project.stack.verify(self.path, self.expected)
         self._verify_parent()
         if self.link is not None:
             self._change_link(create=False)
@@ -266,7 +268,7 @@ class Task:
     def _verify(self):
         self._verify_parent()
         if self.project.stack:
-            self.project.stack.verify(self.path)
+            self.project.stack.verify(self.path, self.expected)
         require(fingerprint(self.path)[:3] == self.directory)
         require(inventory(self.path) == self.entries and inventory(self.admin) == self.metadata)
         require(identity(self.path) == (self.ref, self.project.base))

@@ -83,8 +83,9 @@ jobs:
         working-directory: tools/charades-lab
         run: |
           npm ci --prefix vite --ignore-scripts --no-fund --no-audit
-          python -B -m unittest -v test_vite_process test_vite_flow test_project_stack test_stack_flow
+          python -B -m unittest -v test_vite_process test_vite_flow test_project_stack test_stack_flow test_joint_edit
           NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs
           node --test vite/*.test.mjs
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --stack
+          NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --joint

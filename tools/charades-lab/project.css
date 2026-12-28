@@ -19,6 +19,7 @@ select:disabled { opacity: .85 }
 #selection code,#entry { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0 }
 #selection button { font-size: .85rem; color: var(--muted); padding: 5px 6px; flex-shrink: 0 }
 #selection button:hover:enabled { color: var(--red) }
+#policy { overflow-wrap: anywhere }
 #policy,#guide p,#limits { color: var(--muted); font-size: .9rem }
 #speech { margin-top: 22px; padding: 20px; background: radial-gradient(#72736232 .8px, transparent 1px) center / 14px 14px, #efeee5; border: 1px solid var(--line); border-radius: 6px }
 #speech .editor-head { margin: 0 0 12px }
@@ -64,6 +65,22 @@ blockquote { margin: 20px 0; border-left: 3px solid var(--red); padding: 2px 0 2
 }
 #diff { max-height: 255px; tab-size: 4; white-space: pre; word-break: normal; border: 1px solid var(--line); background: var(--card) }
 #diff span { width: max-content; min-width: 100% }
+#candidate { margin: 14px 0; padding-top: 16px; border-top: 1px solid var(--line); min-width: 0 }
+#candidateTitle { scroll-margin-top: 24px }
+#candidateTitle:focus-visible { outline: 2px solid var(--red); outline-offset: 3px }
+#impact { margin: 8px 0; padding: 9px 12px; color: #753916; background: #f9e7d4; font-size: .9rem }
+#candidate .file { margin: 14px 0 6px; flex-wrap: wrap; gap: 4px 10px; font-size: .89rem }
+#candidate .file span,#apiPath { color: var(--muted); overflow-wrap: anywhere }
+#candidate pre {
+  max-height: clamp(180px, 32vh, 380px); overflow: auto; padding: 10px 12px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 4px;
+  font: .82rem/1.6 var(--mono); white-space: pre; tab-size: 4;
+}
+#candidateDiff span { display: block; min-width: 100%; width: max-content }
+#candidateDiff .add { color: #1d5c3b; background: #dbeedb }
+#candidateDiff .del { color: #863125; background: #fae1d9 }
+#candidateDiff .meta { color: var(--muted) }
+#candidate:not([hidden]) + .actions #note { color: #753916 }
 #journal summary { cursor: pointer }
 #journal summary strong::before { content: "›"; display: inline-block; margin-right: 8px; color: var(--red) }
 #journal[open] summary strong::before { transform: rotate(90deg) }

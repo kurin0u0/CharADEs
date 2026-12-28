@@ -1,5 +1,24 @@
 # CharADEs 本地执行实验
 
+## 前后端联调 · 先核对候选再运行
+
+使用 Node.js 24 或更新版本，按下节准备可信项目、预装依赖和本机语音环境。**只选择允许发给 Codex 的文件。** 项目、依赖、配置和生成的后端代码均可访问本机文件和网络。仅使用已审查、不会访问真实服务和持久数据的开发项目。不要使用包含密钥、用户数据或不可逆操作的 handler。
+
+从本工具目录启动，参数相对 Git 根目录。拆分的 npm workspaces 例如 [nodefun](https://github.com/saxeum/nodefun/tree/8d32efc1241084813e799a3f39701f63e2666da8) 可直接选现有 TypeScript 入口。
+
+```bash
+./Project.command --repo "/path/to/nodefun" --stack client --edit-api server/src/index.ts
+```
+
+单应用项目沿用下节约束，在原命令后加 `--edit-api api/index.mjs`。应用位于子目录时写完整仓库相对路径，如 `--stack apps/shop --edit-api apps/shop/api/index.mjs`。省略 --edit-api 时保持仅前端修改。
+
+1. 选择 1–3 份前端源码和后端入口。口述需求，例如「后端拒绝重复的任务名称，前端显示中文错误提示」。核对 Spec 后批准生成候选。这会把所选源码交给模型，消耗订阅额度。
+2. 阅读本轮 Diff 和完整后端。每轮单独批准运行。拒绝会丢掉候选。首次批准运行后启动预览。点表单试用真实请求，继续口述反馈。
+3. 替换 API 时，新 worker 从初始数据开始。React 更新与服务器切换之间存在时间差，请使用兼容旧客户端的改动。界面可能保留旧数据，必要时主动刷新。后端不变时沿用 worker。工具不会重放写请求。
+4. 核对效果和累计 Git Diff 后再提交或丢弃。提交仅写入本机任务分支。服务退出后内存数据消失。
+
+拆分布局只支持仓库根锁定的两个同级 npm workspaces。前端使用工具的固定 React 配置、可选 hono/client 和指向本机预览的 VITE_API_URL，不执行项目 proxy、plugins 和 scripts。API 单文件只导入受信 npm 包和内置模块。TS 只移除可擦除类型，不代替项目的类型检查。详见[联调协议](../../docs/03-specs/api/joint-edit-api-astra.md)及[测试记录](../../docs/joint-edit/tdd-astra.md)。
+
 ## 全栈项目 · 本机 Node API
 
 **仅限你已经检查过的可信项目。** 批准后，工具会以当前用户权限执行项目配置、npm 依赖和 Node 后端。这些代码可以访问本机文件与网络。仅使用本机测试数据和没有外部副作用的 Web handler。不要连接真实数据库或使用生产凭据。Git worktree 隔离的是改动，无法隔离恶意代码。

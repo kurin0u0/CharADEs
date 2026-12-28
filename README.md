@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 在已有项目中同时改 React 与后端（Astra）
+
+[本机工具](tools/charades-lab/README.md)支持 `--stack client --edit-api server/src/index.ts`。同一份 Spec 覆盖两端，每轮都能先看代码再运行。后端改动热切换 worker，前端独改保留服务端内存状态。已在开源 nodefun 上[实测](docs/joint-edit/tdd-astra.md)三轮口述、实际表单请求与一次独立提交。仅供可信的本地开发项目使用。
+
 ## 2026-12-29 · 口述修改前后端的授权边界（Astra）
 
 本轮[设计](docs/joint-edit/spec-astra.md)让一个需求覆盖 React 和已有的 Web API。涉及本机执行的新后端代码先展示候选，确认后才能运行。本单只定契约。

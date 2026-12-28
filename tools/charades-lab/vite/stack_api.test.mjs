@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from "node:fs";
+import {mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {createServer, request} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {startApi} from "./stack_api.mjs";
+import {Worker} from "node:worker_threads";
+import {editableApi, startApi} from "./stack_api.mjs";
 
 function fixture(t, code) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "stack worker ")));
@@ -26,6 +27,7 @@ test("API preserves state, strips credentials, bounds JSON and denies foreign re
     export default { async fetch(req) {
       const {pathname, search} = new URL(req.url)
       if (pathname.endsWith("/error")) throw Error("private details")
+      if (pathname.endsWith("/empty")) return new Response(null, {status:204})
       if (pathname.endsWith("/redirect")) return Response.redirect("http://localhost/private")
       if (pathname.endsWith("/text")) return new Response("private")
       if (pathname.endsWith("/invalid")) return new Response("bad", {headers:{"Content-Type":"application/json"}})
@@ -64,7 +66,8 @@ test("API preserves state, strips credentials, bounds JSON and denies foreign re
     ["/api/x", {Origin:[origin, origin]}],
     ["/api/x", {"X-Lab-Token":"private"}],
     ["/api/x", {"X-Lab-Revision":"1"}],
-    ["/api/x", {}, undefined, "DELETE"],
+    ["/api/x", {Origin:origin}, undefined, "DELETE"],
+    ["/api/x", post, "{}", "PATCH"],
     ["/api/x", {"Content-Length":"1"}, "1", "GET"],
     ["/api/x", {"Content-Type":"application/json"}, "{}"],
     ["/api/x", {...post, "Transfer-Encoding":"chunked"}, "{}"],
@@ -79,7 +82,7 @@ test("API preserves state, strips credentials, bounds JSON and denies foreign re
     const {status} = await call(...args);
     assert(status >= 400 && status < 500, args[0]);
   }
-  for (const path of ["error","redirect","text","invalid","large"]) {
+  for (const path of ["error","empty","redirect","text","invalid","large"]) {
     assert.equal((await call("/api/" + path)).status, 502);
   }
   assert.equal((await call("/api/limit")).data.length, 65534);
@@ -116,5 +119,123 @@ test("a lost or stuck worker ends the preview", t => {
     assert.equal(result.stdout, "started");
     assert.equal(result.stderr, "");
     assert.equal(result.status, 1);
+  }
+});
+
+async function editable(t) {
+  const root = fixture(t, "throw Error('must not read from disk')");
+  const deps = join(root, "node_modules");
+  const entry = join(root, "api/index.mjs");
+  const source = `
+    let calls = 0
+    export default async req => {
+      if (req.method === "DELETE") return new Response(null, {status:204})
+      if (req.method === "PATCH") return Response.json({method:req.method, value:await req.json()})
+      return Response.json({calls:++calls})
+    }
+  `;
+  const api = await editableApi(root, deps, {entry, source});
+  const server = createServer((req, res) => api.handle(req, res, req.url, origin));
+  t.after(async () => {server.close(); await api.close();});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const call = async (method="GET", body, headers={}) => {
+    const res = await fetch(origin + "/api/count", {method, headers, body});
+    return [res.status, res.status === 204 ? await res.text() : await res.json()];
+  };
+  assert.equal((await call())[0], 503);
+  writeFileSync(entry, source);
+  await api.publish(false);
+  return {root, entry, api, origin, call};
+}
+
+test("edit mode admits only same-origin JSON PATCH and bodyless DELETE", async t => {
+  const {origin, call} = await editable(t);
+  const headers = {Origin:origin, "Content-Type":"application/json"};
+  assert.deepEqual(await call("PATCH", '{"x":7}', headers), [200, {method:"PATCH",value:{x:7}}]);
+  assert.deepEqual(await call("DELETE", undefined, {Origin:origin}), [204,""]);
+  for (const args of [
+    ["DELETE"], ["DELETE","{}",headers], ["DELETE",undefined,{Origin:"https://example.invalid"}],
+    ["PATCH","{}"], ["PATCH","{}",{Origin:origin}], ["PATCH","invalid",headers],
+    ["PATCH","{}",{...headers, Origin:"null"}], ["PATCH",undefined,headers], ["PUT","{}",headers]
+  ]) assert.equal((await call(...args))[0], 403);
+});
+
+test("failed, busy and aborted updates keep the original API without replay", async t => {
+  const {root, entry, api, origin, call} = await editable(t);
+  const next = 'export default () => Response.json({new:true})';
+  assert.deepEqual(await call(), [200,{calls:1}]);
+  writeFileSync(join(root, "api/other.mjs"), "export default 1");
+  const deps = join(root, "node_modules");
+  symlinkSync(join(root, "src/app.js"), join(deps, "link.js"));
+  writeFileSync(join(deps, "bad.mjs"), "import '../src/app.js'");
+  for (const bad of [
+    "throw Error('broken')", "export default =", "export default {}",
+    'import "./other.mjs";' + next, 'import "../src/app.js";' + next,
+    'import "../node_modules/bad.mjs";' + next, 'import "../node_modules/link.js";' + next
+  ]) assert.equal(await api.stage(bad), false);
+
+  // A PATCH already uploading must finish on the old worker.
+  const incoming = Promise.withResolvers();
+  const req = request(origin + "/api/count", {
+    method:"PATCH", headers:{Origin:origin, "Content-Type":"application/json","Content-Length":"2",
+      Expect:"100-continue"}
+  }, async response => {
+    let s = "";
+    for await (const chunk of response) s += chunk;
+    incoming.resolve(JSON.parse(s));
+  });
+  await once(req, "continue");
+  assert.equal(await api.stage(next), false);
+  req.end("{}");
+  assert.deepEqual(await incoming.promise, {method:"PATCH",value:{}});
+  assert.equal(await api.stage(next), true);
+  assert.equal((await call())[0], 503);
+  await api.abort();
+  await api.publish(false);
+  assert.deepEqual(await call(), [200,{calls:2}]);
+  assert.equal(await api.stage(next), true);
+  await assert.rejects(api.publish(true), /mismatch/);
+  writeFileSync(entry, next);
+  await api.publish(true);
+  assert.deepEqual(await call(), [200,{new:true}]);
+});
+
+test("workspace TypeScript entry uses its verified nested npm installation", async t => {
+  const root = fixture(t, "");
+  const deps = join(root, "node_modules");
+  const nestedDeps = join(root, "server/node_modules");
+  const entry = join(root, "src/index.ts");
+  const source = 'import value from "example"; const count: number = value; export default () => Response.json(count)';
+  writeFileSync(entry, source);
+  for (const dir of [deps, nestedDeps]) {
+    const pkg = join(dir,"example");
+    mkdirSync(pkg, {recursive:true});
+    writeFileSync(join(pkg,"package.json"), '{"name":"example","type":"module","main":"index.js"}');
+    writeFileSync(join(pkg,"index.js"), dir === deps ? "throw Error('wrong dependency')" : "export default 1");
+  }
+  const api = await editableApi(root, deps, {entry, source, nestedDeps, workspace:true});
+  t.after(() => api.close());
+  await api.publish(false);
+  assert.equal(await api.stage("import './app.js'; " + source), false);
+});
+
+test("unconfirmed retirement never exposes the staged worker", async t => {
+  const {api, entry, call} = await editable(t);
+  const next = 'export default () => Response.json({replacement:true})';
+  assert.equal(await api.stage(next), true);
+  writeFileSync(entry, next);
+  const retirement = Promise.withResolvers();
+  const terminate = t.mock.method(Worker.prototype, "terminate", () => retirement.promise);
+  try {
+    const publishing = api.publish(true);
+    assert.equal(terminate.mock.callCount(), 1);
+    assert.equal((await call())[0], 503);
+    retirement.reject(Error("unconfirmed termination"));
+    await assert.rejects(publishing, /unconfirmed termination/);
+    assert.equal((await call())[0], 503);
+  } finally {
+    terminate.mock.restore();
   }
 });

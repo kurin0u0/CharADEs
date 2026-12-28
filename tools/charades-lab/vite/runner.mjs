@@ -191,16 +191,31 @@ async function serve(files, origin) {
   });
   try {
     if (stack) {
-      const {startApi} = await import("./stack_api.mjs");
-      api = await startApi(root, stack.deps);
+      const {startApi, editableApi} = await import("./stack_api.mjs");
+      api = stack.edit ? await editableApi(root, stack.deps, stack.edit) : await startApi(root, stack.deps);
     }
     await server.listen();
     send("http://127.0.0.1:" + server.httpServer.address().port + base);
     for (;;) {
       const { value, done } = await lines.next();
       if (done) break;
-      const { changes } = JSON.parse(value);
-      files = overlay(files, changes, true);
+      const message = JSON.parse(value);
+      if ("stageApi" in message) {
+        check(stack?.edit && Object.keys(message).length === 1);
+        send(await api.stage(message.stageApi) ? "staged" : "rejected");
+        continue;
+      }
+      if ("abortApi" in message) {
+        check(stack?.edit && message.abortApi === true && Object.keys(message).length === 1);
+        await api.abort();
+        send("ok");
+        continue;
+      }
+      const {changes, publishApi} = message;
+      check(publishApi === undefined || (publishApi === true && stack?.edit));
+      const next = overlay(files, changes, true);
+      if (stack?.edit) await api.publish(publishApi === true);
+      files = next;
       for (const name of Object.keys(changes)) server.watcher.emit("change", source(name));
       send("ok");
     }
@@ -215,7 +230,8 @@ try {
   const { files, changes, origin } = payload;
   stack = payload.stack;
   if (stack) {
-    common.define = stack.define;
+    common.define = stack.edit?.workspace ?
+      {...stack.define, "import.meta.env.VITE_API_URL": JSON.stringify(base)} : stack.define;
     common.resolve.alias = [...alias, ...stack.alias];
   }
   const initial = new Map(files.map(source).map(file => [file, readFileSync(file, "utf8")]));

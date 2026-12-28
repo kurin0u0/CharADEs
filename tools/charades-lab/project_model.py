@@ -156,7 +156,7 @@ def _apply(source, obj):
     return result
 
 
-def edit(spec, source, cancel):
+def edit(spec, source, cancel, *, api_entry=""):
     scope = spec.get("scope") if isinstance(spec, dict) else None
     validate_spec(spec, scope)
     files = scope.split("\n")
@@ -172,7 +172,21 @@ def edit(spec, source, cancel):
         if multi
         else "Return edits for the supplied source. "
     )
-    if any(name.endswith((".jsx", ".tsx", ".ts")) for name in files):
+    if api_entry:
+        if not multi or api_entry not in files:
+            raise LabError("请一同选择前端与后端源码。")
+        shape += (
+            "The Web API entry is "
+            + api_entry
+            + ". Coordinate server behavior, typed responses and React UI. "
+            "Preserve existing route chains, types, validation, successes and component exports. "
+            "Implement server rules in the server, never simulate them in the UI. Keep unrelated routes intact. "
+            "Use the existing client, or same-origin import.meta.env.BASE_URL + 'api/...' with credentials omit. "
+            "Only use existing imports and in-memory data. No external requests, filesystem, processes, "
+            "dynamic loading, environment access, secrets, persistence or new dependencies. "
+            "Do not import UI code from the API or server modules at runtime in the browser. "
+        )
+    elif any(name.endswith((".jsx", ".tsx", ".ts")) for name in files):
         shape += (
             "For React, keep component exports, hook order and existing interactions where possible. "
             "Use only existing dependencies, no asset imports, CSS imports via @import, or network requests. "

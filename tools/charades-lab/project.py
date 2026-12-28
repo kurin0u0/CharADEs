@@ -1,6 +1,7 @@
 """One versioned, consent-gated session for a trusted local repository."""
 
 import copy
+import difflib
 import os
 import secrets
 import shutil
@@ -16,7 +17,28 @@ from project_vite import Vite
 from provider import Cancelled, ExitUnconfirmed, LabError
 
 DRAFTS = ("IDLE", "TRANSCRIBED", "AWAITING_APPROVAL")
-RUNNING = ("SPEC_DRAFTING", "EXECUTING")
+RUNNING = ("SPEC_DRAFTING", "EXECUTING", "RUNNING_PREVIEW")
+
+
+def candidate_view(entry, source, changes):
+    """Keep the incremental review separate from the last published Git diff."""
+    lines = []
+    for path, after in changes.items():
+        patch = difflib.unified_diff(
+            source[path].splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile="a/" + path,
+            tofile="b/" + path,
+        )
+        for line in patch:
+            lines.append(line)
+            if not line.endswith("\n"):
+                lines.append("\n\\ No newline at end of file\n")
+    return {
+        "source": changes.get(entry, source[entry]),
+        "api_changed": entry in changes,
+        "diff": "".join(lines),
+    }
 
 
 def syntax(file, text):
@@ -57,6 +79,7 @@ class ProjectLab:
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
         self.stack = bool(vars(project).get("stack"))
+        self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
         self.origin = ""
         self.closing = threading.Event()
         self.monitor = None
@@ -71,6 +94,7 @@ class ProjectLab:
         return "\n".join(self.selected)
 
     def _reset(self):
+        self.proposal = None
         self.iteration = 0
         self.runtime = None
         self.lost = False
@@ -104,7 +128,9 @@ class ProjectLab:
             if self.decoding:
                 return []
             allowed = ["resume"] if self.iteration else ["select", "reset"]
-            if self.selected:
+            if self.selected and (
+                not self.api_entry or (self.api_entry in self.selected and len(self.selected) > 1)
+            ):
                 allowed.append("listen")
             if self.phase == "TRANSCRIBED":
                 allowed.append("draft")
@@ -113,6 +139,8 @@ class ProjectLab:
             return allowed
         if self.phase == "LISTENING":
             return ["cancel"]
+        if self.phase == "AWAITING_RUN":
+            return ["run", "reject"]
         if self.phase in RUNNING:
             return ["stop"]
         if self.phase in ("COMMITTED", "ROLLED_BACK"):
@@ -141,6 +169,10 @@ class ProjectLab:
                 live = {"vite": self.vite, "dev_url": url, "dev_pending": pending}
                 if self.stack:
                     live["stack"] = True
+                if self.api_entry:
+                    live["api_entry"] = self.api_entry
+                    if self.phase == "AWAITING_RUN" and self.proposal:
+                        live["candidate"] = self.proposal[2]
                 if pending:
                     actions = []
             return copy.deepcopy(
@@ -242,6 +274,14 @@ class ProjectLab:
                 if not self.iteration:
                     self.project.check()
                 self._launch("EXECUTING")
+            elif kind == "reject":
+                self.proposal = None
+                self.phase = "CANCELLED"
+                self._emit("已拒绝候选，本轮没有写入或运行。")
+            elif kind == "run":
+                validate_spec(self.spec, self.scope)
+                proposal, self.proposal = self.proposal, None
+                self._launch("RUNNING_PREVIEW", proposal)
             elif kind == "stop":
                 self.phase = "STOPPING"
                 self.cancel.set()
@@ -287,17 +327,19 @@ class ProjectLab:
             self.error = "无法确认恢复、提交或清理结果，请保留并检查任务目录。"
             self._emit(self.error)
 
-    def _launch(self, stage):
+    def _launch(self, stage, proposal=None):
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
         self.cancel = threading.Event()
         if stage == "SPEC_DRAFTING":
             self._emit("正在整理预览反馈。" if self.iteration else "正在整理口述需求。")
+        elif stage == "RUNNING_PREVIEW":
+            self._emit("已批准运行，正在核对候选与工作区。")
         else:
             self._emit("已批准，正在核对工作区。" if self.iteration else "已批准，正在创建独立工作区。")
         try:
-            self.worker = threading.Thread(target=self._run, args=(stage,))
+            self.worker = threading.Thread(target=self._run, args=(stage, proposal))
             self.worker.start()
         except (RuntimeError, OSError):
             self.worker = self.started = None
@@ -356,17 +398,35 @@ class ProjectLab:
             sources = source | changes
         return render_preview(sources, self.style_nonce)
 
-    def _run(self, stage):
+    def _run(self, stage, proposal=None):
         usage = None
         try:
             self._checkpoint()
             if stage == "SPEC_DRAFTING":
                 spec, usage = self._draft()
+            elif stage == "RUNNING_PREVIEW":
+                original, changes, _ = proposal
+                source = self._current() if self.iteration else self.task.current()
+                if source != original:
+                    self.keep = True
+                    raise LabError("工作区已改变，候选失效。")
+                self._checkpoint()
+                preview = self._prepare(source, changes)
             else:
                 source = self._source()
                 with self.lock:
                     self._checkpoint()
                     self._emit("工作区已核对，正在生成修改。")
+                if self.api_entry:
+                    changes, usage = edit(self.spec, source, self.cancel, api_entry=self.api_entry)
+                    view = candidate_view(self.api_entry, source, changes)
+                    with self.lock:
+                        self._checkpoint()
+                        self.proposal = (source, changes, view)
+                        self.phase = "AWAITING_RUN"
+                        self._emit("候选尚未写入或运行，请核对本轮差异和完整 API。")
+                        self._complete(stage, usage)
+                    return
                 changes, usage = edit(self.spec, source, self.cancel)
                 self._checkpoint()
                 preview = self._prepare(source, changes)
@@ -396,6 +456,11 @@ class ProjectLab:
                 self._complete(stage, usage)
         except Exception as exc:  # noqa: BLE001 - terminal state must reach the UI even after CLI failure
             with self.lock:
+                if self.api_entry and self.runtime:
+                    try:
+                        self.runtime.abort_pending()
+                    except Exception:  # noqa: BLE001 - unconfirmed retirement must freeze the task
+                        self.keep = True
                 if self.task and not self.task.started:
                     # An invalid selection failed before creating anything on disk.
                     self.task = None
@@ -441,6 +506,7 @@ class ProjectLab:
     def _service_lost(self):
         # No running worker may publish or restore an earlier card after this point.
         self.lost = True
+        self.proposal = None
         self._retire_preview()
         if not self.keep:
             try:
@@ -479,6 +545,7 @@ class ProjectLab:
     def close(self):
         # Closing the service is never consent to remove a real branch or worktree.
         with self.lock:
+            self.proposal = None
             self.closing.set()
             self.cancel.set()
             worker = self.worker
