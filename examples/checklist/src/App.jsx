@@ -10,6 +10,7 @@ const tasks = [
 export default function App() {
   const [done, setDone] = useState([])
   const [filter, setFilter] = useState("全部")
+  const allDone = done.length === tasks.length
   const visible = tasks.filter(([name]) => filter === "全部" || done.includes(name) === (filter === "已完成"))
 
   function toggle(name) {
@@ -38,6 +39,9 @@ export default function App() {
         {["全部", "待办", "已完成"].map(item => (
           <button key={item} aria-pressed={filter === item} onClick={() => setFilter(item)}>{item}</button>
         ))}
+        <button className="complete-all" onClick={() => setDone(allDone ? [] : tasks.map(([name]) => name))}>
+          {allDone ? "全部重置" : "全部完成"}
+        </button>
       </nav>
       <ul>
         {visible.map(([name, hint, icon]) => (

@@ -77,6 +77,17 @@ button {
 }
 button:hover, button[aria-pressed=true] { color: #11644a }
 button[aria-pressed=true] { border-color: #177d5d; font-weight: bold }
+button.complete-all {
+  margin-left: auto;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #1e3a8a;
+  color: white;
+  white-space: nowrap;
+}
+button.complete-all:hover { background: #172554 }
 :focus-visible { outline: 3px solid #e99529; outline-offset: 2px }
 ul { margin: 0; padding: 0 var(--inset); list-style: none }
 li + li { border-top: 1px solid #edf0ec }

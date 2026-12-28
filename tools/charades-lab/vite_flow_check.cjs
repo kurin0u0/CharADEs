@@ -171,6 +171,24 @@ async function check(page, url, repo) {
   assert(await live.getByRole("checkbox").isChecked());
   await live.getByRole("checkbox").click();
   await live.getByRole("checkbox").waitFor({state:"detached"});
+  // The approved example operates on the full list, even with zero visible items.
+  const bulk = live.getByRole("button", {name:"全部完成", exact:true});
+  const reset = live.getByRole("button", {name:"全部重置", exact:true});
+  const count = live.locator("output b");
+  assert.equal(await bulk.count(), 1);
+  assert.equal(await bulk.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(30, 58, 138)");
+  await bulk.click();
+  assert.equal(await count.innerText(), "4");
+  assert.equal(await live.locator("input:checked").count(), 4);
+  assert(await frame.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await reset.click();
+  assert.equal(await count.innerText(), "0");
+  assert.equal(await live.getByRole("checkbox").count(), 0);
+  assert.equal(await live.locator("nav [aria-pressed=true]").innerText(), "已完成");
+  assert(await bulk.isVisible());
+  await live.getByRole("button", {name:"全部", exact:true}).click();
+  assert.equal(await live.getByRole("checkbox").count(), 4);
+  assert.equal(await live.locator("input:checked").count(), 0);
   const diff = (await field("diff").textContent()).trimEnd();
   await click("commit");
   await field("sha").waitFor();
@@ -203,7 +221,7 @@ async function main() {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     browser = await chromium.launch({channel:"chrome", args:["--use-fake-device-for-media-stream"]});
     await check(await browser.newPage({locale:"zh-CN"}), url, path.join(root, "Checklist"));
-    console.log("PASS Vite project flow, two approvals, preserved React state, one commit, port closed");
+    console.log("PASS Vite project flow, two approvals, preserved React state, complete/reset across filters, one commit, port closed");
   } finally {
     server.kill("SIGINT");
     await browser?.close();
