@@ -78,7 +78,7 @@ function showResult(s) {
 function showJournal(s) {
   $("journal").hidden = !s.events.length;
   $("duration").textContent = (s.elapsed_ms / 1000).toFixed(1) + " s";
-  $("events").replaceChildren(...s.events.map(e => entry("li", e.message)));
+  $("events").replaceChildren(...s.events.map(e => entry("li", (e.ms / 1000).toFixed(1) + "秒 " + e.message)));
   $("usage").replaceChildren(...s.usage.map(({stage, elapsed_ms, tokens}) => {
     const task = stage === "SPEC_DRAFTING" ? "整理需求" : "编码";
     const amount = tokens ? "输入 " + tokens.input_tokens + " / 输出 " + tokens.output_tokens + " tokens"
