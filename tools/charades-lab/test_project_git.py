@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project_git import Project, eligible
-from provider import LabError, environment
+from provider import ExitUnconfirmed, LabError, environment
 
 FILE = "src/hello.py"
 BEFORE = "print('你好')\n"
@@ -276,6 +276,52 @@ class ProjectTests(unittest.TestCase):
                 self.assertTrue(task.path.exists())
                 self.assertEqual(self.git("rev-parse", task.branch), old)
                 self.assertFalse(task.can_discard)
+
+    def test_vite_extensions_require_explicit_mode(self):
+        for name in ("App.jsx", "Root.tsx", "state.ts"):
+            (self.repo / name).write_text("export default 1;")
+            self.assertTrue(eligible(name))
+        self.seed()
+        self.assertCountEqual(Project(self.repo, self.tasks, web=True).files, [FILE, JS])
+        dynamic = Project(self.repo, self.tasks, dynamic=True)
+        self.assertFalse(dynamic.symlinks)
+        self.assertIn("Root.tsx", dynamic.files)
+
+    def test_publication_failure_restores_contents_and_freezes(self):
+        task = self.project().task([FILE, JS])
+        task.start()
+        original = task.apply({FILE: AFTER})
+
+        def lost_ack(written):
+            self.assertEqual(written, {JS: NEW_JS})
+            self.assertEqual((task.path / JS).read_text(), NEW_JS)
+            raise LabError("回执未知")
+
+        with self.assertRaisesRegex(LabError, "回执未知"):
+            task.apply({JS: NEW_JS}, publish=lost_ack)
+        self.assertEqual((task.path / JS).read_text(), "let i = 1;\n")
+        self.assertEqual((task.path / FILE).read_text(), AFTER)
+        self.assertEqual(task.preview, original)
+        self.assertFalse(task.can_discard)
+        with self.assertRaises(LabError):
+            task.commit()
+
+    def test_unknown_exit_preserves_written_bytes_and_freezes(self):
+        task = self.project().task(FILE)
+        task.start()
+
+        def unknown_exit(written):
+            self.assertEqual(written, {FILE: AFTER})
+            raise ExitUnconfirmed("进程组退出未知")
+
+        with self.assertRaises(ExitUnconfirmed):
+            task.apply(AFTER, publish=unknown_exit)
+        self.assertEqual((task.path / FILE).read_text(), AFTER)
+        self.assertIsNone(task.preview)
+        self.assertFalse(task.can_discard)
+        for op in (task.current, task.commit, task.discard):
+            with self.assertRaises(LabError):
+                op()
 
     def test_web_selection_is_opt_in_and_bounded_before_checkout(self):
         for name in ("a.html", "b.html", "a.css", "b.css"):

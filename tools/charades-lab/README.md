@@ -94,3 +94,15 @@ NODE_PATH="$deps/node_modules" node browser_check.cjs
 [project-voice](../../docs/project-voice/spec-astra.md) 使用独立的 ProjectLab。它的开发测试仅操作临时 Git 仓库，模型为测试替身。在本目录运行 `python3.13 -B -m unittest -v test_project test_project_model test_project_git test_project_flow`。需要 Git，JavaScript 解析检查需要 Node.js。GitHub 的 repo-hygiene 也运行这组测试。
 
 本机真正执行任务时仅允许自己信任的干净仓库。请勿选择含个人数据、凭证或未获授权的源码。文件名过滤不能证明内容安全。语法检查不验证业务逻辑，提交前必须查看实际 Diff。
+
+## React/Vite 运行器本地回归
+
+使用 Node.js 22.12+ 或 24、Chrome、Python 3.12+，在本目录运行。固定工具链安装在本工具的 vite 目录，运行器不会在目标工程安装依赖或执行它的 npm scripts。
+
+```bash
+npm ci --prefix vite --ignore-scripts --no-audit --no-fund
+python3 -B -m unittest -q test_project_git test_project_model test_vite_process
+NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs
+```
+
+浏览器测试复制[试用清单](../../examples/checklist/)到临时目录，实际使用 Vite 与 Chrome，验证更新前后交互、访问限制、缓存、端口与退出。无语音或模型调用。回归使用开发依赖 playwright-core，只试用产品时可给 npm ci 加 --omit=dev。

@@ -19,6 +19,7 @@
 
 - 节点文档：[react-preview](docs/react-preview/spec-astra.md)
 - 新增：React 交互预览、HMR、授权与进程回收的节点契约（#16）。
+- 新增：固定 React/Vite 工具链、候选编译、按版本发布的工作区预览、示例与浏览器回归（#17）。
 
 ## 2026-12-28 · 预览与口述迭代 · Astra
 

@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 在 worktree 里运行 React 清单（Astra）
+
+[试用清单](examples/checklist/)是一个 React/Vite 项目。新增的运行器会在整轮写入核验后再通知 Vite 热更新。可按[本地回归说明](tools/charades-lab/README.md)试跑组件、样式和交互。此单先验证运行器，口述入口仍保持原行为。
+
 ## 2026-12-28 · 让预览里的按钮真的能点（Astra）
 
 [React 交互预览契约](docs/react-preview/spec-astra.md)约定在可信项目的独立 worktree 启动 Vite。试用后继续口述，批准新卡片才热更新，最后确认提交。本单只定范围和验收，默认静态入口不变。
