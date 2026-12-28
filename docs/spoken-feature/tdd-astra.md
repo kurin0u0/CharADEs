@@ -8,3 +8,11 @@
 | 集成 | 在本机单独授权执行，使用合成语音、真实本地 ASR、已登录 Codex 和一次性仓库。核对 Git 历史、延迟、Token 和关服后恢复。外部失败与跳过分开记录 |
 
 2026-12-28 契约前探针已分别跑通，尚未连成产品链路。Tingting 合成“每次加三，最多加到十”可识别，“上限十”曾被听成“上线时”。一次真实只读 Codex 调用返回符合要求的单行代码。实现后的数据另记。GitHub Actions 仅做 repo-hygiene。
+
+## #6 · 真实 Codex 生成与离线提交
+
+在 tools/charades-lab 运行 `python3 -B -m unittest -q test_lab test_provider worktree_probe test_spoken`，49 项通过，无跳过。新增 13 项覆盖旧版本、否定、并发、取消迟到、身份、异常回执、错误实现、Stop、提交前篡改、丢失提交回执、导出失败和恢复。测试替换真实生成函数，不消耗订阅。
+
+本机另做一次集成验证，Apple Silicon、Python 3.13.7、Codex CLI 0.180.0-alpha.5.1、sherpa-onnx 2.0.4。Tingting 合成三段中文，经本机 SenseVoice 得到否定、加五封顶二十、加三封顶十。第一段不能批准，最后一版经测试驱动确认后只发整数需求与固定提示。真实回执 8545 input tokens、24 output tokens，不估算订阅费用。批准到预览 5712 ms。任务提交 31e00a0，退出后重新 clone bundle，验证 HEAD 与连续点击、封顶、重置行为。此次从 Python 调用，浏览器和真人另验。
+
+旧入口 Chrome 回归在等待合成关键帧和非零音量时出现 6.5 秒超时。独立采样可观察到输出。改为每 60 ms 轮询，避免依赖浏览器绘制帧，保留原判据与超时。连续两遍四组通过。

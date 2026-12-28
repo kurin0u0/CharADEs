@@ -187,7 +187,7 @@ def stop_process(proc):
     raise ExitUnconfirmed("无法确认进程组已退出，已禁止丢弃。")
 
 
-def run_cli(args, task, env, prompt, cancel, completed_tool, progress):
+def run_cli(args, task, env, prompt, cancel, completed_tool, progress, *, validate=None, timeout=20):
     if cancel.is_set():
         raise Cancelled()
     proc = subprocess.Popen(
@@ -201,7 +201,7 @@ def run_cli(args, task, env, prompt, cancel, completed_tool, progress):
         text=True,
     )
     try:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + timeout
         pending = prompt
         while True:
             if cancel.is_set():
@@ -212,9 +212,11 @@ def run_cli(args, task, env, prompt, cancel, completed_tool, progress):
                 progress()
                 progress = None
             try:
-                stdout, _ = proc.communicate(pending, timeout=0.04)
+                stdout, stderr = proc.communicate(pending, timeout=0.04)
                 if completed_tool.is_set() and progress is not None:
                     progress()
+                if validate is not None:
+                    return validate(proc.returncode, stdout, stderr)
                 return verify_turn(proc.returncode, stdout)
             except subprocess.TimeoutExpired:
                 pending = None

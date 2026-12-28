@@ -44,6 +44,7 @@ class Lab:
         self.base = self.git(self.source, "rev-parse", "HEAD")
         self.index = (self.source / ".git/index").read_bytes()
         self.lock = threading.RLock()
+        self.keep = False
         self.worker = None
         self.revision = 0
         self._draft()
@@ -122,10 +123,16 @@ class Lab:
         ):
             raise LabError("任务分支或基线已变化，已阻止后续操作。")
 
+    def _expected(self):
+        return COUNTER.replace("STEP = 1", f"STEP = {self.step}").encode()
+
+    def _behavior(self):
+        return CHECK
+
     def _change(self):
         self._check_task()
         target = self.task / "counter.py"
-        expected = COUNTER.replace("STEP = 1", f"STEP = {self.step}").encode()
+        expected = self._expected()
         if (
             target.is_symlink()
             or not target.is_file()
@@ -146,7 +153,15 @@ class Lab:
         checked, diff = self._change()
         # Execute only checked bytes, never import from the writable task directory.
         subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", checked.decode("ascii") + CHECK, str(self.step)],
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                checked.decode("ascii") + self._behavior(),
+                str(self.step),
+            ],
             cwd=self.task,
             env=self._env,
             stdin=subprocess.DEVNULL,
@@ -163,6 +178,20 @@ class Lab:
             self._cancel_point()
             self._emit("file_changed", "counter.py 已修改，等待 CLI 最终回执。")
 
+    def _execute(self):
+        spec = {
+            "base": self.base,
+            "branch": self.branch,
+            "revision": self.revision,
+            "step": self.step,
+            "slow": self.slow,
+            "scope": ["counter.py"],
+            "initial": 0,
+            "after_two": 2 * self.step,
+            "reset": 0,
+        }
+        return codex_turn(self.task, spec, cancel=self.cancel, progress=self._tool_returned)
+
     def _run(self):
         try:
             self._cancel_point()
@@ -175,18 +204,7 @@ class Lab:
             with self.lock:
                 self._cancel_point()
                 self._emit("started", "已隔离 worktree，启动 Codex CLI。")
-            spec = {
-                "base": self.base,
-                "branch": self.branch,
-                "revision": self.revision,
-                "step": self.step,
-                "slow": self.slow,
-                "scope": ["counter.py"],
-                "initial": 0,
-                "after_two": 2 * self.step,
-                "reset": 0,
-            }
-            usage = codex_turn(self.task, spec, cancel=self.cancel, progress=self._tool_returned)
+            usage = self._execute()
             with self.lock:
                 self.usage = usage
                 self._cancel_point()
@@ -262,6 +280,9 @@ class Lab:
             self.error = "无法启动后台任务，未执行改动。请丢弃本轮后重试。"
             self._emit("failed", self.error)
 
+    def _subject(self):
+        return f"feat: increment counter by {self.step}-astra"
+
     def _commit(self):
         try:
             if self._verify() != self.diff:
@@ -270,7 +291,7 @@ class Lab:
             staged = self.git(self.task, "diff", "--cached", "--no-ext-diff", "--no-textconv", self.base)
             if staged != self.diff:
                 raise LabError("暂存内容与预览不同，已阻止提交。")
-            self.git(self.task, "commit", "-m", f"feat: increment counter by {self.step}-astra")
+            self.git(self.task, "commit", "-m", self._subject())
             self._check_base()
             self.commit = self.git(self.task, "rev-parse", "--short=7", "HEAD")
             self._emit("committed", "已提交到样例分支，main 保持原样。")
@@ -346,5 +367,5 @@ class Lab:
         self.cancel.set()
         if self.worker:
             self.worker.join()
-        if not self.exit_unconfirmed and self.root.exists():
+        if not self.keep and not self.exit_unconfirmed and self.root.exists():
             shutil.rmtree(self.root)

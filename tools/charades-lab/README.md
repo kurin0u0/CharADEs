@@ -50,3 +50,9 @@ NODE_PATH="$deps/node_modules" node browser_check.cjs
 - 只在可信的本机运行。实验的隔离假设要求可信的本机 Git、CLI 和测试代码。不要改成接收外部命令、目录、媒体或凭据的服务。
 
 [节点 Spec](../../docs/local-loop/spec-astra.md) · [API](../../docs/03-specs/api/local-loop-api-astra.md) · [测试证据](../../docs/local-loop/tdd-astra.md)
+
+## 口述功能的编码模块
+
+新模块 [spoken.py](spoken.py) 使用已登录 ChatGPT 的 Codex CLI。本目录运行 `python3 -B -m unittest -q test_spoken` 不使用真实订阅。原来的 `serve.py` 继续连接模拟 provider，不能在请求中切换到真实模型。
+
+真实模式在批准后向 Codex 发送固定编程任务和两个整数，可能消耗订阅额度。只用可信 Mac 和官方 CLI，回执不兼容会拒绝执行。二次确认产生本地提交并在 `~/Library/Application Support/CharADEs/commits/` 生成 bundle。用 `git clone "/实际目录/counter.bundle" counter-demo` 取回代码和历史。若导出失败，请立即按界面提示的位置保留仓库，系统临时目录不能长期保存。
