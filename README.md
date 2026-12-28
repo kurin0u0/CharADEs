@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 全栈项目预览的使用范围（Astra）
+
+[新节点](docs/fullstack-preview/spec-astra.md) 计划在独立 worktree 中使用项目的 npm 包、Vite 别名与常量，连接同进程 Node API。每轮口述修改仍须重新批准。当前契约尚未开放启动入口。
+
 ## 2026-12-28 · 两轮口述给清单加上全选与重置（Astra）
 
 在 [React 清单](examples/checklist/README.md) 里试试“全部完成”和“全部重置”。本机 SenseVoice 识别两段合成中文语音，真实 Codex 先加绿色按钮，再改为深蓝色并补上重置。页面热更新后仍在“待办”，保留了 1/4 进度。核对效果后仅提交一次。[验收记录](docs/react-preview/tdd-astra.md) 包含实测时间和未达标项。
