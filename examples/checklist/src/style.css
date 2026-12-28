@@ -1,0 +1,115 @@
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  color: #172e28;
+  background: #eef1ec;
+  font: 15px/1.4 system-ui, "PingFang SC", sans-serif;
+  padding: clamp(12px, 3vh, 36px) 3vw;
+}
+main {
+  margin: auto;
+  max-width: 676px;
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 8px 25px #1229170c, 0 1px 2px #12291722;
+  --inset: clamp(16px, 4vw, 32px);
+}
+header, label, .brand, nav, output {
+  display: flex;
+  align-items: center;
+}
+header {
+  justify-content: space-between;
+  padding: 15px var(--inset);
+  border-radius: 18px 18px 0 0;
+  color: white;
+  background:
+    linear-gradient(100deg, #143f35 28%, transparent),
+    linear-gradient(#ffffff0c 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(90deg, #ffffff0c 1px, transparent 1px) 0 0 / 22px 22px,
+    #205749;
+}
+svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 1.8;
+}
+.brand { font-weight: 600; font-size: 13px; gap: 6px; color: #e2f0e4 }
+.brand svg { width: 17px; color: #c3f27e; stroke-width: 3 }
+h1 { font-size: clamp(25px, 4vw, 31px); letter-spacing: .04em; margin: 3px 0 0 }
+output {
+  width: 76px;
+  height: 76px;
+  justify-content: center;
+  position: relative;
+  white-space: pre;
+  font: 500 15px/1 system-ui;
+  color: #cce0db;
+}
+output svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: #ffffff30;
+  stroke-width: 5;
+  transform: rotate(-90deg);
+}
+circle + circle { stroke: #c3f27e; transition: stroke-dasharray .25s }
+output b { color: white; font-size: 24px; margin-right: 2px }
+nav {
+  gap: clamp(14px, 3vw, 28px);
+  border-bottom: 1px solid #e6ebe6;
+  padding: 0 var(--inset);
+}
+button {
+  appearance: none;
+  background: none;
+  cursor: pointer;
+  font: 500 14px/1 system-ui, "PingFang SC", sans-serif;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  color: #596961;
+  padding: 2px 1px 0;
+  height: 52px;
+}
+button:hover, button[aria-pressed=true] { color: #11644a }
+button[aria-pressed=true] { border-color: #177d5d; font-weight: bold }
+:focus-visible { outline: 3px solid #e99529; outline-offset: 2px }
+ul { margin: 0; padding: 0 var(--inset); list-style: none }
+li + li { border-top: 1px solid #edf0ec }
+label {
+  gap: clamp(10px, 2vw, 16px);
+  min-height: clamp(67px, 14.5vh, 86px);
+  padding-block: 7px;
+  cursor: pointer;
+  font-weight: 600;
+}
+label:hover { color: #147a59 }
+label svg {
+  box-sizing: content-box;
+  padding: 9px;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  background: #e9f3ee;
+  color: #186447;
+  border-radius: 11px;
+}
+label:has(:checked) svg { background: #f0f3ef; color: #6c7d75 }
+small { display: block; font-weight: 400; color: #657069; margin-top: 3px }
+input {
+  flex: none;
+  margin: 0 0 0 auto;
+  width: 21px;
+  height: 21px;
+  cursor: pointer;
+  accent-color: #16774f;
+}
+label:has(:checked) span { color: #64726a; text-decoration: line-through }
+p { padding: 48px 8px; margin: 0; text-align: center; color: #5b7067 }
+@media (prefers-reduced-motion: reduce) {
+  circle + circle { transition: none }
+}

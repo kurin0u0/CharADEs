@@ -1,0 +1,241 @@
+"""Opt-in Vite preview for a bounded set of tracked React modules."""
+
+import json
+import os
+import re
+import selectors
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from project_git import LIMIT, checked, require, source_text
+from provider import (
+    Cancelled,
+    ExitUnconfirmed,
+    environment,
+    run_cli,
+    signal_group,
+    stop_process,
+)
+
+RUNNER = Path(__file__).resolve().parent / "vite" / "runner.mjs"
+MAX_BYTES = 8 * 1024 * 1024
+START_TIMEOUT = 8
+PUBLISH_TIMEOUT = 1.5
+LOOPBACK = rb"http://127\.0\.0\.1:([1-9][0-9]{0,4})"
+
+
+@checked
+def configure(project, directory):
+    """Narrow the existing Git allowlist before exposing any choices to the UI."""
+    require(
+        isinstance(directory, str)
+        and (
+            directory == "."
+            or re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*", directory)
+        )
+        and not project.symlinks,
+        "请使用无软链接的仓库和规范的 Vite 应用相对路径。",
+    )
+    prefix = "" if directory == "." else directory + "/"
+    entry = prefix + "index.html"
+    files = [
+        name
+        for name in project.files
+        if name.startswith(prefix + "src/")
+        and name.endswith((".js", ".jsx", ".ts", ".tsx", ".css"))
+        and " " not in name
+    ]
+    require(
+        entry in project.files and 1 <= len(files) <= 500,
+        "Vite 需要已跟踪的 index.html 和 1–500 个 src 源文件。",
+    )
+    local = tuple(name.removeprefix(prefix) for name in (entry, *files))
+    _validate_sources(project.root / directory, local, {})
+    project.vite = directory
+    project.vite_files = local
+    project.files = files
+
+
+def _validate_sources(root, files, edits):
+    total = 0
+    for name in files:
+        path = root / name
+        require(path.resolve(strict=True) == path and path.is_file())
+        if name in edits:
+            data = edits[name].encode()
+        else:
+            with path.open("rb") as handle:
+                data = handle.read(LIMIT + 1)
+        source_text(data)
+        total += len(data)
+        require(total <= MAX_BYTES, "Vite 应用源码超过 8 MiB。")
+
+
+def _line(data):
+    return json.dumps(data, ensure_ascii=False) + "\n"
+
+
+def _check_result(code, out, _err):
+    require(code == 0 and out == "ok\n", "Vite 编译检查失败，请核对语法、模块和预装工具链。")
+
+
+def _exchange(proc, payload, timeout, cancel=None):
+    """Bound both sides of the persistent pipe, even for a full 4-file replacement."""
+    deadline = time.monotonic() + timeout
+    pending = memoryview(_line(payload).encode())
+    reply = bytearray()
+    with selectors.DefaultSelector() as events:
+        events.register(proc.stdin, selectors.EVENT_WRITE)
+        events.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "等待 Vite 响应超时。")
+            for key, _ in events.select(min(remaining, 0.05)):
+                try:
+                    if key.fileobj is proc.stdin:
+                        sent = os.write(key.fd, pending)
+                        pending = pending[sent:]
+                        if not pending:
+                            events.unregister(proc.stdin)
+                    else:
+                        chunk = os.read(key.fd, 128)
+                        require(
+                            chunk and not pending and len(reply) + len(chunk) <= 128, "Vite 回执异常。"
+                        )
+                        reply.extend(chunk)
+                        if b"\n" in reply:
+                            return bytes(reply)
+                except BlockingIOError:
+                    continue
+
+
+class Vite:
+    def __init__(self, task, origin):
+        match = re.fullmatch(LOOPBACK, origin.encode())
+        require(match and int(match[1]) <= 65535, "控制台地址无效。")
+        self.task = task
+        self.origin = origin
+        self.root = task.path / task.project.vite
+        self.proc = self.home = self.pending = None
+        self.address = ""
+        self.published = False
+
+    @property
+    def running(self):
+        proc = self.proc
+        return proc is not None and proc.poll() is None
+
+    @property
+    def url(self):
+        return self.address if self.published and self.running else ""
+
+    @checked
+    def prepare(self, changes, cancel):
+        self.pending = None
+        if cancel.is_set():
+            raise Cancelled()
+        require(not self.published or self.running, "Vite 已退出，请检查任务。")
+        require(isinstance(changes, dict) and changes and changes.keys() <= set(self.task.files))
+        require(self.root.resolve(strict=True) == self.root)
+        files = self.task.project.vite_files
+        edits = {}
+        for name, text in changes.items():
+            local = (self.task.path / name).relative_to(self.root).as_posix()
+            require(local in files and local.startswith("src/") and isinstance(text, str))
+            edits[local] = text
+        _validate_sources(self.root, files, edits)
+        payload = {"files": files, "changes": edits, "origin": self.origin}
+        node = shutil.which("node", path=os.defpath + ":/opt/homebrew/bin:/usr/local/bin")
+        require(node, "Vite 预览需要 Node.js。")
+        args = [node, str(RUNNER)]
+        # Keep compiler scratch files out of both Git trees and the serving process's cache.
+        temp = Path(tempfile.mkdtemp(dir=self.task.path.parent))
+        try:
+            run_cli(
+                [*args, "check"],
+                self.root,
+                environment(temp),
+                _line(payload),
+                cancel,
+                threading.Event(),
+                None,
+                validate=_check_result,
+                timeout=START_TIMEOUT,
+            )
+        except ExitUnconfirmed:
+            temp = None  # A process may still be using its cache.
+            raise
+        finally:
+            if temp is not None:
+                shutil.rmtree(temp)
+        if cancel.is_set():
+            raise Cancelled()
+        if self.proc is None:
+            require(not self.published, "Vite 已退出，请检查任务。")
+            self._start(args, payload, cancel)
+        require(self.running, "Vite 已退出，请检查任务。")
+        self.pending = edits
+
+    def _start(self, args, payload, cancel):
+        self.home = Path(tempfile.mkdtemp(dir=self.task.path.parent))
+        try:
+            proc = self.proc = subprocess.Popen(
+                [*args, "serve"],
+                cwd=self.root,
+                env=environment(self.home),
+                start_new_session=True,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+            os.set_blocking(proc.stdin.fileno(), False)
+            os.set_blocking(proc.stdout.fileno(), False)
+            line = _exchange(proc, payload, START_TIMEOUT, cancel)
+            match = re.fullmatch(LOOPBACK + rb"/[0-9a-f]{32}/\n", line)
+            require(
+                match and int(match[1]) <= 65535 and not line.startswith(self.origin.encode() + b"/"),
+                "Vite 预览地址无效。",
+            )
+            self.address = line.decode().strip()
+        except Exception:
+            self.close()
+            raise
+
+    @checked
+    def publish(self):
+        """Only acknowledge the exact snapshot written by Task.apply."""
+        try:
+            require(self.running and self.pending, "Vite 未准备好。")
+            for name, text in self.pending.items():
+                path = self.root / name
+                require(path.resolve(strict=True) == path and path.read_bytes() == text.encode())
+            reply = _exchange(self.proc, {"changes": self.pending}, PUBLISH_TIMEOUT)
+            require(reply == b"ok\n" and self.running, "Vite 发布未确认。")
+            self.published = True
+            self.pending = None
+        except Exception:
+            self.task.can_discard = False
+            self.close()
+            raise
+
+    @checked
+    def close(self):
+        self.pending = None
+        self.address = ""
+        proc = self.proc
+        if proc is not None:
+            if proc.poll() is None or signal_group(proc, 0):
+                stop_process(proc)
+            proc.stdin.close()
+            proc.stdout.close()
+            self.proc = None
+        if self.home is not None:
+            shutil.rmtree(self.home)
+            self.home = None

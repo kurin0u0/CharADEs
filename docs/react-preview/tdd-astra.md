@@ -5,3 +5,9 @@
 3. R6 使用可公开的 React 项目，合成中文语音通过真实录音流程、SenseVoice 和 Codex。逐次查看卡片与页面再点击，比较父提交和最终累计 Diff。计时与用量缺口如实记录。真人麦克风、Owner 验收和 CI 单列，不保留录音或截屏。
 
 补充 R2、R4。检查禁 CORS、拒绝错误 Host、Origin、无前缀、非授权 /@fs/ 和异源 WebSocket。模拟有反馈时服务丢失、迟到识别和发布回执丢失。分别断言原服务可恢复、只能丢弃或完全冻结。构建时验证候选路径命中模块图，拒绝未解析依赖。
+
+## #17 · 在 worktree 里运行 React 清单
+
+在 tools/charades-lab 按 README 安装固定工具链。运行 `python3 -B -m unittest -q test_project_git test_project_model test_vite_process` 与 `NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs`。新 Git 测试在原版分别因不接受 JSX 与缺少 publish 参数失败，接入后检查失败回执回滚并冻结。
+
+真实 Chrome 使用示例副本，项目自带的 Vite 和 PostCSS 配置一旦加载就会抛错。无输出预检分别拒绝语法错误、缺失模块和未从入口加载的修改文件。页面在预览 origin 上加载，拒绝未授权的 HTTP 与 WebSocket，忽略项目环境文件。勾选、筛选后原地更新组件和 CSS，仍保留同一页面与选中项，点击新版按钮能清空状态。关闭管道后端口拒绝连接，工作区无额外文件。此脚本无需模型订阅。

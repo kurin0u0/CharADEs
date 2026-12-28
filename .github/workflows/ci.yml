@@ -72,3 +72,16 @@ jobs:
       - name: Check project approval, model boundaries and isolated Git changes
         working-directory: tools/charades-lab
         run: python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech test_project_preview test_project_iterations
+
+      - name: Set up Node.js for the pinned preview runtime
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Test the Vite controller and interactive React preview
+        working-directory: tools/charades-lab
+        run: |
+          npm ci --prefix vite --ignore-scripts --no-fund --no-audit
+          python -B -m unittest -v test_vite_process
+          NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs

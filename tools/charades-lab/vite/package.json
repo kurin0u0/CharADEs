@@ -1,0 +1,14 @@
+{
+  "name": "charades-vite-preview",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@vitejs/plugin-react": "6.4.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.4.6"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

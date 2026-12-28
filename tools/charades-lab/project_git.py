@@ -88,7 +88,7 @@ def identity(root):
 def eligible(name):
     return (
         len(name) <= 180
-        and re.fullmatch(r"[A-Za-z0-9_./ -]+\.(py|js|mjs|cjs|html|css)", name)
+        and re.fullmatch(r"[A-Za-z0-9_./ -]+\.(py|js|mjs|cjs|html|css|jsx|ts|tsx)", name)
         and not SENSITIVE.search(name)
         and all(not p.startswith((".", "-")) and p.lower() not in EXCLUDED for p in name.split("/"))
     )
@@ -101,7 +101,7 @@ def source_text(data):
 
 class Project:
     @checked
-    def __init__(self, repo: Path, worktrees: Path | None = None, *, web=False):
+    def __init__(self, repo: Path, worktrees: Path | None = None, *, web=False, dynamic=False):
         self.root = repo.resolve(strict=True)
         self.directory = fingerprint(self.root)[:3]
         self.worktrees = (
@@ -111,6 +111,7 @@ class Project:
         self.ref, self.base = identity(self.root)
         self.files = []
         self.tracked = set()
+        self.symlinks = False
         entries = git(self.root, "ls-tree", "-rlz", self.base).split(b"\0")[:-1]
         for entry in entries:
             metadata, raw = entry.split(b"\t", 1)
@@ -118,9 +119,17 @@ class Project:
             require(kind == b"blob", "暂不支持含 submodule 的项目。")
             name = os.fsdecode(raw)
             self.tracked.add(name)
-            if not web and name.endswith((".html", ".css")):
+            self.symlinks |= mode == b"120000"
+            if not dynamic and name.endswith((".jsx", ".ts", ".tsx")):
                 continue
-            if mode == b"100644" and 0 < int(size) <= LIMIT and len(self.files) < 500 and eligible(name):
+            if not (web or dynamic) and name.endswith((".html", ".css")):
+                continue
+            if (
+                mode == b"100644"
+                and 0 < int(size) <= LIMIT
+                and (dynamic or len(self.files) < 500)
+                and eligible(name)
+            ):
                 self.files.append(name)
         self.check()
 
@@ -292,7 +301,7 @@ class Task:
         self.entries[name] = fingerprint(target)
 
     @checked
-    def apply(self, text: str | dict[str, str]):
+    def apply(self, text: str | dict[str, str], *, publish=None):
         self.current()
         updates = {self.file: text} if self.single else text
         require(
@@ -310,11 +319,17 @@ class Task:
 
         self.can_discard = False
         previous = self.expected.copy()
+        publishing = False
         try:
             for name, data in changes.items():
                 self._replace(name, data)
             patch = self._diff()
-        except (LabError, *LOCAL_ERRORS):
+            if publish is not None:
+                self.project.check()
+                self._verify()
+                publishing = True
+                publish()
+        except Exception:  # Restore proven writes even when the preview bridge failed.
             # Roll back only a known partial write. Ownership or recovery failure stays frozen.
             self.project.check()
             self._verify()
@@ -323,7 +338,8 @@ class Task:
                     self._replace(name, previous[name])
             self._verify()
             require(self._diff() == self.preview)
-            self.can_discard = True
+            # Once publication started the in-memory version may have changed.
+            self.can_discard = not publishing
             raise
         self._verify()
         self.preview = patch
