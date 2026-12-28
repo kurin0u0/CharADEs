@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 真实项目中的 Spec 和 Git 隔离（Astra）
+
+[ProjectLab](tools/charades-lab/project.py) 可在可信仓库中将口述整理成 Spec，确认后只改选定文件，核对 Diff 后另行提交。首次实测发现模型猜错事件字段，已丢弃。浏览器入口和业务验证下一单接入。
+
 ## 2026-12-28 · 口述修改真实项目（Astra）
 
 [项目口述节点](docs/project-voice/spec-astra.md)将自由转写、结构化 Spec、源码授权和真实 worktree 分开。先定义验收和接口，后续实现独立入口。

@@ -57,11 +57,14 @@ def _unique(pairs):
     return dict(pairs)
 
 
-def receipt(status, stdout, _stderr):
+def json_receipt(status, stdout, _stderr):
+    """Accept a single tool-free turn. The caller validates the payload schema."""
     if status:
         raise LabError("Codex 未正常完成，请检查订阅、网络及 CLI 版本。不会自动重试。")
     try:
-        events = [json.loads(line, object_pairs_hook=_unique) for line in stdout.splitlines()]
+        events = [
+            json.loads(line, object_pairs_hook=_unique) for line in stdout.rstrip("\n").split("\n")
+        ]
         if events and events[0]["type"] == "thread.started":
             events.pop(0)
         if [e["type"] for e in events] != ["turn.started", "item.completed", "turn.completed"]:
@@ -70,15 +73,22 @@ def receipt(status, stdout, _stderr):
         if item["type"] != "agent_message":
             raise ValueError
         obj = json.loads(item["text"], object_pairs_hook=_unique)
-        if not isinstance(obj, dict) or set(obj) != {"code"} or not isinstance(obj["code"], str):
-            raise ValueError
+        if not isinstance(obj, dict):
+            raise TypeError
         usage = events[-1].get("usage")
         keys = ("input_tokens", "output_tokens")
         if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0 for k in keys):
-            return obj["code"], {k: usage[k] for k in keys}
-        return obj["code"], None
-    except (TypeError, KeyError, ValueError, IndexError) as exc:
-        raise LabError("需要一次完整的纯代码回执，未接受本次结果。") from exc
+            return obj, {k: usage[k] for k in keys}
+        return obj, None
+    except (TypeError, KeyError, ValueError, IndexError, RecursionError) as exc:
+        raise LabError("需要一次完整的结构化回执，未接受本次结果。") from exc
+
+
+def receipt(status, stdout, stderr):
+    obj, usage = json_receipt(status, stdout, stderr)
+    if set(obj) != {"code"} or not isinstance(obj["code"], str):
+        raise LabError("需要一次完整的纯代码回执，未接受本次结果。")
+    return obj["code"], usage
 
 
 def generate(step, limit, cancel):
@@ -89,6 +99,16 @@ def generate(step, limit, cancel):
         or limit not in LIMITS.values()
     ):
         raise LabError("不支持此步长或上限。")
+    prompt = (
+        "No tools. Complete the body of this synthetic Python function: def advance(value): ... . "
+        "Return one Python return statement using min, integer literals and +. "
+        f"Increase value by {step}, cap at {limit}. No explanation."
+    )
+    return query(prompt, SCHEMA, cancel, validate=receipt)
+
+
+def query(prompt, schema, cancel, *, validate=json_receipt):
+    """One subscription turn in a fresh directory. Prompts only travel via stdin."""
     exe = find_codex()
     if not exe:
         raise LabError("请先安装并登录 Codex CLI。")
@@ -96,8 +116,8 @@ def generate(step, limit, cancel):
     with cli_home() as folder:
         done = threading.Event()
         run_cli([exe, "login", "status"], folder, env, "", cancel, done, None, validate=login, timeout=5)
-        schema = folder / "schema.json"
-        schema.write_text(json.dumps(SCHEMA))
+        schema_file = folder / "schema.json"
+        schema_file.write_text(json.dumps(schema))
         args = [
             exe,
             "--ask-for-approval",
@@ -119,15 +139,10 @@ def generate(step, limit, cancel):
             "-c",
             'forced_login_method="chatgpt"',
             "--output-schema",
-            str(schema),
+            str(schema_file),
             "-",
         ]
-        prompt = (
-            "No tools. Complete the body of this synthetic Python function: def advance(value): ... . "
-            "Return one Python return statement using min, integer literals and +. "
-            f"Increase value by {step}, cap at {limit}. No explanation."
-        )
-        return run_cli(args, folder, env, prompt, cancel, done, None, validate=receipt, timeout=60)
+        return run_cli(args, folder, env, prompt, cancel, done, None, validate=validate, timeout=60)
 
 
 def candidate(line, step, limit):

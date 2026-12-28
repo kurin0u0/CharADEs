@@ -34,3 +34,10 @@
 枚举最多 500 个候选路径，实际选择后、分享源码前验证字节。源基线用 Git status --porcelain --untracked-files=all 判定，允许 ignored 缓存。任务额外检查 ignored 和手工新增内容。Python 用隔离解释器的 compile 或 ast.parse，JavaScript 用 node --check 的标准输入，缺失检查器则失败。提交成功后保留分支与仓外 worktree，关服仍保留。
 
 draft 与 approve 各只启动一次推理。仅向 CLI 传 HOME、PATH、LC_ALL，检查 ChatGPT 登录（5 秒），强制 chatgpt、只读、禁工具、搜索、插件、子任务和记忆。在空临时目录运行，联网仅用于正常的订阅服务通信。每阶段最长 60 秒，超时终止进程组。禁 API key、自动重试、充值和模拟回退。
+
+## Core 实现
+
+- `project.py` 中的 ProjectLab 只开放当前动作清单。state 返回独立快照。同步动作锁内复核版本。模型任务在锁外工作，stop 设事件，结束时锁内核对取消信号。执行期间只能 stop，不能另起工作线程。每次生成或执行记录独立耗时与用量。事件时间从本轮开始计算。
+- `project_model.py` 将草稿和编码分别交给 `spoken.query`。单独的“确认并提交”等空指令本地追问。编码只接受 edits 数组的 old、new 字符串，对原始文本同时定位，拒绝重叠。模型不应猜字段，缺依据时应返回空列表并阻止写入。仍需人工核对语义。
+- `project_git.py` 中的 Project 检查原分支、HEAD 和干净状态，拒绝 submodule、外部 filter、partial clone、隐藏修改的 index。Task 在审批后才分配。提交时重新检验目录清单、index、基线、文件内容、暂存树与预览的 Diff，commit-tree 生成单亲提交，update-ref 事务同时校验源引用及原任务引用。应用不修改源 index。遇到手工介入或进程无法确认退出时保留现场。
+- 系统假设用户控制可信 Git 工具链及仓库配置，操作期间不允许其他进程并发写入任务目录。文件系统检查和替换之间不具备跨进程事务保证。JS 用本机 Node.js 的 --check，.mjs 指定 module、.cjs 指定 commonjs，.js 使用运行时标准输入的默认解析模式。
