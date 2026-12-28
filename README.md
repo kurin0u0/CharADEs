@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 口述修改真实项目（Astra）
+
+[项目口述节点](docs/project-voice/spec-astra.md)将自由转写、结构化 Spec、源码授权和真实 worktree 分开。先定义验收和接口，后续实现独立入口。
+
 ## 2026-12-28 · 在浏览器口述、试用并提交（Astra）
 
 这台 Mac 已接通本地 SenseVoice 和真实 Codex。按[说明](tools/charades-lab/README.md)安装后双击 [Spoken.command](tools/charades-lab/Spoken.command)，说“计数器每次加三，最多加到十”。确认后消耗现有订阅，预览后另点一次提交，得到可恢复的 Git bundle。[验收表](docs/spoken-feature/ac-astra.md)记录了合成语音测试，真人验收待做。
