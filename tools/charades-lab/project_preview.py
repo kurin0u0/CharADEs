@@ -35,6 +35,16 @@ def _attrs(tag, attrs):
 
 
 class _Page(HTMLParser):
+    # These subtrees are discarded. Treat tag-like text inside them as data even
+    # on Python versions that do not yet special-case title and textarea.
+    CDATA_CONTENT_ELEMENTS = (
+        *HTMLParser.CDATA_CONTENT_ELEMENTS,
+        "title",
+        "textarea",
+        "iframe",
+        "noscript",
+    )
+
     def __init__(self, entry, sheets):
         super().__init__()
         self.directory = posixpath.dirname(entry)

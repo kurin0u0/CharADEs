@@ -96,3 +96,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(doc.count("<style"), 2)
         self.assertNotIn("<img", doc)
         self.assertEqual(doc.count(r"\3c "), 5)
+
+    def test_text_in_hidden_elements_cannot_swallow_following_styles_and_body(self):
+        for section in (
+            "<title>Embed <iframe></title>",
+            '<iframe src="x">No <iframe> support</iframe>',
+            "<textarea>Write <script> safely</textarea>",
+            "<noscript>Example <title></noscript>",
+        ):
+            with self.subTest(section=section):
+                doc = render_preview(
+                    {"a.html": section + "<style>h1{color:red}</style><h1>今日计划</h1>"}, NONCE
+                )
+                self.assertIn("<body><h1>今日计划</h1></body>", doc)
+                self.assertIn(">h1{color:red}</style>", doc)
