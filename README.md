@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 先看页面，再口述修改（Astra）
+
+[下一轮契约](docs/preview-loop/spec-astra.md)确定多文件范围、隔离的 HTML/CSS 预览和同一 worktree 内的多轮反馈。实现和验收分单进行。
+
 ## 2026-12-28 · 用 CharADEs 给自己加上执行时间（Astra）
 
 项目页面的每条执行记录现在都显示本轮经过的秒数。这个改动来自两次中文口述。Chrome 将合成语音送入本机 SenseVoice，真实 Codex 先生成和修订 Spec，再修改 CharADEs 自己的源码。我核对 Git Diff 后通过页面提交到独立分支。[原始提交 e613da3](https://github.com/kurin0u0/CharADEs/commit/e613da34c090a1f24c082b5af8442fd093929d54) · [测试记录](docs/project-voice/tdd-astra.md)。真人口述和 5 秒内稳定生成 Spec 仍待验证。
