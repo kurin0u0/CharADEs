@@ -68,8 +68,11 @@ class SpeechHTTPTests(unittest.TestCase):
             {"Content-Type": "application/json"},
         ):
             self.assertEqual(self.request(**header)[0], 403)
-        for body in (b"", b"1", b"123", bytes(256002)):
+        for body in (b"", b"1", b"123"):
             self.assertEqual(self.request(body)[0], 400)
+        # Reject over-limit headers before reading. Sending the whole invalid body
+        # races the server closing its socket after writing the 400 response.
+        self.assertEqual(self.request(b"", **{"Content-Length": "256002"})[0], 400)
         for header in (
             {"X-Lab-Revision": "-1"},
             {"X-Lab-Revision": "1" * 17},

@@ -7,3 +7,5 @@
 - POST /speech 使用当前 X-Lab-Revision 和原有 PCM16LE 约束。只在 LISTENING 接收，识别仅生成待核对的文字。过期或重复请求返回 409。
 
 写入失败后重读状态，禁止自动重放。模型及 Git 失败只显示受控错误。保留现场时显示本地任务位置。
+
+快照另含 actions（当前允许的动作名数组）与 decoding（解码占用标志）。前端按清单展示，服务器仍独立校验。events 各含 message 和本轮相对时间 ms。usage 按阶段列出 stage、elapsed_ms 和可空的 tokens，已知时含 input_tokens、output_tokens。快照的 elapsed_ms 表示当前或最近阶段耗时。切换文件或 reset 清空这些记录。

@@ -69,3 +69,9 @@ NODE_PATH="$deps/node_modules" node browser_check.cjs
 - 只在可信的本机运行。实验的隔离假设要求可信的本机 Git、CLI 和测试代码。不要改成接收外部命令、目录、媒体或凭据的服务。
 
 [节点 Spec](../../docs/local-loop/spec-astra.md) · [API](../../docs/03-specs/api/local-loop-api-astra.md) · [测试证据](../../docs/local-loop/tdd-astra.md)
+
+## 真实项目 Core
+
+[project-voice](../../docs/project-voice/spec-astra.md) 使用独立的 ProjectLab。它的开发测试仅操作临时 Git 仓库，模型为测试替身。在本目录运行 `python3.13 -B -m unittest -v test_project test_project_model test_project_git test_project_flow`。需要 Git，JavaScript 解析检查需要 Node.js。GitHub 的 repo-hygiene 也运行这组测试。
+
+本机真正执行任务时仅允许自己信任的干净仓库。请勿选择含个人数据、凭证或未获授权的源码。文件名过滤不能证明内容安全。语法检查不验证业务逻辑，提交前必须查看实际 Diff。
