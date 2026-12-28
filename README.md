@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 口述修改前后端的授权边界（Astra）
+
+本轮[设计](docs/joint-edit/spec-astra.md)让一个需求覆盖 React 和已有的 Web API。涉及本机执行的新后端代码先展示候选，确认后才能运行。本单只定契约。
+
 ## 2026-12-28 · 在有后端的 React 项目里边试边改（Astra）
 
 从[本机工具](tools/charades-lab/README.md)用 `--repo /path/to/repo --stack .` 选择可信项目。在独立 worktree 中加载已安装的 npm 包、受限 Vite 配置和本机 JSON API。每轮口述先看 Spec，再批准修改。可以点按钮、提交表单、看热更新，核对累计 Diff 后一次提交。只改前端，内存业务数据随服务停止而清空。项目代码有本机权限，使用前请看[支持范围](docs/fullstack-preview/api-astra.md)。
