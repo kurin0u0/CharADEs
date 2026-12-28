@@ -12,6 +12,19 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    """Use the bound IPv4 address without waiting for a reverse DNS lookup."""
+
+    def __init__(self, handler):
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def server_bind(self):
+        # HTTPServer.server_bind calls getfqdn, which can block even on localhost.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class LabError(Exception):
@@ -136,7 +149,7 @@ def scripted_model(spec, scenario):
             self.end_headers()
             self.wfile.write(data)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LoopbackServer(Handler) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:

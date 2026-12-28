@@ -6,10 +6,11 @@ import secrets
 import subprocess
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from lab import Lab, LabError
+from provider import LoopbackServer
 
 ROOT = Path(__file__).resolve().parent
 FILES = {
@@ -20,11 +21,11 @@ FILES = {
 }
 
 
-class LocalServer(ThreadingHTTPServer):
+class LocalServer(LoopbackServer):
     daemon_threads = False
 
     def __init__(self, lab):
-        super().__init__(("127.0.0.1", 0), Handler)
+        super().__init__(Handler)
         self.lab = lab
         self.token = secrets.token_hex(32)
         self.host = f"127.0.0.1:{self.server_port}"

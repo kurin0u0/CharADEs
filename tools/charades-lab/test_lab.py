@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from lab import COUNTER, Lab, LabError
-from provider import ExitUnconfirmed, find_codex
+from provider import ExitUnconfirmed, find_codex, scripted_model
 from serve import LocalServer
 
 
@@ -285,6 +285,14 @@ class GateTests(unittest.TestCase):
             self.assertTrue(self.lab.task.exists())
         finally:
             self.lab.exit_unconfirmed = False  # No process started in this test.
+
+    def test_both_servers_start_without_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")):
+            with LocalServer(self.lab) as server:
+                self.assertEqual(("127.0.0.1", server.server_port), server.server_address)
+                self.assertGreater(server.server_port, 0)
+            with scripted_model({"step": 5}, "normal") as (url, *_):
+                self.assertRegex(url, r"^http://127\.0\.0\.1:[1-9]\d*/")
 
     def test_loopback_boundaries(self):
         with LocalServer(self.lab) as server:
