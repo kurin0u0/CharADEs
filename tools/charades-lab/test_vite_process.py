@@ -183,4 +183,23 @@ class ViteProcessTests(unittest.TestCase):
             self.change("next")
         self.vite.close()
         self.assertFalse(home.exists())
-        self.task.discard()
+        with self.assertRaises(LabError):
+            self.task.discard()
+
+    def test_preflight_unknown_exit_blocks_further_git_and_preview_actions(self):
+        self.launch()
+        self.change("first")
+        with (
+            patch("project_vite.run_cli", side_effect=ExitUnconfirmed),
+            self.assertRaises(ExitUnconfirmed),
+        ):
+            self.vite.prepare({APP: "next"}, self.cancel)
+        self.assertFalse(self.task.can_discard)
+        with patch("project_vite.run_cli") as retry, self.assertRaises(LabError):
+            self.vite.prepare({APP: "next"}, self.cancel)
+        retry.assert_not_called()
+        self.vite.close()
+        for action in (self.task.commit, self.task.discard):
+            with self.assertRaises(LabError):
+                action()
+        self.assertEqual((self.task.path / APP).read_text(), "first")

@@ -30,3 +30,5 @@ project_vite.Vite.prepare 在独立 Node 进程内检查入口和候选的模块
 两端只提供 react、react/jsx-runtime、react/jsx-dev-runtime、react-dom 和 react-dom/client 五个入口。运行器在初始快照、构建候选、发布候选处限制 CSS 间接读取。请从 JS 导入独立样式表。当前保守拒绝 CSS Modules 和 HTML 或样式中含 @import、url()、image-set() 的文本，含注释中的匹配。此限制用于受信项目，未隔离任意第三方代码。
 
 Task 以本轮实际写入的完整文件和内容核对预检回执。额外或错配文件不发布。退出未确认时立即冻结，禁止回写，即使磁盘已是候选版本。
+
+同一冻结规则覆盖预检和独立停服，无法确认退出时也不能另派预检。入口使用简单 HTML 外壳，以 src 下的本地模块为入口，样式由模块导入。暂不支持独立 HTML 资源标签、内嵌 style、new URL() 或 import.meta.glob 等资源扩展。拒绝规则保守，可能匹配注释及字符串，不能用于运行不可信工程。

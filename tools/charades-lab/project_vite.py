@@ -140,6 +140,7 @@ class Vite:
         self.pending = None
         if cancel.is_set():
             raise Cancelled()
+        require(self.task.can_discard, "任务已冻结。")
         require(not self.published or self.running, "Vite 已退出，请检查任务。")
         require(isinstance(changes, dict) and changes and changes.keys() <= set(self.task.files))
         require(self.root.resolve(strict=True) == self.root)
@@ -169,6 +170,7 @@ class Vite:
                 timeout=START_TIMEOUT,
             )
         except ExitUnconfirmed:
+            self.task.can_discard = False
             temp = None  # A process may still be using its cache.
             raise
         finally:
@@ -234,8 +236,12 @@ class Vite:
         self.address = ""
         proc = self.proc
         if proc is not None:
-            if proc.poll() is None or signal_group(proc, 0):
-                stop_process(proc)
+            try:
+                if proc.poll() is None or signal_group(proc, 0):
+                    stop_process(proc)
+            except ExitUnconfirmed:
+                self.task.can_discard = False
+                raise
             proc.stdin.close()
             proc.stdout.close()
             self.proc = None

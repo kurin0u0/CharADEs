@@ -33,13 +33,22 @@ function source(name) {
   return file;
 }
 
-function validateStyles(files) {
+function validateResources(files) {
   // Vite can read @import, CSS Modules and asset references outside the load hook.
   // Support self-contained CSS imported by JS. Check the initial and every candidate snapshot.
   for (const [file, text] of files) {
+    if (file.endsWith(".html")) {
+      // This adapter accepts local module entries, without separate HTML assets.
+      check(!/<(?:link|img|source|video|audio|object|image|embed|iframe|style)\b|\b(?:href|poster|srcset)\s*=/i.test(text));
+      const entries = [...text.matchAll(/\bsrc\s*=\s*["'](?:\.\/|\/)?(src\/[\w.\/-]+)["']/gi)];
+      check(entries.length > 0 && entries.length === (text.match(/\bsrc\s*=/gi) || []).length);
+      for (const [, name] of entries) check(files.has(source(name)));
+    }
     if (file.endsWith(".css") || file.endsWith(".html")) {
       check(!file.endsWith(".module.css") && !/@import|(?:url|image-set)\s*\(/i.test(text));
     }
+    // Vite can expand these before normal module resolution, including in HTML scripts.
+    check(!/\bnew\s+URL\s*\(|\bimport\s*\.\s*meta\s*\.\s*glob\b/.test(text));
   }
 }
 
@@ -51,7 +60,7 @@ function overlay(current, changes, fromDisk) {
     if (fromDisk) check(readFileSync(file, "utf8") === text);
     next.set(file, text);
   }
-  validateStyles(next);
+  validateResources(next);
   return next;
 }
 
@@ -179,7 +188,7 @@ try {
   const { files, changes, origin } = await receive();
   const initial = new Map(files.map(source).map(file => [file, readFileSync(file, "utf8")]));
   check(initial.has(join(root, "index.html")));
-  validateStyles(initial);
+  validateResources(initial);
   if (process.argv[2] === "check") await compile(initial, changes);
   else if (process.argv[2] === "serve") await serve(initial, origin);
   else check(false);

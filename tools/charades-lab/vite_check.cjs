@@ -147,6 +147,19 @@ async function main() {
     check({[css]:'@import "./secret.css";\n' + read(css)}, false);
     check({[css]:'body { background: url("./other.png") }'}, false);
     check({[app]:'import {renderToString} from "react-dom/server"\nconsole.log(renderToString)\n' + read(app)}, false);
+    check({[css]:'h1 { background: image-set("asset.png" 1x) }'}, false);
+    check({[app]:"import.meta.glob('./*.jsx')\n" + read(app)}, false);
+    check({[app]:"new URL('./asset.svg', import.meta.url)\n" + read(app)}, false);
+    const html = read("index.html");
+    for (const extra of ['<style>@import "./src/secret.css"</style>', '<img src="icon.png">']) {
+      write({"index.html":html.replace("</head>", extra + "</head>")});
+      check({[app]:read(app)}, false);
+    }
+    write({"index.html":html});
+    files.push("src/test.module.css");
+    write({"src/test.module.css":"h1 { color: purple }"});
+    check({[app]:read(app)}, false);
+    fs.unlinkSync(path.join(cwd, files.pop()));
     const first = {[app]:'import {createPortal} from "react-dom"\n' + read(app).replace("<main", '<main data-first="ready" data-portals={typeof createPortal}')};
     const second = {
       [app]:first[app].replace("</main>", '<button id="clear-test" onClick={() => setDone([])}>清空</button></main>'),
