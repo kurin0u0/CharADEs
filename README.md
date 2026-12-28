@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 指着画面说需求（Astra）
+
+[本轮契约](docs/visual-feedback/spec-astra.md)定义可选的画面参考。框选和核对在浏览器本地完成，只有单独同意的区域进入一次 Spec 生成。现有语音流程保持原样。
+
 ## 2026-12-29 · 在已有项目中同时改 React 与后端（Astra）
 
 [本机工具](tools/charades-lab/README.md)支持 `--stack client --edit-api server/src/index.ts`。同一份 Spec 覆盖两端，每轮都能先看代码再运行。后端改动热切换 worker，前端独改保留服务端内存状态。已在开源 nodefun 上[实测](docs/joint-edit/tdd-astra.md)三轮口述、实际表单请求与一次独立提交。仅供可信的本地开发项目使用。
