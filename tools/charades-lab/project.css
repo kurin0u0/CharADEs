@@ -1,3 +1,4 @@
+.project-preview { color: #1e3a8a; font-weight: 700; background: #dbeafe; border-radius: 6px; padding: 4px 10px }
 #workspace { align-items: start; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: clamp(20px, 3.5vw, 46px) }
 .project-head { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 18px }
 #repo { font-size: 19px; overflow-wrap: anywhere }
