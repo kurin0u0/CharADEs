@@ -89,7 +89,16 @@ async function check(p, url) {
   assert.equal(await p.evaluate(() => fixture.calls), 0);
   assert(!await field("listen").isVisible());
   await field("file").selectOption("labels.py");
-  await click("listen");
+  // A second queued event during the listen request must not cancel the first take.
+  await p.waitForFunction(() => !document.querySelector("#listen").disabled);
+  await p.evaluate(() => {
+    const button = document.querySelector("#listen");
+    button.click();
+    button.dispatchEvent(new MouseEvent("click"));
+  });
+  await p.waitForFunction(() => fixture.calls ||
+    document.querySelector("#listen:not([hidden]):enabled"));
+  assert.equal(await p.evaluate(() => fixture.calls), 1);
   await visible("message");
   assert.match(await field("message").innerText(),/权限/);
   await p.evaluate(() => { fixture.mode = "hold"; });

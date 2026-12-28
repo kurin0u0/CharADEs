@@ -226,6 +226,7 @@ async function cancel(message) {
 }
 
 $("listen").onclick = async () => {
+  if (busy || recorder || pendingMic || document.hidden) return;
   pendingMic = true;
   if (!await write("listen")) { pendingMic = false; return; }
   if (!pendingMic || document.hidden) return cancel("");

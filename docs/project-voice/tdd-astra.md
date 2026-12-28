@@ -17,3 +17,5 @@
 ## #10 · 口述生成 Spec，预览项目代码
 
 运行 `python3 -B -m unittest -q test_project_http test_speech` 检查独立静态资源、启动参数、Origin、凭据、音频版本和授权阶段。运行 `NODE_PATH="$deps/node_modules" node project_check.cjs`，Chrome 注入合成音轨，在临时 Python 项目里跑真实 Git，替换识别和推理。覆盖拒绝与迟到授权、纯口头确认、口述改版、重复批准、丢失提交回执后只读恢复、停止和丢弃。用 `node spoken_check.cjs` 与 `node browser_check.cjs` 回归原入口。CI 只跑无设备与无订阅依赖的 Python 子集。
+
+Antigravity 复查前补充了录音请求并发用例。对刚点击、已被禁用的按钮额外派发一次 click 事件，模拟已排队的重复事件。修复前第一次授权请求被取消，getUserMedia 调用 0 次。加上入口保护后应恰好请求 1 次，再验证授权拒绝提示。常规点击仍由 disabled 保护。
