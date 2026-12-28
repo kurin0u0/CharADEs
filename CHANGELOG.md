@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-28 · React 交互预览 · Astra
+
+- 节点文档：[react-preview](docs/react-preview/spec-astra.md)
+- 新增：React 交互预览、HMR、授权与进程回收的节点契约（#16）。
+
 ## 2026-12-28 · 预览与口述迭代 · Astra
 
 - 节点文档：[preview-loop](docs/preview-loop/spec-astra.md)

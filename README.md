@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 让预览里的按钮真的能点（Astra）
+
+[React 交互预览契约](docs/react-preview/spec-astra.md)约定在可信项目的独立 worktree 启动 Vite。试用后继续口述，批准新卡片才热更新，最后确认提交。本单只定范围和验收，默认静态入口不变。
+
 ## 2026-12-28 · 用两轮口述改了 CharADEs 自己的页头（Astra）
 
 打开 [Project.command](tools/charades-lab/Project.command)，选中已有的 HTML 和 CSS，先说想改的地方。核对并批准 Spec 后看本地预览，继续口述修改，满意再点提交。每轮共用一个独立 worktree，最后只生成一条任务提交。[使用说明](tools/charades-lab/README.md)列出了支持的文件和静态预览限制。
