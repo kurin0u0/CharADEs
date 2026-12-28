@@ -14,6 +14,12 @@ from speech_server import SpeechHandler, load_decoder
 
 
 class ProjectHandler(SpeechHandler):
+    action_limit = 2048
+
+    def presentation_policy(self):
+        # srcdoc inherits this policy in addition to the stricter preview policy.
+        return f"frame-src 'self'; style-src 'self' 'nonce-{self.server.lab.style_nonce}';"
+
     files: ClassVar = {
         "/": ("project.html", "text/html"),
         "/project.js": ("project.js", "text/javascript"),
@@ -41,7 +47,7 @@ def main(argv=None):
     parser.add_argument("--no-open", action="store_true", help="仅打印地址，不打开浏览器")
     args = parser.parse_args(argv)
     try:
-        project = Project(args.repo.expanduser())
+        project = Project(args.repo.expanduser(), web=True)
     except LabError as exc:
         parser.error(str(exc))
     lab = ProjectLab(project)

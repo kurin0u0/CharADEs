@@ -13,21 +13,24 @@ const titles = {
 const notes = {
   IDLE: "说完先核对转写。生成 Spec 前不调用 Codex。",
   LISTENING: "只使用本机语音识别。隐藏页面会停止采集。",
-  TRANSCRIBED: "生成 Spec 会把这段文字、文件名和上版卡片发给 Codex，消耗订阅额度。此时不发送源码。",
+  TRANSCRIBED: "生成 Spec 会把这段转写、所选文件名和已有草稿发给 Codex，消耗订阅额度。此时不发送源码。",
   SPEC_DRAFTING: "这一步只整理需求，不创建分支。",
-  AWAITING_APPROVAL: "批准后将发送本版 Spec 和所选文件的完整源码给 Codex，消耗订阅额度。请确认文件中没有敏感内容。",
+  AWAITING_APPROVAL: "批准后将发送本版 Spec 和全部所选文件的当前完整源码给 Codex，消耗订阅额度。请确认文件中没有敏感内容。",
   EXECUTING: "只允许改已选文件。停止任务仍可能产生用量。",
   STOPPING: "正在等待进程退出。",
-  PREVIEW_ALIGN: "已检查语法和 Git 差异，尚未验证业务行为。请逐行核对后再提交。丢弃会移除本轮工作区和分支。",
+  PREVIEW_ALIGN: "请核对累计 Diff。可以继续口述，或把所有改动一次提交到本地分支。丢弃会移除整个任务的工作区和分支。",
   COMMITTED: "已保留任务分支和工作区。源分支没有变化。",
   CANCELLED: "未提交。若有任务工作区，可检查现场后再丢弃。",
   ROLLED_BACK: "已清理本轮任务，源仓库保持原样。",
   FAILED: "请核对错误和任务状态。",
 };
+const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，不发送画面。";
+const protectedActions = new Set(["finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
 let pollTimer, unlock = 0;
+let replacing = false, lastDiff = "";
 
 function entry(tag, text, cls = "") {
   const node = document.createElement(tag);
@@ -36,9 +39,48 @@ function entry(tag, text, cls = "") {
   return node;
 }
 
+function showSelection(s) {
+  const files = s.selected;
+  const hasPage = files.some(path => path.endsWith(".html"));
+  const locked = !s.actions.includes("select");
+  const picker = $("file");
+  picker.hidden = locked;
+  picker.disabled = busy || offline || locked || files.length >= 4 || !s.files.length;
+  picker.value = "";
+  picker.options[0].text = !s.files.length ? "没有可用的源文件" : files.length >= 4 ? "已选满 4 份文件" :
+    replacing ? "选择一份文件替换当前文件…" : files.length ? "添加文件…" : "选择已跟踪的源码…";
+  for (const option of picker.options) {
+    option.disabled = !option.value || files.includes(option.value) ||
+      (!replacing && hasPage && option.value.endsWith(".html"));
+  }
+  $("count").textContent = files.length + " / 4";
+  $("selection").replaceChildren(...files.map(path => {
+    const item = document.createElement("li");
+    item.append(entry("code", path));
+    if (!locked && s.files.length > 1) {
+      const button = entry("button", files.length > 1 ? "移除" : replacing ? "取消更换" : "更换");
+      button.setAttribute("aria-label", button.textContent + " " + path);
+      button.disabled = busy || offline;
+      button.onclick = () => {
+        if (files.length > 1) return write("select", {files: files.filter(name => name !== path)});
+        replacing = !replacing;
+        render();
+        picker.focus();
+      };
+      item.append(button);
+    }
+    return item;
+  }));
+  $("policy").textContent = !s.files.length ? "没有可选的 HTML、CSS、Python 或 JavaScript 文件。" :
+    locked ? "本次任务的文件范围已固定。" :
+    "仅选可共享的源码，最多一份 HTML。" +
+    (hasPage ? "可一同选择本地 CSS。" : "未选 HTML 时只显示 Diff。") +
+    (s.previous || s.spec || s.transcript ? "改选会清空转写和草稿。" : "");
+}
+
 function showCard(s) {
   const card = s.spec || s.previous;
-  $("card").textContent = s.spec ? "本版 Spec" : card ? "上版 Spec · 已失效" : "需求卡片";
+  $("card").textContent = s.spec ? "本版 Spec" : card ? "修订参考" : "需求卡片";
   $("guide").hidden = !!card || s.phase !== "IDLE" && s.phase !== "TRANSCRIBED";
   $("question").hidden = !card?.question;
   $("question").textContent = card?.question || "";
@@ -62,16 +104,37 @@ function showResult(s) {
   $("worktree").textContent = s.worktree;
   $("sha").parentElement.hidden = !s.commit;
   $("sha").textContent = s.commit;
+  $("outcome").hidden = !s.iteration || s.phase === "ROLLED_BACK";
+  const following = $("outcome").hidden ? $("journal") : $("changes");
+  if ($("speech").nextElementSibling !== following) following.before($("speech"));
+  $("review").hidden = !s.iteration || !s.actions.includes("draft");
+  $("iteration").textContent = "第 " + s.iteration + " 版";
+  $("entry").textContent = s.selected.find(path => path.endsWith(".html")) || "仅查看差异";
+  const frame = $("site");
+  const preview = $("outcome").hidden ? "" : s.preview;
+  frame.hidden = !preview;
+  // Leave the current document and native interactions intact across state reads.
+  if (frame.srcdoc !== preview) {
+    if (preview) frame.srcdoc = preview;
+    else frame.removeAttribute("srcdoc");
+  }
+  $("limits").textContent = preview
+    ? "本机静态预览保留原生交互，禁用脚本、外部资源和跳转。未引用的已选 CSS 也会生效，效果可能与应用不同。"
+    : "未选择 HTML，无法预览页面。可核对累计 Diff 后继续口述。";
   $("changes").hidden = !s.diff;
-  if ($("diff").dataset.version === String(s.revision)) return;
-  $("diff").dataset.version = s.revision;
+  if (lastDiff === s.diff) return;
+  const rows = document.createDocumentFragment();
   let added = 0, removed = 0, hunk = false;
-  $("diff").replaceChildren(...s.diff.replace(/\n$/, "").split("\n").map(line => {
+  for (const line of s.diff.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    if (line.startsWith("diff --git ")) hunk = false;
     if (line.startsWith("@@")) hunk = true;
-    if (hunk && line.startsWith("+")) { added++; return entry("span", line, "add"); }
-    if (hunk && line.startsWith("-")) { removed++; return entry("span", line, "del"); }
-    return entry("span", line || " ", hunk ? "" : "meta");
-  }));
+    let cls = hunk ? "" : "meta";
+    if (hunk && line.startsWith("+")) { added++; cls = "add"; }
+    if (hunk && line.startsWith("-")) { removed++; cls = "del"; }
+    rows.append(entry("span", line, cls));
+  }
+  $("diff").replaceChildren(rows);
+  lastDiff = s.diff;
   $("stat").textContent = "+" + added + "  −" + removed;
 }
 
@@ -95,10 +158,12 @@ function render() {
   if (!s) return;
   const allowed = id => s.actions.includes(id);
   const listening = s.phase === "LISTENING";
-  const attention = s.spec?.question;
+  const attention = s.phase === "AWAITING_APPROVAL" && s.spec?.question;
+  const frozen = s.phase === "FAILED" && !s.actions.length;
   $("workspace").hidden = false;
-  $("title").textContent = attention ? "还需要你补充一点。" : titles[s.phase];
-  $("revision").textContent = "V" + String(s.revision).padStart(2,"0");
+  $("title").textContent = frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
+    s.iteration && s.phase === "IDLE" ? "还想调整哪里？" : titles[s.phase];
+  $("revision").textContent = "rev " + s.revision;
   const step = s.phase === "COMMITTED" ? 4 : s.phase === "PREVIEW_ALIGN" ? 3 :
     ["EXECUTING","STOPPING","FAILED","CANCELLED","ROLLED_BACK"].includes(s.phase) ? 2 :
     ["SPEC_DRAFTING","AWAITING_APPROVAL"].includes(s.phase) ? 1 : 0;
@@ -109,39 +174,39 @@ function render() {
   $("repo").textContent = s.repo.split("/").at(-1);
   $("repo").title = s.repo;
   $("base").textContent = "HEAD " + s.base.slice(0,8);
-  $("file").disabled = busy || offline || !allowed("select");
-  $("file").value = s.file;
-  $("policy").textContent = s.files.length
-    ? "仅选可共享的源码。只改一份文件，不动源分支。"
-    : "当前项目没有符合条件的 Python 或 JavaScript 源码。";
+  showSelection(s);
   $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
-  const hint = !s.file ? "先选一个文件，再说想改什么。" :
+  const hint = !s.file ? "先选择文件，再说想改什么。" :
     listening ? recording ? "正在听…" : busy ? "正在本机识别…" : recorder ? "等待麦克风权限…" : "请取消未结束的录音。"
     : "点击按钮开始口述，声音只留在本机。";
   $("heard").textContent = s.transcript || hint;
   $("heard").classList.toggle("hint", !s.transcript);
-  $("listen-label").textContent = s.spec ? "口述修订" : s.transcript ? "重新说" : "开始口述";
+  $("listen-label").textContent = s.phase === "PREVIEW_ALIGN" ? "继续口述" : s.spec ? "口述修订" :
+    s.transcript ? "重新说" : s.iteration ? "继续口述" : "开始口述";
   $("progress").hidden = !["EXECUTING","SPEC_DRAFTING","STOPPING"].includes(s.phase);
   $("progress").textContent = s.events.at(-1)?.message || "";
   showCard(s);
   showJournal(s);
   showResult(s);
-  const blocked = ["FAILED","CANCELLED"].includes(s.phase) && !s.actions.length;
-  $("note").textContent = blocked ? "请保留现场，手动检查进程和任务目录。" :
-    attention ? "点“口述修订”补充以上信息，重新生成后再确认。" : notes[s.phase];
+  const note = frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
+    attention ? "点“口述修订”补充以上信息，重新生成后再确认。" :
+    s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
+  $("note").textContent = note + (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
+    (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
-  for (const id of ["listen","cancel","finish","draft","approve","stop","commit","discard","reset"]) {
+  for (const id of ["listen","cancel","finish","draft","approve","stop","resume","commit","discard","reset"]) {
     const show = id === "finish" ? recording : allowed(id) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
-    const protect = ["draft","approve","commit","discard","reset"].includes(id);
-    $(id).disabled = busy || offline || (protect && performance.now() < unlock);
+    $(id).disabled = !show || busy || offline || replacing ||
+      (protectedActions.has(id) && performance.now() < unlock);
   }
 }
 
 function accept(next) {
+  const newVersion = state && next.iteration > state.iteration && next.phase === "PREVIEW_ALIGN";
   if (!state) {
     $("journal").open = !matchMedia("(max-width: 800px)").matches;
     const first = new Option(next.files.length ? "选择已跟踪的源码…" : "没有可用的源文件", "");
@@ -149,12 +214,14 @@ function accept(next) {
     $("file").replaceChildren(first, ...next.files.map(name => new Option(name, name)));
   }
   if (state?.revision !== next.revision) {
+    replacing = false;
     unlock = performance.now() + 650;
     setTimeout(render, 670);
   }
   state = next;
   offline = false;
   render();
+  if (newVersion) $("title").scrollIntoView({block: "start"});
 }
 
 class Conflict extends Error {}
@@ -190,7 +257,9 @@ async function refresh() {
 }
 
 async function write(action, extra = {}) {
-  if (busy || offline) return false;
+  if (busy || offline || !state || (replacing && action !== "select")) return false;
+  if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(action)) return false;
+  if (protectedActions.has(action) && performance.now() < unlock) return false;
   busy = true;
   warning = "";
   ++reading;
@@ -244,9 +313,17 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) pendi
 window.addEventListener("pagehide", () => { pendingMic = false; });
 $("cancel").onclick = () => recorder ? recorder.cancel() : cancel("");
 $("finish").onclick = () => recorder?.finish();
-$("file").onchange = () => write("select", {file: $("file").value});
+$("review").onclick = () => {
+  $("note").focus({preventScroll: true});
+  $("note").scrollIntoView({block: "center"});
+};
+$("file").onchange = () => {
+  const option = $("file").selectedOptions[0];
+  if ($("file").disabled || !option || option.disabled) return;
+  write("select", {files: replacing ? [option.value] : [...state.selected, option.value]});
+};
 $("refresh").onclick = () => { warning = ""; refresh(); };
-for (const id of ["draft","approve","stop","discard","commit","reset"]) {
+for (const id of ["draft","approve","stop","resume","discard","commit","reset"]) {
   $(id).onclick = () => write(id);
 }
 refresh();

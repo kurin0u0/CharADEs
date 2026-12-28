@@ -143,15 +143,19 @@ class Project:
     def task(self, file: str | list[str]):
         single = isinstance(file, str)
         names = [file] if single else file
-        require(
-            isinstance(names, list)
-            and 1 <= len(names) <= 4
-            and all(isinstance(name, str) and name in self.files for name in names)
-            and len(set(names)) == len(names)
-            and sum(name.endswith(".html") for name in names) <= 1,
-            "请选择 1–4 个不同的候选文件，最多一个 HTML。",
-        )
+        validate_selection(names, self.files)
         return Task(self, tuple(names), single)
+
+
+def validate_selection(names, candidates):
+    require(
+        isinstance(names, list)
+        and 1 <= len(names) <= 4
+        and all(isinstance(name, str) and name in candidates for name in names)
+        and len(set(names)) == len(names)
+        and sum(name.endswith(".html") for name in names) <= 1,
+        "请选择 1–4 个不同的候选文件，最多一个 HTML。",
+    )
 
 
 def fingerprint(path):
