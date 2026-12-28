@@ -1,0 +1,50 @@
+#workspace { align-items: start; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: clamp(20px, 3.5vw, 46px) }
+.project-head { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 18px }
+#repo { font-size: 19px; overflow-wrap: anywhere }
+#base { color: var(--muted); white-space: nowrap }
+label { font-size: .9rem; font-weight: 600 }
+select { display: block; width: 100%; height: 46px; border: 1px solid #a5a597; border-radius: 5px; padding: 0 8px; background: var(--card); color: var(--ink); font: .87rem var(--mono); margin: 6px 0; text-overflow: ellipsis }
+select:focus-visible { outline: 2px solid var(--red); outline-offset: 2px }
+select:disabled { opacity: .85 }
+#policy,#guide p { color: var(--muted); font-size: .9rem }
+#speech { margin-top: 22px; padding: 20px; background: radial-gradient(#72736232 .8px, transparent 1px) center / 14px 14px, #efeee5; border: 1px solid var(--line); border-radius: 6px }
+#speech .editor-head { margin: 0 0 12px }
+.editor-head h2 { font-family: inherit; font-size: 18px }
+#heard { font: 600 20px/1.55 var(--serif); overflow-wrap: anywhere; white-space: pre-wrap; margin: 0 0 18px }
+#heard.hint { font: inherit; color: var(--muted) }
+#speech.active { border-color: var(--red) }
+#speech.active #clock { color: var(--red); font-weight: 600 }
+#listen svg { vertical-align: -5px }
+#listen span { font-size: 15px; padding-left: 4px }
+#listen, #stop, #finish { color: white; background: var(--red) }
+#listen:hover:enabled,#stop:hover:enabled,#finish:hover:enabled { background: #9c301d }
+#guide { margin: 21px 0 17px }
+h3 { margin: 0 0 6px; font: 700 21px/1.45 var(--serif) }
+blockquote { margin: 20px 0; border-left: 3px solid var(--red); padding: 2px 0 2px 14px; font: 600 20px/1.6 var(--serif) }
+#spec { overflow-wrap: anywhere; margin-bottom: 18px }
+#spec dd { white-space: pre-wrap }
+#spec dd small { display: block; margin-top: 4px; color: var(--muted); font-size: .84rem }
+#spec .changed dt { font-weight: 650; color: var(--red) }
+#question,#progress { margin: 15px 0; color: var(--red); overflow-wrap: anywhere }
+#repository div { align-items: baseline; min-width: 0 }
+#changes { min-width: 0; margin-bottom: 16px }
+#diff { max-height: 370px; tab-size: 4; white-space: pre; word-break: normal }
+#diff span { width: max-content; min-width: 100% }
+#journal summary { cursor: pointer }
+#journal summary strong::before { content: "›"; display: inline-block; margin-right: 8px; color: var(--red) }
+#journal[open] summary strong::before { transform: rotate(90deg) }
+#usage { padding: 10px 0 0; border-top: 1px solid var(--line); list-style: none; font-variant-numeric: tabular-nums }
+#usage li { margin-bottom: 5px }
+.row:has(>button:not([hidden])) { margin-top: 13px }
+.row:not(:has(>button:not([hidden]))) { display: none }
+#reset.solo { width: 100% }
+#reset:not(.solo) { color: var(--muted) }
+#notice { white-space: pre-wrap }
+@media(max-width: 800px) {
+  #workspace { grid-template-columns: minmax(0,1fr) }
+  .path li+li::before { width: 10px; margin: 0 6px }
+  #speech { padding: 15px; margin-top: 14px }
+  #heard { font-size: 17px; margin-bottom: 12px }
+  .project-head { margin-bottom: 10px; padding-bottom: 8px }
+  .sheet { padding: 17px 16px }
+}

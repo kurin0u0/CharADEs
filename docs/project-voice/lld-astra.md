@@ -41,3 +41,7 @@ draft 与 approve 各只启动一次推理。仅向 CLI 传 HOME、PATH、LC_ALL
 - `project_model.py` 将草稿和编码分别交给 `spoken.query`。单独的“确认并提交”等空指令本地追问。编码只接受 edits 数组的 old、new 字符串，对原始文本同时定位，拒绝重叠。模型不应猜字段，缺依据时应返回空列表并阻止写入。仍需人工核对语义。
 - `project_git.py` 中的 Project 检查原分支、HEAD 和干净状态，拒绝 submodule、外部 filter、partial clone、隐藏修改的 index。Task 在审批后才分配。提交时重新检验目录清单、index、基线、文件内容、暂存树与预览的 Diff，commit-tree 生成单亲提交，update-ref 事务同时校验源引用及原任务引用。应用不修改源 index。遇到手工介入或进程无法确认退出时保留现场。
 - 系统假设用户控制可信 Git 工具链及仓库配置，操作期间不允许其他进程并发写入任务目录。文件系统检查和替换之间不具备跨进程事务保证。JS 用本机 Node.js 的 --check，.mjs 指定 module、.cjs 指定 commonjs，.js 使用运行时标准输入的默认解析模式。
+
+## 页面
+
+Project.command 通过 project_server.py 绑定一个 Project，复用本机 HTTP 和语音处理器，独立限制可访问的静态资源。recorder.js 共用麦克风和 AudioWorklet 生命周期。project.js 根据 actions 开放按钮。写入期间暂停轮询，版本变化后短暂锁定关键动作，忽略迟到读取，回执失败只读恢复。模型文本和 Diff 均用 textContent 渲染。页面关闭不等于服务退出。

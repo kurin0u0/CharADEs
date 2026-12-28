@@ -13,3 +13,9 @@
 第二次在干净 clone 中用同一需求和“直接用每个事件的小写的 M S 字段除以一千，保留一位小数”修订。两张 Spec 分别耗时 5312、5724 ms，审批到 Diff 为 7990 ms。修改为 (e.ms / 1000).toFixed(1)，核对后演练丢弃，耗时 268 ms。合成语音只进本机 ASR。
 
 旧 HTTP 测试曾在写入 256002 字节期间遇到 BrokenPipeError，原因是服务端按 Content-Length 提前拒绝并关闭连接。改为只声明超限长度，断言服务端在读正文前返回 400，保留 256000 字节真实正文通过的断言。单项连续 12 次通过，随后全套 90 项通过。GitHub Actions 在 Linux 执行其中 34 项项目模式测试。
+
+## #10 · 口述生成 Spec，预览项目代码
+
+运行 `python3 -B -m unittest -q test_project_http test_speech` 检查独立静态资源、启动参数、Origin、凭据、音频版本和授权阶段。运行 `NODE_PATH="$deps/node_modules" node project_check.cjs`，Chrome 注入合成音轨，在临时 Python 项目里跑真实 Git，替换识别和推理。覆盖拒绝与迟到授权、纯口头确认、口述改版、重复批准、丢失提交回执后只读恢复、停止和丢弃。用 `node spoken_check.cjs` 与 `node browser_check.cjs` 回归原入口。CI 只跑无设备与无订阅依赖的 Python 子集。
+
+Antigravity 复查前补充了录音请求并发用例。对刚点击、已被禁用的按钮额外派发一次 click 事件，模拟已排队的重复事件。修复前第一次授权请求被取消，getUserMedia 调用 0 次。加上入口保护后应恰好请求 1 次，再验证授权拒绝提示。常规点击仍由 disabled 保护。

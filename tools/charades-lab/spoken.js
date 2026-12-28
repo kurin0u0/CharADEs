@@ -171,21 +171,7 @@ async function write(action, pcm) {
   }
 }
 
-function release(t) {
-  clearTimeout(t.timeout);
-  clearInterval(t.tick);
-  if (t.node) {
-    t.node.port.onmessage = null;
-    t.node.port.close();
-    t.node.disconnect();
-  }
-  t.stream?.getTracks().forEach(track => track.stop());
-  if (t.ctx && t.ctx.state !== "closed") t.ctx.close().catch(() => {});
-  t.recording = false;
-}
-
 async function cancel(message = "") {
-  if (take) release(take);
   take = null;
   if (state?.listening && !busy && await write("cancel")) {
     warning = message;
@@ -193,62 +179,26 @@ async function cancel(message = "") {
   }
 }
 
-async function finish(t) {
-  if (take !== t || !t?.recording) return;
-  if (!t.bytes || document.hidden) return cancel("没有可用音频，请重说。");
-  release(t);
-  await write("speech", t.data.buffer.slice(0, t.bytes));
-  take = null;
-  render();
-}
-
 async function listen() {
   if (busy || take || document.hidden) return;
-  const t = take = {seconds: 8, bytes: 0, data: new DataView(new ArrayBuffer(256000))};
+  const t = take = {seconds: 8};
   if (!await write("listen")) {
     take = null;
     render();
     return;
   }
   if (take !== t || document.hidden) return cancel();
-  try {
-    const ctx = t.ctx = new AudioContext({sampleRate: 16000});
-    if (ctx.sampleRate !== 16000) throw Error();
-    await ctx.resume();
-    await ctx.audioWorklet.addModule("/mic.js");
-    if (take !== t) return;
-    const stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false});
-    if (take !== t) {
-      stream.getTracks().forEach(track => track.stop());
-      return;
-    }
-    t.stream = stream;
-    if (document.hidden || !stream.active) return cancel();
-    const lost = () => {
-      if (take === t && t.recording) cancel("麦克风中断，请重说。");
-    };
-    stream.getAudioTracks()[0].onended = lost;
-    const node = t.node = new AudioWorkletNode(ctx, "mono-input");
-    node.onprocessorerror = lost;
-    node.port.onmessage = ({data}) => {
-      if (take !== t || !t.recording) return;
-      for (const x of data) {
-        t.data.setInt16(t.bytes, Math.max(-32768, Math.min(32767, x * 32768)), true);
-        t.bytes += 2;
-        if (t.bytes === t.data.byteLength) return finish(t);
-      }
-    };
-    ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination);
-    t.recording = true;
-    t.tick = setInterval(() => {
-      t.seconds = Math.max(0, t.seconds - 1);
+  t.recorder = recordSpeech({
+    onReady() { t.recording = true; render(); },
+    onTick(seconds) { t.seconds = seconds; render(); },
+    async onAudio(pcm) {
+      t.recording = false;
+      await write("speech", pcm);
+      take = null;
       render();
-    }, 1000);
-    t.timeout = setTimeout(() => finish(t), 8000);
-    render();
-  } catch {
-    if (take === t) await cancel("无法使用麦克风，请检查权限并用桌面版 Chrome 重试。");
-  }
+    },
+    onCancel: cancel,
+  });
 }
 
 el("increment").onclick = () => {
@@ -258,16 +208,15 @@ el("increment").onclick = () => {
 };
 el("zero").onclick = () => { el("value").textContent = "0"; };
 el("listen").onclick = listen;
-el("finish").onclick = () => finish(take);
-el("cancel").onclick = () => cancel();
+el("finish").onclick = () => take?.recorder?.finish();
+el("cancel").onclick = () => take?.recorder ? take.recorder.cancel() : cancel();
 el("refresh").onclick = () => { warning = ""; refresh(); };
 for (const id of ["approve", "stop", "discard", "commit", "reset"]) {
   el(id).onclick = () => write(id);
 }
 function leave() {
-  if (take && !take.recording && busy) {
-    take = null; // Pending listen will cancel. A finished take has already released its devices.
-  } else if (take) cancel();
+  // The recorder handles page exit once started. Invalidate a pending listen POST here.
+  if (take && !take.recorder) take = null;
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); });
 window.addEventListener("pagehide", leave);

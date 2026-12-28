@@ -20,6 +20,7 @@
 - 节点文档：[project-voice](docs/project-voice/spec-astra.md)
 - 新增：自由口述、Spec 纠偏、单文件授权与真实 worktree 的契约（#8）。
 - 新增：自由文本 Spec、单文件修改、任务分支、预览和提交保护，以及无模型开销的 CI 回归（#9）。
+- 新增：Project.command 和独立项目页面。核对口述、修订 Spec、批准编码、预览、停止、丢弃、确认本地提交。两个入口共用录音模块（#10）。
 
 ## 2026-12-28 · 口述功能 · Astra
 
