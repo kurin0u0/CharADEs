@@ -14,3 +14,15 @@
 每个 ProjectLab 生成至少 128 位随机样式 nonce，独立于 X-Lab-Token。只在项目入口的父响应允许 frame-src 'self' 和 style-src 'self' 'nonce-…'，不放宽脚本、联网及其他入口。iframe 使用 srcdoc、空 sandbox 和禁设备权限。不提供独立预览路由。子文档头部先写 CSP，限制为 default-src 'none'、style-src 'nonce-…'、base-uri 'none'、form-action 'none'，不含 self、外部域名或 unsafe-inline。
 
 重建允许的结构与属性。移除源文档中的 nonce、内联 style 属性、链接目标、外部资源和事件处理器。提取允许的 style 文本与选中 CSS，转义每个小于号，避免提前闭合 style。只用服务端生成的带 nonce 的 style 块。禁止 @import 加载和 url() 外联，依赖子文档 CSP 对实际浏览器请求的拦截，包括 CSS 转义变体，不把正则替换当成安全边界。Chrome 测试必须同时确认计算样式生效、闭合标签无法注入、外部样式与资源零请求。
+
+## 模型回执
+
+project_model.draft 仅在有成功预览且核对反馈后，附加 feedback 对象，含 iteration、entry（无 HTML 时为空）、spec 和 diff。previous 是待修订的卡片，可能与最后已应用的 spec 不同。禁止以语音中的单纯确认代替点击批准。
+
+project_model.edit 在选中多个文件时要求 source 的键集合与 scope 完全一致，返回 changes 数组，每项含 file 和 edits 数组。对所有字符串做字节边界检查。先校验整个回执，逐文件以本轮输入为基准定位，禁止在前一项修改的结果上继续定位。只将有变化的文件交给 Task。单文件沿用原 edits 回执。
+
+## 预览与 Git 校验
+
+project_preview.render_preview 从已选 HTML 的本地 stylesheet 链接按文档顺序取已选样式表，每个匹配文件只用一次。以 / 开头的路径优先相对仓库根，找不到时尝试入口目录。未引用的已选 CSS 也会按选择顺序附加到预览，方便试样式，因此效果可能与实际应用不同。原页面的 style 块保留，外部资源、脚本和链接跳转禁用。没有 HTML 返回空预览。
+
+Project 显式开启 web 选项才枚举 HTML 和 CSS。单文件调用仍可传字符串，多文件使用列表。Task.current 复核变更前现场，失败关闭恢复和清理资格。每轮按选中文件与原始字节差异核对 Git 的 --numstat -z 输出，允许单文件退回基线并保留其他变更。使用 --text 展示所有选中 UTF-8 文件，包括属性标记为不展示文本差异的文件。

@@ -71,4 +71,4 @@ jobs:
 
       - name: Check project approval, model boundaries and isolated Git changes
         working-directory: tools/charades-lab
-        run: python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech
+        run: python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech test_project_preview

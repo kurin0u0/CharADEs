@@ -1,4 +1,4 @@
-"""Single-file worktrees for a trusted local project. No model or shell commands."""
+"""One worktree per approved scope, with a cumulative preview and one final commit."""
 
 import os
 import re
@@ -14,14 +14,16 @@ from provider import LabError, environment
 EXCLUDED = {"data", "recordings", "traces", "node_modules", "vendor", "dist", "build"}
 SENSITIVE = re.compile(r"secret|credential|password|token|private_key", re.IGNORECASE)
 LIMIT = 65536
-DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color")
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--text")
 OPTIONS = (
     "core.hooksPath=" + os.devnull,
     "core.fsmonitor=false",
     "gc.auto=0",
     "core.autocrlf=false",
+    "diff.autoRefreshIndex=false",
     "commit.gpgSign=false",
 )
+LOCAL_ERRORS = (OSError, subprocess.SubprocessError, ValueError, RuntimeError)
 
 
 def checked(operation):
@@ -31,7 +33,7 @@ def checked(operation):
     def run(*args, **kwargs):
         try:
             return operation(*args, **kwargs)
-        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        except LOCAL_ERRORS as exc:
             raise LabError("文件或 Git 操作失败。请在本机检查仓库和任务目录。") from exc
 
     return run
@@ -86,7 +88,7 @@ def identity(root):
 def eligible(name):
     return (
         len(name) <= 180
-        and re.fullmatch(r"[A-Za-z0-9_./ -]+\.(py|js|mjs|cjs)", name)
+        and re.fullmatch(r"[A-Za-z0-9_./ -]+\.(py|js|mjs|cjs|html|css)", name)
         and not SENSITIVE.search(name)
         and all(not p.startswith((".", "-")) and p.lower() not in EXCLUDED for p in name.split("/"))
     )
@@ -99,7 +101,7 @@ def source_text(data):
 
 class Project:
     @checked
-    def __init__(self, repo: Path, worktrees: Path | None = None):
+    def __init__(self, repo: Path, worktrees: Path | None = None, *, web=False):
         self.root = repo.resolve(strict=True)
         self.directory = fingerprint(self.root)[:3]
         self.worktrees = (
@@ -116,6 +118,8 @@ class Project:
             require(kind == b"blob", "暂不支持含 submodule 的项目。")
             name = os.fsdecode(raw)
             self.tracked.add(name)
+            if not web and name.endswith((".html", ".css")):
+                continue
             if mode == b"100644" and 0 < int(size) <= LIMIT and len(self.files) < 500 and eligible(name):
                 self.files.append(name)
         self.check()
@@ -136,9 +140,18 @@ class Project:
             "请先保存源仓库的暂存、修改和未跟踪文件。",
         )
 
-    def task(self, file: str):
-        require(file in self.files, "请选择列表内的源文件。")
-        return Task(self, file)
+    def task(self, file: str | list[str]):
+        single = isinstance(file, str)
+        names = [file] if single else file
+        require(
+            isinstance(names, list)
+            and 1 <= len(names) <= 4
+            and all(isinstance(name, str) and name in self.files for name in names)
+            and len(set(names)) == len(names)
+            and sum(name.endswith(".html") for name in names) <= 1,
+            "请选择 1–4 个不同的候选文件，最多一个 HTML。",
+        )
+        return Task(self, tuple(names), single)
 
 
 def fingerprint(path):
@@ -165,36 +178,43 @@ def inventory(root):
 
 
 class Task:
-    def __init__(self, project, file):
-        self.project, self.file = project, file
+    def __init__(self, project, names, single):
+        self.project, self.files, self.single = project, names, single
+        self.file = names[0]
         identifier = secrets.token_hex(12)
         self.path = project.worktrees / identifier
         self.branch = f"feat/voice-{identifier}-astra"
         self.ref = "refs/heads/" + self.branch
-        self.target = self.path / file
         self.can_discard = False
         self.started = False
         self.preview = None
 
     def _verify(self):
-        self.can_discard = False
         require(fingerprint(self.path)[:3] == self.directory)
         require(inventory(self.path) == self.entries and inventory(self.admin) == self.metadata)
         require(identity(self.path) == (self.ref, self.project.base))
-        require(
-            self.index.read_bytes() == self.index_bytes and self.target.read_bytes() == self.expected
-        )
-        self.can_discard = True
+        require(self.index.read_bytes() == self.index_bytes)
+        for name, data in self.expected.items():
+            path = self.path / name
+            require(path.resolve() == path and stat.S_ISREG(path.lstat().st_mode))
+            require(path.read_bytes() == data)
+
+    def _texts(self):
+        texts = {name: source_text(data) for name, data in self.expected.items()}
+        return texts[self.file] if self.single else texts
 
     @checked
     def start(self):
         require(not self.started)
         self.project.check()
-        source = self.project.root / self.file
-        require(source.resolve(strict=True) == source and source.is_file())
-        self.original = git(self.project.root, "cat-file", "blob", f"{self.project.base}:{self.file}")
-        text = source_text(self.original)
-        require(source.read_bytes() == self.original)
+        self.original = {}
+        for name in self.files:
+            source = self.project.root / name
+            require(source.resolve(strict=True) == source and source.is_file())
+            data = git(self.project.root, "cat-file", "blob", f"{self.project.base}:{name}")
+            source_text(data)
+            require(source.read_bytes() == data)
+            self.original[name] = data
         self.started = True
         require(self.path.resolve() == self.path)
         require(not git(self.project.root, "for-each-ref", "--format=%(refname)", self.ref))
@@ -220,60 +240,105 @@ class Task:
         require(files == self.project.tracked | {".git"})
         directories = {str(p) for name in files for p in Path(name).parents if p != Path(".")}
         require(self.entries.keys() == files | directories)
-        require(self.target.resolve() == self.target and stat.S_ISREG(self.target.lstat().st_mode))
         self.admin = Path(os.fsdecode(git(self.path, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
         self.metadata = inventory(self.admin)
         self.index = self.admin / "index"
         self.index_bytes = self.index.read_bytes()
-        self.expected = self.original
+        self.expected = self.original.copy()
         require(not git(self.path, "status", "--porcelain", "--untracked-files=all", "--ignored"))
         self._verify()
-        return text
-
-    def _replace(self, data):
-        self.can_discard = False
-        with tempfile.NamedTemporaryFile(dir=self.target.parent, delete=False) as pending:
-            pending.write(data)
-            os.fchmod(pending.fileno(), stat.S_IMODE(self.target.lstat().st_mode))
-        os.replace(pending.name, self.target)
-        self.expected = data
-        self.entries[self.file] = fingerprint(self.target)
-        self._verify()
+        self.can_discard = True
+        return self._texts()
 
     @checked
-    def apply(self, text: str):
-        require(self.can_discard and self.preview is None)
+    def current(self):
+        require(self.can_discard, "当前任务不可恢复。")
+        self.can_discard = False
+        self.project.check()
         self._verify()
-        data = text.encode("utf-8")
-        source_text(data)
-        require(data != self.original, "没有实际改动。")
-        self._replace(data)
+        require(self._diff() == self.preview)
+        self.can_discard = True
+        return self._texts()
+
+    def _diff(self):
+        changed = {name for name in self.files if self.expected[name] != self.original[name]}
+        # --name-status can report a reverted file solely because its stat cache is stale.
+        stats = git(self.path, *DIFF, "--numstat", "-z", self.project.base).split(b"\0")[:-1]
+        require({row.split(b"\t", 2)[-1] for row in stats} == {n.encode() for n in changed})
+        if not changed:
+            return None
         try:
             git(self.path, *DIFF, "--check", self.project.base)
         except subprocess.CalledProcessError as exc:
             raise LabError("git diff --check 未通过，请检查多余空白或冲突标记。") from exc
-        require(
-            git(self.path, *DIFF, "--name-status", "-z", self.project.base)
-            == b"M\0" + self.file.encode() + b"\0"
-        )
         patch = git(self.path, *DIFF, self.project.base)
         require(b"\n@@ " in patch, "无法生成完整文本 Diff。")
+        return patch.decode("utf-8")
+
+    def _replace(self, name, data):
+        target = self.path / name
+        require(target.resolve() == target and fingerprint(target) == self.entries[name])
+        # Close before rename. The context also removes the temporary file if rename fails.
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete_on_close=False) as pending:
+            pending.write(data)
+            os.fchmod(pending.fileno(), stat.S_IMODE(target.lstat().st_mode))
+            pending.close()
+            os.replace(pending.name, target)
+        self.expected[name] = data
+        self.entries[name] = fingerprint(target)
+
+    @checked
+    def apply(self, text: str | dict[str, str]):
+        self.current()
+        updates = {self.file: text} if self.single else text
+        require(
+            isinstance(updates, dict) and updates and updates.keys() <= self.expected.keys(),
+            "请只修改本轮选中的文件。",
+        )
+        changes = {}
+        for name, value in updates.items():
+            require(isinstance(value, str), "修改内容必须是文本。")
+            data = value.encode("utf-8")
+            source_text(data)
+            require(data != self.expected[name], "本轮没有实际改动。")
+            changes[name] = data
+        require(self.expected | changes != self.original, "累计变化不能为空。")
+
+        self.can_discard = False
+        previous = self.expected.copy()
+        try:
+            for name, data in changes.items():
+                self._replace(name, data)
+            patch = self._diff()
+        except (LabError, *LOCAL_ERRORS):
+            # Roll back only a known partial write. Ownership or recovery failure stays frozen.
+            self.project.check()
+            self._verify()
+            for name in reversed(changes):
+                if previous[name] != self.expected[name]:
+                    self._replace(name, previous[name])
+            self._verify()
+            require(self._diff() == self.preview)
+            self.can_discard = True
+            raise
         self._verify()
-        self.preview = patch.decode("utf-8")
+        self.preview = patch
+        self.can_discard = True
         return self.preview
 
     @checked
     def commit(self):
         require(self.can_discard and self.preview is not None, "仅允许提交已预览的改动。")
-        self._verify()
+        self.current()
         self.can_discard = False
         project = self.project
-        project.check()
-        git(self.path, "add", "--", self.file)
-        require(git(self.path, "cat-file", "blob", ":" + self.file) == self.expected)
+        git(self.path, "add", "--", *self.files)
+        for name, data in self.expected.items():
+            require(git(self.path, "cat-file", "blob", ":" + name) == data)
         tree = git(self.path, "write-tree").decode().strip()
         require(git(self.path, *DIFF, project.base, tree) == self.preview.encode("utf-8"))
-        subject = f"feat: update {self.file}-astra"
+        label = self.file if len(self.files) == 1 else "project preview"
+        subject = f"feat: update {label}-astra"
         sha = git(self.path, "commit-tree", tree, "-p", project.base, "-m", subject).decode().strip()
         require(
             git(self.path, "cat-file", "commit", sha).startswith(
@@ -291,11 +356,12 @@ class Task:
     @checked
     def discard(self):
         require(self.can_discard, "无法安全清理，请手动检查。")
+        self.current()
         self.can_discard = False
-        self.project.check()
+        for name, data in self.original.items():
+            if data != self.expected[name]:
+                self._replace(name, data)
         self._verify()
-        if self.expected != self.original:
-            self._replace(self.original)
-        self.can_discard = False
+        require(self._diff() is None)
         git(self.project.root, "worktree", "remove", self.path)
         git(self.project.root, "update-ref", "--no-deref", "-d", self.ref, self.project.base)

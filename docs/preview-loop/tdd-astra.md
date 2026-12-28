@@ -6,3 +6,9 @@
 - V6 合成中文语音经真实识别与模型在 CharADEs 自身修改至少两个文件。核对初版页面、二次反馈、第二版效果、最终父提交和累计变化。只保留测试结论和必要数字，不提交媒体或秘密。真人与 CI 分开记录。
 
 复查补充：同一父响应验证 nonce 样式、拒绝外部 @import、url() 和提前闭合 style。注入 resume、commit、discard 失败或未知退出，逐一检查 FAILED、revision 增加、actions 为空且不允许再次恢复或丢弃。
+
+## #13 · 在同一个 worktree 里改多份文件
+
+在 tools/charades-lab 运行 `python3 -B -m unittest -q test_project_git test_project_model test_project_preview`。在新逻辑接入前，多文件模型用例因路径范围被拒。测试增加对 scope 与全部输入一致、反馈字段与已批准版本、第二份文件无效、跨轮只改样式以及任意路径的断言。Git 测试使用一次性仓库，模型回执使用替身。Chrome 验证使用真实渲染函数与临时页面，产品入口另验。
+
+实际复现两类差异。恢复文件后 --name-status 可能仍包含该路径，改用 --numstat -z 对照与基线不同的文件。另一次测试在核对恢复版本时通过普通 git diff 刷新了 index，任务按预期冻结。测试读取和内部比较都关闭 diff.autoRefreshIndex，保留外部写入冻结断言。对 .gitattributes 中的 -diff 加混合回归，检查两份 UTF-8 文件均展示文本，最终提交与预览一致。

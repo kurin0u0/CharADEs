@@ -175,3 +175,90 @@ class ModelTests(unittest.TestCase):
             result = spoken.query("draft data", model.SPEC_SCHEMA, self.cancel)
             self.assertEqual(result, (FIELDS, USAGE))
             self.assertEqual(run.call_count, 2)
+
+
+class MultiFileTests(unittest.TestCase):
+    def setUp(self):
+        self.cancel = threading.Event()
+        self.query = self.enterContext(patch("project_model.query", return_value=(FIELDS, USAGE)))
+        self.files = {"card.html": "<h1>Old</h1>\n", "ui.css": "h1 { color: red }\r\n"}
+        self.scope = "\n".join(self.files)
+        self.spec = dict(FIELDS, scope=self.scope)
+        self.page = {"file": "card.html", "edits": [{"old": "Old", "new": "New"}]}
+        self.style = {"file": "ui.css", "edits": [{"old": "red", "new": "blue"}]}
+
+    def data(self):
+        return json.loads(self.query.call_args.args[0].split("\n")[-1])
+
+    def test_feedback_bound_to_preview_and_previous_card(self):
+        spec, _ = model.draft(self.scope, "改成蓝色", None, self.cancel)
+        self.assertEqual(spec, self.spec)
+        self.assertEqual(
+            self.data(), {"files": list(self.files), "transcript": "改成蓝色", "previous": None}
+        )
+        feedback = {"iteration": 1, "entry": "card.html", "spec": spec, "diff": "-red\n+blue"}
+        revised = dict(spec, question="多深的蓝色？")
+        model.draft(self.scope, "再深一点", revised, self.cancel, feedback=feedback)
+        self.assertEqual(self.data()["feedback"], feedback)
+        self.assertEqual(self.data()["previous"], revised)
+        self.assertNotIn("<h1>", self.query.call_args.args[0])
+        self.query.reset_mock()
+        for bad in [
+            dict(feedback, iteration=True),
+            dict(feedback, diff=""),
+            dict(feedback, frame="bytes"),
+            dict(feedback, entry="other.html"),
+            dict(feedback, spec=SPEC),
+        ]:
+            with self.assertRaises(LabError):
+                model.draft(self.scope, "再改", spec, self.cancel, feedback=bad)
+        self.query.assert_not_called()
+
+    def test_scope_and_source_must_match_before_dispatch(self):
+        for bad in [
+            "a.js\na.js",
+            "a.py\nb.py\nc.py\nd.py\ne.py",
+            "a.html\nb.html",
+            "\na.js",
+            "a.js\n../b.js",
+        ]:
+            with self.assertRaises(LabError):
+                model.draft(bad, "改成蓝色", None, self.cancel)
+        for source in [
+            "foo",
+            {},
+            {"card.html": "x"},
+            {**self.files, "other.js": "x"},
+            {**self.files, "ui.css": "a\x00"},
+        ]:
+            with self.assertRaises(LabError):
+                model.edit(self.spec, source, self.cancel)
+        self.query.assert_not_called()
+
+    def test_multi_then_subset_replacements_on_current_version(self):
+        self.query.return_value = {"changes": [self.style, self.page]}, USAGE
+        changes, usage = model.edit(self.spec, self.files, self.cancel)
+        self.assertEqual(self.data()["source"], self.files)
+        self.assertEqual(usage, USAGE)
+        self.assertEqual(changes, {"card.html": "<h1>New</h1>\n", "ui.css": "h1 { color: blue }\r\n"})
+        self.query.return_value = (
+            {"changes": [{"file": "ui.css", "edits": [{"old": "blue", "new": "navy"}]}]},
+            None,
+        )
+        updated, _ = model.edit(self.spec, changes, self.cancel)
+        self.assertEqual(updated, {"ui.css": "h1 { color: navy }\r\n"})
+        self.assertEqual(self.data()["source"], changes)
+
+    def test_bad_second_file_rejects_the_entire_reply(self):
+        for bad in [
+            self.page,
+            dict(self.style, edits=[]),
+            dict(self.style, file="unknown.js"),
+            dict(self.style, file=[]),
+            dict(self.style, extra=True),
+            dict(self.style, edits=self.page["edits"]),
+        ]:
+            self.query.return_value = {"changes": [self.page, bad]}, None
+            with self.assertRaises(LabError):
+                model.edit(self.spec, self.files, self.cancel)
+            self.assertIn("Old", self.files["card.html"])

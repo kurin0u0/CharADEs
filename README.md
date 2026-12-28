@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 在同一个 worktree 里改多份文件（Astra）
+
+[预览与口述迭代](docs/preview-loop/spec-astra.md)的核心支持跨文件修改、基于当前内容的增量替换、静态页面渲染以及统一提交。浏览器入口将在下一张 PR 启用。
+
 ## 2026-12-28 · 先看页面，再口述修改（Astra）
 
 [下一轮契约](docs/preview-loop/spec-astra.md)确定多文件范围、隔离的 HTML/CSS 预览和同一 worktree 内的多轮反馈。实现和验收分单进行。
