@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 两轮口述给清单加上全选与重置（Astra）
+
+在 [React 清单](examples/checklist/README.md) 里试试“全部完成”和“全部重置”。本机 SenseVoice 识别两段合成中文语音，真实 Codex 先加绿色按钮，再改为深蓝色并补上重置。页面热更新后仍在“待办”，保留了 1/4 进度。核对效果后仅提交一次。[验收记录](docs/react-preview/tdd-astra.md) 包含实测时间和未达标项。
+
 ## 2026-12-28 · 可以在同一页试用并继续口述（Astra）
 
 [React.command](tools/charades-lab/React.command) 接入真实项目控制台。选组件和 CSS，批准后在独立 worktree 启动 Vite。页面可点击、可切窄屏，再次批准后热更新。检查累计 Diff 和运行效果，满意后提交。准备依赖及其他仓库的用法见[工具说明](tools/charades-lab/README.md)。

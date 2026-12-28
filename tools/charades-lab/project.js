@@ -261,7 +261,7 @@ function accept(next) {
       $("vite").hidden = false;
       $("app").textContent = next.vite === "." ? "仓库根目录" : next.vite;
       $("trust").textContent = trustNote;
-      $("guide").querySelector("blockquote").textContent = "“在筛选栏旁边加一个全部完成按钮，点击后勾选所有事项。”";
+      $("guide").querySelector("blockquote").textContent = "“在标题旁显示剩余待办数，全部完成后显示绿色对勾。”";
       $("approve").textContent = "批准修改并运行";
     }
     $("journal").open = !matchMedia("(max-width: 800px)").matches;
