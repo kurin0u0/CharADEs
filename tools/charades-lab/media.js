@@ -257,7 +257,7 @@
       let loud = 0;
       disconnect = monitor(stream, rms => {
         loud = rms > 0.04 ? loud + 1 : 0;
-        if (loud === 2 && tts.speaking) {
+        if (loud >= 2 && speaking && (tts.speaking || tts.pending)) {
           silence();
           hint.textContent = "检测到声音，已打断播报。任务状态未改变。";
         }

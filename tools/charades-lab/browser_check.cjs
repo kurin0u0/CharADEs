@@ -72,7 +72,7 @@ async function browserChecks(url, browser) {
         calls.said.push(line.text);
         this.speaking = true;
       },
-      cancel() { this.speaking = false; calls.cancels++; }
+      cancel() { this.speaking = this.pending = false; calls.cancels++; }
     }});
   });
 
@@ -111,6 +111,16 @@ async function browserChecks(url, browser) {
   await locator("#barge").check();
   await p.waitForFunction(() => document.querySelector("#audio-note").innerText.includes("已打断"));
   assert.equal(await p.evaluate(() => window.speechSynthesis.speaking), false);
+  // Keep talking across a second announcement, including time in the speech queue.
+  await p.evaluate(() => {
+    fixture.cancelsBefore = fixture.cancels;
+    window.localProgress.say("下一条进度");
+    window.speechSynthesis.speaking = false;
+    window.speechSynthesis.pending = true;
+  });
+  await p.waitForFunction(() => fixture.cancels > fixture.cancelsBefore && !window.speechSynthesis.pending);
+  await p.evaluate(() => window.localProgress.say("仍在插话"));
+  await p.waitForFunction(() => !window.speechSynthesis.speaking);
   await locator("#barge").uncheck();
   assert.equal(await p.evaluate(() => fixture.audioTrack.readyState), "ended");
   await p.evaluate(() => fixture.stopOscillator());
