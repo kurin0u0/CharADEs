@@ -19,3 +19,4 @@
 
 - 节点文档：[local-loop](docs/local-loop/spec-astra.md)
 - 新增：[M1 可行性评估](docs/02-design/backend/m1-feasibility-astra.md)和本地执行闭环实验契约，明确确认、停止、临时提交、丢弃和独立验收条件（#2）。
+- 新增：本地执行实验 Core，含一次性批准、真实 Codex CLI 与模拟 provider、Git 隔离、停止、Diff 校验、临时提交和丢弃（#3）。
