@@ -27,6 +27,24 @@ class GateTests(unittest.TestCase):
             self.lab.git(self.lab.source, "worktree", "list", "--porcelain"),
         )
 
+    def test_worker_start_failure_is_terminal_and_discardable(self):
+        before = self.refs()
+        with (
+            patch("lab.threading.Thread.start", side_effect=RuntimeError("can't start new thread")),
+            patch("lab.codex_turn") as turn,
+        ):
+            state = self.send("approve")
+            self.assertEqual("FAILED", state["phase"])
+            self.assertEqual("failed", state["events"][-1]["type"])
+            self.assertTrue(state["error"])
+            self.assertFalse(state["branch"])
+            self.assertIsNone(self.lab.worker)
+            with self.assertRaises(LabError):
+                self.send("approve")
+            self.assertEqual("ROLLED_BACK", self.send("discard")["phase"])
+            self.assertEqual(before, self.refs())
+            turn.assert_not_called()
+
     def test_stale_approval_and_bad_inputs_cannot_write(self):
         before = self.refs()
         with patch("lab.codex_turn") as turn:

@@ -250,8 +250,17 @@ class Lab:
         self.task = self.root / run
         self.events = []
         self._emit("approved", f"已锁定 Spec v{self.revision}，准备独立分支。")
-        self.worker = threading.Thread(target=self._run)
-        self.worker.start()
+        try:
+            self.worker = threading.Thread(target=self._run)
+            self.worker.start()
+        except (RuntimeError, OSError):
+            # No worker owns resources yet. Keep this approval consumed.
+            self.worker = self.task = None
+            self.branch = ""
+            self.elapsed = self._ms()
+            self.phase = "FAILED"
+            self.error = "无法启动后台任务，未执行改动。请丢弃本轮后重试。"
+            self._emit("failed", self.error)
 
     def _commit(self):
         try:
