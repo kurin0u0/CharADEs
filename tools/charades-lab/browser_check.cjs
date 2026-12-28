@@ -76,6 +76,8 @@ async function browserChecks(url, browser) {
     }});
   });
 
+  // Audio and canvas signals are updated by timers, independently of display refresh.
+  const waitForSignal = predicate => p.waitForFunction(predicate, undefined, {polling: 60});
   const locator = css => p.locator(css);
   const click = css => locator(css).click();
   const action = name => locator('[data-action="' + name + '"]');
@@ -89,7 +91,7 @@ async function browserChecks(url, browser) {
   assert.equal(posts.length, 0);
   await click("#media-open");
   await click("#media-synthetic");
-  await p.waitForFunction(() => Number(document.querySelector("#media-keyframes").textContent) >= 2 &&
+  await waitForSignal(() => Number(document.querySelector("#media-keyframes").textContent) >= 2 &&
     document.querySelector("#media-level").value > 0);
   assert.deepEqual(await p.evaluate(() => [fixture.mic, fixture.camera, fixture.display]), [0,0,0]);
   await p.evaluate(() => { fixture.videoTrack = document.getElementById("media-video").srcObject.getTracks()[0]; });
@@ -102,14 +104,14 @@ async function browserChecks(url, browser) {
   await click("#media-camera");
   await click("#media-close");
   await p.evaluate(() => fixture.grant());
-  await p.waitForFunction(() => fixture.track.readyState === "ended");
+  await waitForSignal(() => fixture.track.readyState === "ended");
   assert.equal(await p.evaluate(() => document.querySelector("#media-video").srcObject), null);
   assert.equal(posts.length, 0);
   console.log("PASS synthetic signal, display denial, late camera grant and track cleanup");
 
   await locator("#speak").check();
   await locator("#barge").check();
-  await p.waitForFunction(() => document.querySelector("#audio-note").innerText.includes("已打断"));
+  await waitForSignal(() => document.querySelector("#audio-note").innerText.includes("已打断"));
   assert.equal(await p.evaluate(() => window.speechSynthesis.speaking), false);
   // Keep talking across a second announcement, including time in the speech queue.
   await p.evaluate(() => {
@@ -118,9 +120,9 @@ async function browserChecks(url, browser) {
     window.speechSynthesis.speaking = false;
     window.speechSynthesis.pending = true;
   });
-  await p.waitForFunction(() => fixture.cancels > fixture.cancelsBefore && !window.speechSynthesis.pending);
+  await waitForSignal(() => fixture.cancels > fixture.cancelsBefore && !window.speechSynthesis.pending);
   await p.evaluate(() => window.localProgress.say("仍在插话"));
-  await p.waitForFunction(() => !window.speechSynthesis.speaking);
+  await waitForSignal(() => !window.speechSynthesis.speaking);
   await locator("#barge").uncheck();
   assert.equal(await p.evaluate(() => fixture.audioTrack.readyState), "ended");
   await p.evaluate(() => fixture.stopOscillator());
@@ -130,7 +132,7 @@ async function browserChecks(url, browser) {
   await locator("#suggestion").waitFor();
   assert(await action("approve").isDisabled());
   await click("#voice");
-  await p.waitForFunction(() => document.querySelector("#target").textContent === "+10");
+  await waitForSignal(() => document.querySelector("#target").textContent === "+10");
   assert.deepEqual(posts.map(post => post.action), ["revise"]);
   console.log("PASS mocked local speech, interruption, negative phrase and no implicit approval");
 
@@ -162,7 +164,7 @@ async function browserChecks(url, browser) {
   await p.setViewportSize({width:375, height:812});
   await fit();
   await click('[data-step="2"]');
-  await p.waitForFunction(() => document.querySelector("#target").textContent === "+2");
+  await waitForSignal(() => document.querySelector("#target").textContent === "+2");
   await locator("#slow").check();
   await action("approve").click();
   await locator('[data-event="file_changed"]').waitFor();
