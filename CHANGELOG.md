@@ -20,6 +20,7 @@
 - 节点文档：[spoken-feature](docs/spoken-feature/spec-astra.md)
 - 新增：口述需求、本机识别、真实 Codex 生成与离线提交的实验契约（#5）。
 - 新增：口述需求门控、受限 Codex 代码生成、行为验证和可恢复 Git bundle（#6）。
+- 新增：独立 Mac 入口、SenseVoice 本机识别、语音生成卡片、双确认与端到端验收（#7）。
 
 ## 2026-12-28 · 本地执行闭环实验 · Astra
 

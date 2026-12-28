@@ -1,5 +1,24 @@
 # CharADEs 本地执行实验
 
+## 口述功能 · 使用真实模型
+
+此模式仅用于可信的 Apple Silicon Mac 和单人样例。在桌面 Chrome 打开，使用一个标签页。需要原生 Python 3.13、Git、已登录 ChatGPT 的兼容 Codex CLI。初次在本目录安装一次。安装会从 sherpa-onnx 官方 GitHub Release 下载约 158 MiB 的 SenseVoice 归档，校验模型和词表，首次安装使用 pip 的 `--require-hashes` 校验固定版本的 arm64 wheels。已有环境只检查模型、依赖版本和导入，不覆盖。安装目录位于 `~/Library/Application Support/CharADEs/sensevoice-20250909/`。
+
+```bash
+python3.13 -B setup_speech.py
+./Spoken.command
+```
+
+1. 之后双击 [Spoken.command](Spoken.command)。点击“开始口述”并允许麦克风，看到“正在听”后说“计数器每次加三，最多加到十”。点击“说完了”或等 8 秒。仅支持步长 2、3、5 和上限 10、20。音频只发给本机服务，在内存里识别，不保存。关页面不等于关服务，Ctrl+C 退出，闲置一小时自动关服。
+2. 核对原文、数值和验收序列。要改口请点“重说”，再说完整需求。语音不能批准操作。**点击确认才会调用真实 Codex，可能消耗现有订阅额度**。本工具向 CLI 提供固定任务与两个整数，不传录音或原文，不切换到 API key 或模拟结果。运行时可点“停止执行”。
+3. 预览时试点到上限、重置并查看实际 Diff。点“确认提交并导出”保存到样例任务分支。用 `git clone "/实际目录/counter.bundle" counter-demo` 恢复代码和 Git 历史。导出文件留在 `~/Library/Application Support/CharADEs/commits/`。导出失败时立即按页面提示另行保留仓库，临时目录不能长期保存。不会改用户工程、合入样例 main 或推送到远端。
+
+运行 `python3.13 -B -m unittest -q test_spoken test_speech test_setup_speech` 和 `NODE_PATH="$deps/node_modules" node spoken_check.cjs` 不会触发订阅。Playwright 安装见下方可选浏览器回归。另加 `--live` 将以 macOS Tingting 合成短句在 Chrome 经本机识别并自动点击，**授权一次真实 Codex 任务和本地样例提交**。临时合成音频测试结束后清理，保留真实任务的 bundle。两套测试都不使用物理麦克风。
+
+[口述节点](../../docs/spoken-feature/spec-astra.md) · [真人验收步骤](../../docs/spoken-feature/ac-astra.md) · [测试证据](../../docs/spoken-feature/tdd-astra.md)
+
+## 原入口 · 使用模拟 provider
+
 在临时 Git 仓库把计数器步长从 1 改为 2、5 或 10。使用真实 Git、Codex CLI 和本地脚本化 provider。测试替身仅返回固定工具调用，结果由独立 Python 测试校验。无需模型账号，不填写 API key，不接受用户仓库路径。
 
 ## 运行前
@@ -50,9 +69,3 @@ NODE_PATH="$deps/node_modules" node browser_check.cjs
 - 只在可信的本机运行。实验的隔离假设要求可信的本机 Git、CLI 和测试代码。不要改成接收外部命令、目录、媒体或凭据的服务。
 
 [节点 Spec](../../docs/local-loop/spec-astra.md) · [API](../../docs/03-specs/api/local-loop-api-astra.md) · [测试证据](../../docs/local-loop/tdd-astra.md)
-
-## 口述功能的编码模块
-
-新模块 [spoken.py](spoken.py) 使用已登录 ChatGPT 的 Codex CLI。本目录运行 `python3 -B -m unittest -q test_spoken` 不使用真实订阅。原来的 `serve.py` 继续连接模拟 provider，不能在请求中切换到真实模型。
-
-真实模式在批准后向 Codex 发送固定编程任务和两个整数，可能消耗订阅额度。只用可信 Mac 和官方 CLI，回执不兼容会拒绝执行。二次确认产生本地提交并在 `~/Library/Application Support/CharADEs/commits/` 生成 bundle。用 `git clone "/实际目录/counter.bundle" counter-demo` 取回代码和历史。若导出失败，请立即按界面提示的位置保留仓库，系统临时目录不能长期保存。

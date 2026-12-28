@@ -10,7 +10,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from provider import Cancelled, LabError
-from spoken import SpokenLab, candidate, login, parse_request, receipt, subscription_env
+from spoken import (
+    SpokenLab,
+    candidate,
+    generate,
+    login,
+    parse_request,
+    receipt,
+    subscription_env,
+)
 
 SAY = "计数器每次加三，最多加到十。"
 LINE = "return min(value + 3, 10)"
@@ -40,6 +48,13 @@ class ContractTests(unittest.TestCase):
             "每次加8最多加到10",
         ):
             self.assertIsNone(parse_request(phrase))
+
+    def test_generate_rejects_invalid_inputs_before_login(self):
+        with patch("spoken.find_codex") as find:
+            for step, limit in (("3", 10), (True, 20), (3, 30), (4, 10), (3, 10.0)):
+                with self.assertRaises(LabError):
+                    generate(step, limit, threading.Event())
+            find.assert_not_called()
 
     def test_only_chatgpt_login(self):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "dummy", "CODEX_API_KEY": "dummy"}):

@@ -82,6 +82,13 @@ def receipt(status, stdout, _stderr):
 
 
 def generate(step, limit, cancel):
+    if (
+        type(step) is not int
+        or type(limit) is not int
+        or step not in STEPS.values()
+        or limit not in LIMITS.values()
+    ):
+        raise LabError("不支持此步长或上限。")
     exe = find_codex()
     if not exe:
         raise LabError("请先安装并登录 Codex CLI。")
@@ -142,8 +149,13 @@ class SpokenLab(Lab):
 
     def state(self):
         with self.lock:
+            snapshot = super().state()
+            del snapshot["slow"]
             return {
-                **super().state(),
+                **snapshot,
+                "can_discard": not self.keep
+                and not self.exit_unconfirmed
+                and self.phase in ("PREVIEW_ALIGN", "CANCELLED", "FAILED"),
                 "limit": self.limit,
                 "listening": self.listening,
                 "transcript": self.transcript,
@@ -151,7 +163,12 @@ class SpokenLab(Lab):
             }
 
     def _speech_version(self, revision):
-        if type(revision) is not int or revision != self.revision or not self.listening:
+        if (
+            type(revision) is not int
+            or revision != self.revision
+            or not self.listening
+            or self.phase != "AWAITING_APPROVAL"
+        ):
             raise LabError("本次听写已过期。")
 
     def recognize(self, revision, pcm, decode):
@@ -232,12 +249,13 @@ assert reset() == 0
         ):
             raise LabError("任务工作区已变化，拒绝写入。")
         # Replace only the named entry. Never follow a link to another file on write.
-        with tempfile.NamedTemporaryFile(dir=self.task, delete=False) as staged:
-            staged.write(self.proposed)
-        with self.lock:
-            self._cancel_point()
-            os.replace(staged.name, target)
-            self._emit("file_changed", "已核对模型代码并更新 counter.py。")
+        with tempfile.TemporaryDirectory(dir=self.root) as staging:
+            staged = Path(staging) / "counter.py"
+            staged.write_bytes(self.proposed)
+            with self.lock:
+                self._cancel_point()
+                os.replace(staged, target)
+                self._emit("file_changed", "已核对模型代码并更新 counter.py。")
         return usage
 
     def _subject(self):

@@ -24,8 +24,8 @@ FILES = {
 class LocalServer(LoopbackServer):
     daemon_threads = False
 
-    def __init__(self, lab):
-        super().__init__(Handler)
+    def __init__(self, lab, handler=None):
+        super().__init__(handler or Handler)
         self.lab = lab
         self.token = secrets.token_hex(32)
         self.host = f"127.0.0.1:{self.server_port}"
@@ -42,6 +42,12 @@ def unique_fields(pairs):
 
 
 class Handler(BaseHTTPRequestHandler):
+    files = FILES
+    permissions = (
+        "camera=(self), microphone=(self), display-capture=(self), on-device-speech-recognition=(self)"
+    )
+    private_state = False
+
     def setup(self):
         super().setup()
         self.connection.settimeout(4)
@@ -62,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Permissions-Policy",
-            "camera=(self), microphone=(self), display-capture=(self), on-device-speech-recognition=(self)",
+            self.permissions,
         )
         self.send_header(
             "Content-Security-Policy",
@@ -74,14 +80,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.headers.get("Host") != self.server.host:
+        if self.headers.get_all("Host") != [self.server.host]:
             return self.reply(403, {"error": "仅限本机访问。"})
         if self.path == "/state":
+            if self.private_state and not self.valid_token():
+                return self.reply(403, {"error": "请刷新页面。"})
             self.server.touched = time.monotonic()
             return self.reply(200, self.server.lab.state())
-        if self.path not in FILES:
+        if self.path not in self.files:
             return self.reply(404, {"error": "无此资源。"})
-        name, kind = FILES[self.path]
+        name, kind = self.files[self.path]
         if not (ROOT / name).is_file():
             return self.reply(404, {"error": "当前分支没有此页面。"})
         content = (ROOT / name).read_text(encoding="utf-8")
@@ -89,29 +97,47 @@ class Handler(BaseHTTPRequestHandler):
             content = content.replace("__LAB_TOKEN__", self.server.token)
         self.reply(200, content, kind)
 
-    def do_POST(self):
+    def valid_token(self):
+        tokens = self.headers.get_all("X-Lab-Token", [])
+        return len(tokens) == 1 and secrets.compare_digest(
+            tokens[0].encode(), self.server.token.encode()
+        )
+
+    def valid_write(self, mime):
+        return (
+            self.headers.get_all("Host") == [self.server.host]
+            and self.headers.get_all("Origin") == [self.server.origin]
+            and len(self.headers.get_all("Content-Type", [])) == 1
+            and self.headers.get_content_type() == mime
+            and self.valid_token()
+        )
+
+    def body(self, maximum):
+        lengths = self.headers.get_all("Content-Length", [])
         if (
-            self.path != "/action"
-            or self.headers.get("Host") != self.server.host
-            or self.headers.get("Origin") != self.server.origin
-            or self.headers.get_content_type() != "application/json"
-            or not secrets.compare_digest(
-                self.headers.get("X-Lab-Token", "").encode(), self.server.token.encode()
-            )
+            len(lengths) != 1
+            or "Transfer-Encoding" in self.headers
+            or len(lengths[0]) > 10
+            or not lengths[0].isascii()
+            or not lengths[0].isdecimal()
         ):
+            raise ValueError
+        size = int(lengths[0])
+        if not 0 < size <= maximum:
+            raise ValueError
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ValueError
+        return data
+
+    def do_POST(self):
+        if self.path != "/action" or not self.valid_write("application/json"):
             return self.reply(403, {"error": "请求来源无效。请刷新页面。"})
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 512:
-                raise ValueError()
-            try:
-                raw = self.rfile.read(size)
-            except TimeoutError:
-                return self.reply(400, {"error": "读取请求超时。"})
-            payload = json.loads(raw, object_pairs_hook=unique_fields)
+            payload = json.loads(self.body(512), object_pairs_hook=unique_fields)
             self.server.touched = time.monotonic()
             self.reply(200, self.server.lab.action(payload))
-        except ValueError:
+        except (ValueError, TimeoutError):
             self.reply(400, {"error": "请求格式无效。"})
         except LabError as exc:
             self.reply(409, {"error": str(exc)})
@@ -119,14 +145,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "Git 操作未能完成，请检查样例分支。"})
 
 
-def main():
+def serve(lab_class, factory, title):
     args = argparse.ArgumentParser()
     args.add_argument("--no-open", action="store_true")
     options = args.parse_args()
-    lab = Lab()
+    lab = lab_class()
     try:
-        with LocalServer(lab) as server:
-            print(f"CharADEs · Local loop   {server.origin}/", flush=True)
+        with factory(lab) as server:
+            print(f"CharADEs · {title}   {server.origin}/", flush=True)
             print("仅在本机运行。按 Ctrl+C 退出，闲置 60 分钟后自动关闭并清理临时样例。", flush=True)
             if not options.no_open:
                 webbrowser.open(server.origin + "/")
@@ -139,4 +165,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    serve(Lab, LocalServer, "Local loop")

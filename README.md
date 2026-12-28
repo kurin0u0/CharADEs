@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 在浏览器口述、试用并提交（Astra）
+
+这台 Mac 已接通本地 SenseVoice 和真实 Codex。按[说明](tools/charades-lab/README.md)安装后双击 [Spoken.command](tools/charades-lab/Spoken.command)，说“计数器每次加三，最多加到十”。确认后消耗现有订阅，预览后另点一次提交，得到可恢复的 Git bundle。[验收表](docs/spoken-feature/ac-astra.md)记录了合成语音测试，真人验收待做。
+
 ## 2026-12-28 · 真实 Codex 生成与离线提交（Astra）
 
 [编码模块](tools/charades-lab/spoken.py) 只在确认后通过已有 ChatGPT 登录请求单行实现。用合成语音做过编程接口验证，成功恢复本地 Git bundle。浏览器听写入口下一单接入，原模拟服务不变。
