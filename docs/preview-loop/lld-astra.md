@@ -8,3 +8,9 @@
 6. 提交前复核原 HEAD、任务归属、全部文件、index、预览 Diff 和暂存树。沿用 commit-tree 和 ref 事务，仅更新任务分支一次。丢弃先核验全部归属再恢复基线和删除本任务。退出未确认、提交结果未知、发现外部修改或清理失败均保留现场。无数据库或迁移。
 
 精确阶段与恢复规则见 [API](../03-specs/api/preview-loop-api-astra.md)。
+
+## 预览策略
+
+每个 ProjectLab 生成至少 128 位随机样式 nonce，独立于 X-Lab-Token。只在项目入口的父响应允许 frame-src 'self' 和 style-src 'self' 'nonce-…'，不放宽脚本、联网及其他入口。iframe 使用 srcdoc、空 sandbox 和禁设备权限。不提供独立预览路由。子文档头部先写 CSP，限制为 default-src 'none'、style-src 'nonce-…'、base-uri 'none'、form-action 'none'，不含 self、外部域名或 unsafe-inline。
+
+重建允许的结构与属性。移除源文档中的 nonce、内联 style 属性、链接目标、外部资源和事件处理器。提取允许的 style 文本与选中 CSS，转义每个小于号，避免提前闭合 style。只用服务端生成的带 nonce 的 style 块。禁止 @import 加载和 url() 外联，依赖子文档 CSP 对实际浏览器请求的拦截，包括 CSS 转义变体，不把正则替换当成安全边界。Chrome 测试必须同时确认计算样式生效、闭合标签无法注入、外部样式与资源零请求。

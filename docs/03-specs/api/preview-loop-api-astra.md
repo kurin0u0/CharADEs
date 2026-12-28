@@ -18,3 +18,15 @@
 | COMMITTED、ROLLED_BACK | reset | 同范围新任务，清空轮次和预览，不动已提交的成果 |
 
 存在未完任务时禁止 select 或 reset。运行和录音过程中仅允许表中对应动作，迟到解码不能覆盖新状态，解码未释放前不得发起新录音。停止或取消不会提交。提交、丢弃的结果不明时只读恢复，禁止重放。
+
+## 冻结优先
+
+以下判定高于表中所有迁移。过期或不合法的请求仍为 409，不改变当前状态。已接受的动作在处理时失败才按以下规则改变状态并推进 revision。
+
+- 可恢复指 iteration ≥ 1、上次成功的卡片和 Diff 完整、无在途操作、进程退出已确认且任务允许核验。resume 必须再次核对源 HEAD、原分支干净状态、任务分支、目录清单、index、文件字节和累计 Diff，全部与上次成功预览一致才能恢复 PREVIEW_ALIGN。
+- 可清理指进程已确认退出且 Task.can_discard 为真。discard 时仍须复核全部归属及内容，不能只相信快照中的标志。无任务且确认退出的失败可以 reset。
+- 检出外部变更、无法证实现场归属、回滚未确认、进程退出未确认或已接受的 resume、commit、discard 失败，统一进入冻结 FAILED，推进 revision，保留提示和可用位置，actions 为空且 can_discard 为假。不能再通过 resume、reset 或重试获得写权限。网络回执丢失只 GET /state，不把已完成的提交重新执行。
+
+## 预览响应
+
+项目入口与 preview 使用同一个独立的随机样式 nonce，父页允许该 nonce 的样式，子页 CSP 只允许带该 nonce 的样式。其他入口保持不变。见 [LLD](../../preview-loop/lld-astra.md#预览策略)。
