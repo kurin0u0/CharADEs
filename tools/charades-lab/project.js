@@ -26,6 +26,9 @@ const notes = {
 };
 const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，不发送画面。";
 const trustNote = "请只使用可信项目。批准后，本机浏览器会执行项目和修改后的 JavaScript。引用的未选模块也会在本机加载，不会发给模型。";
+const trustMessage = s => s.stack ?
+  "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
+  : trustNote;
 const protectedActions = new Set(["finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
@@ -115,7 +118,7 @@ function showLive(s) {
   $("stage").hidden = !address;
   $("runtime").hidden = false;
   $("narrow").hidden = !address;
-  $("entry").textContent = "React / Vite";
+  $("entry").textContent = s.stack ? "React / Vite + API" : "React / Vite";
   const status = offline ? "状态未知" : s.dev_pending ? "正在停止" :
     address ? "运行中 · HMR" : s.dev_url ? "地址无效" : "已停止";
   if ($("runtime").textContent !== status) $("runtime").textContent = status;
@@ -132,7 +135,8 @@ function showLive(s) {
   const frame = document.createElement("iframe");
   frame.id = "live";
   frame.title = "React / Vite 交互预览";
-  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  // Permit React submit events only in stack mode. CSP blocks actual form navigation.
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin" + (s.stack ? " allow-forms" : ""));
   frame.referrerPolicy = "no-referrer";
   frame.allow = $("site").allow;
   frame.src = address;
@@ -240,7 +244,7 @@ function render() {
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
     attention ? "点“口述修订”补充以上信息，重新生成后再确认。" :
     s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
-  $("note").textContent = note + (s.vite && allowed("approve") ? trustNote : "") +
+  $("note").textContent = note + (s.vite && allowed("approve") ? trustMessage(s) : "") +
     (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
@@ -260,9 +264,13 @@ function accept(next) {
     if (next.vite) {
       $("vite").hidden = false;
       $("app").textContent = next.vite === "." ? "仓库根目录" : next.vite;
-      $("trust").textContent = trustNote;
+      $("trust").textContent = trustMessage(next);
       $("guide").querySelector("blockquote").textContent = "“在标题旁显示剩余待办数，全部完成后显示绿色对勾。”";
-      $("approve").textContent = "批准修改并运行";
+      if (next.stack) {
+        $("vite").querySelector("strong").textContent = "React / Vite + API";
+        $("guide").querySelector("blockquote").textContent = "“在搜索栏旁加一个按钮，点击只看低库存商品。”";
+      }
+      $("approve").textContent = next.stack ? "批准修改并运行项目与 API" : "批准修改并运行";
     }
     $("journal").open = !matchMedia("(max-width: 800px)").matches;
     const first = new Option(next.files.length ? "选择已跟踪的源码…" : "没有可用的源文件", "");

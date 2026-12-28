@@ -1,5 +1,21 @@
 # CharADEs 本地执行实验
 
+## 全栈项目 · 本机 Node API
+
+**仅限你已经检查过的可信项目。** 批准后，工具会以当前用户权限执行项目配置、npm 依赖和 Node 后端。这些代码可以访问本机文件与网络。仅使用本机测试数据和没有外部副作用的 Web handler。不要连接真实数据库或使用生产凭据。Git worktree 隔离的是改动，无法隔离恶意代码。
+
+按下节准备工具与模型，使用 Node.js 24 或更新版本。在可信的项目应用目录按已跟踪的 lockfile 预先安装包，例如 `npm ci --ignore-scripts --no-audit --no-fund`。安装前注意 npm ci 会重建该目录的 node_modules。工具本身不会安装包。确认 Git 工作区干净，再从本工具目录运行：
+
+```bash
+./Project.command --repo "/path/to/repository" --stack .
+```
+
+子项目把点换成 `apps/shop` 等应用相对路径。浏览器里只选可分享的组件和样式，口述、核对 Spec、批准执行。在页面里试用接口，继续口述要求修改，再次批准。检查页面和累计 Diff 后提交或丢弃。预览停止后内存中的业务数据也会消失。关闭浏览器标签不会立即停服。
+
+- 保留下节客户端限制，额外读取已跟踪的 package.json、package-lock.json v3、vite.config.mjs 和 api/index.mjs。只编辑 src 中的前端源码。模型获得的内容与下节相同，不附带配置、API、凭据或实时业务数据。
+- 和固定模式共用 React 与 Vite 版本。第三方前端包在 optimizeDeps.include 显式列出。配置仅支持指向 src 内目录的路径别名、JSON 标量常量和上述包名。按应用的 node_modules 核对直接依赖，预装依赖在会话期间必须保持不变。暂不支持 workspaces 或可选直接依赖。
+- API 提供同源 JSON GET、POST。前端用 `fetch(import.meta.env.BASE_URL + "api/items", {credentials:"omit"})`。POST 还要使用 application/json。支持 React 的 onSubmit 和 preventDefault，禁止原生表单导航。禁止代理、外部 API 与任意启动脚本。可直接参考[入口示例](../../docs/fullstack-preview/api-astra.md)和[协议限制](../../docs/03-specs/api/fullstack-preview-api-astra.md)。
+
 ## React / Vite · 边试边改
 
 在 Apple Silicon Mac 上准备 Git、Chrome、已登录 ChatGPT 的 Codex CLI、Python 3.13 和 Node.js 24。Node 需在系统路径、`/opt/homebrew/bin` 或 `/usr/local/bin`。从本目录安装一次，已有语音环境会复用。

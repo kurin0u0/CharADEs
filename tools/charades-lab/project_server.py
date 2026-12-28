@@ -51,13 +51,16 @@ def main(argv=None):
         help="可信本地 Git 仓库根目录，默认使用 CharADEs",
     )
     parser.add_argument("--no-open", action="store_true", help="仅打印地址，不打开浏览器")
-    parser.add_argument("--vite", metavar="DIR", help="运行可信 React 应用，路径相对 Git 根目录")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stack", metavar="DIR", help="执行受信项目的 Vite 配置、npm 依赖和本地 Node API")
+    mode.add_argument("--vite", metavar="DIR", help="运行可信 React 应用，路径相对 Git 根目录")
     args = parser.parse_args(argv)
+    directory = args.vite if args.stack is None else args.stack
     try:
-        project = Project(args.repo.expanduser(), web=True, dynamic=args.vite is not None)
-        if args.vite is not None:
-            configure(project, args.vite)
-            check_runtime()
+        project = Project(args.repo.expanduser(), web=True, dynamic=directory is not None)
+        if directory is not None:
+            configure(project, directory, stack=args.stack is not None)
+            check_runtime(stack=args.stack is not None)
     except LabError as exc:
         parser.error(str(exc))
     lab = ProjectLab(project)
@@ -69,6 +72,11 @@ def main(argv=None):
         with ProjectServer(lab, decode) as server:
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
+            if lab.stack:
+                print(
+                    "全栈预览会以当前用户权限执行项目配置、npm 包及本机 API。请仅批准可信项目。",
+                    flush=True,
+                )
             if lab.vite:
                 print(f"React · {lab.vite}  批准后将在浏览器中执行该项目的前端代码。", flush=True)
             print("按 Ctrl+C 退出，闲置 60 分钟后自动关闭。退出时保留任务分支和工作区。", flush=True)

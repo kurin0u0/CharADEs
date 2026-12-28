@@ -16,6 +16,7 @@ const nonce = randomBytes(20).toString("base64");
 const packages = ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"];
 const require = createRequire(import.meta.url);
 const alias = packages.map(name => ({find: new RegExp("^" + name + "$"), replacement: require.resolve(name)}));
+let stack;
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const lines = input[Symbol.asyncIterator]();
 const receive = async () => JSON.parse((await lines.next()).value);
@@ -70,6 +71,20 @@ function snapshots(getFiles, seen) {
     name: "charades-snapshot",
     enforce: "pre",
     resolveId(id, importer) {
+      if (stack && getFiles().has(importer)) {
+        // Bare imports must be explicit. Never treat the API or config as client modules.
+        if (id.startsWith(".")) {
+          const path = resolve(importer, "..", id);
+          check(path.startsWith(join(root, "src/")));
+        } else if (id.startsWith("/")) {
+          check(id.startsWith("/src/") || id.startsWith(join(root, "src/")) ||
+            id === "/@react-refresh" || id === "/@vite/client" || alias.some(a => id === a.replacement) ||
+            ["client", "env"].some(n => id === "/@fs" + deps + "/vite/dist/client/" + n + ".mjs"));
+        } else {
+          check(packages.includes(id) || stack.include.includes(id) || id === "vite/modulepreload-polyfill" ||
+            id === "index.html");
+        }
+      }
       if (getFiles().has(importer) && /^(react|react-dom)(\/|$)/.test(id)) check(packages.includes(id));
     },
     load(id) {
@@ -78,7 +93,7 @@ function snapshots(getFiles, seen) {
         return getFiles().get(id);
       }
       if (id.startsWith("/") && !id.startsWith(cacheDir + "/") &&
-          !id.startsWith(deps + "/") && !id.startsWith("/@")) {
+          !id.startsWith(deps + "/") && !(stack && id.startsWith(stack.deps + "/")) && !id.startsWith("/@")) {
         throw new Error("Unsupported module");
       }
     }
@@ -104,7 +119,7 @@ async function compile(files, changes) {
   send("ok");
 }
 
-function routes(origin, getFiles) {
+function routes(origin, getFiles, api) {
   const internals = new Set(["@vite/client", "@react-refresh", "@fs" + deps + "/vite/dist/client/env.mjs"]);
   const optimized = "@fs" + cacheDir + "/deps/";
   return {
@@ -118,12 +133,15 @@ function routes(origin, getFiles) {
       });
       server.middlewares.use(async (req, res, next) => {
         const deny = () => { res.statusCode = 403; res.end(); };
-        if (req.method !== "GET" || req.headers.host !== host() ||
+        if (req.headers.host !== host() ||
             (req.headers.origin !== undefined && !local(req)) || !req.url.startsWith(base)) return deny();
         try {
+          const path = req.url.slice(base.length);
+          const isApi = api && path.startsWith("api/");
+          if (!isApi && req.method !== "GET") return deny();
           const [raw, ...rest] = req.url.slice(base.length).split("?");
           const name = decodeURIComponent(raw);
-          if (rest.length && (rest.length > 1 || !/^(t=\d+|v=[\w-]+)$/.test(rest[0]))) return deny();
+          if (!isApi && rest.length && (rest.length > 1 || !/^(t=\d+|v=[\w-]+)$/.test(rest[0]))) return deny();
           res.setHeader("Content-Security-Policy", [
             "default-src 'none'", "base-uri 'none'", "form-action 'none'", "worker-src 'none'",
             "frame-ancestors " + origin, "script-src 'self' 'nonce-" + nonce + "'",
@@ -132,6 +150,7 @@ function routes(origin, getFiles) {
           res.setHeader("Referrer-Policy", "no-referrer");
           res.setHeader("X-Content-Type-Options", "nosniff");
           res.setHeader("Cache-Control", "no-store");
+          if (isApi) return await api.handle(req, res, "/" + path, "http://" + host());
           if (!name || name === "index.html") {
             const html = getFiles().get(join(root, "index.html"));
             const body = await server.transformIndexHtml("/index.html", html);
@@ -159,16 +178,22 @@ function routes(origin, getFiles) {
 async function serve(files, origin) {
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
   const current = () => files;
+  let api;
+  const routeApi = stack ? {handle: (...args) => api.handle(...args)} : null;
   const server = await createServer({
     ...common, cacheDir, base, html: { cspNonce: nonce },
-    plugins: [routes(origin, current), snapshots(current), react()],
-    optimizeDeps: { noDiscovery: true, include: packages },
+    plugins: [routes(origin, current, routeApi), snapshots(current), react()],
+    optimizeDeps: { noDiscovery: true, include: packages.concat(stack?.include ?? []) },
     server: {
       host: "127.0.0.1", port: 0, strictPort: true, cors: false, watch: null, open: false,
       fs: { strict: "extended", allow: [...files.keys(), cacheDir] }
     }
   });
   try {
+    if (stack) {
+      const {startApi} = await import("./stack_api.mjs");
+      api = await startApi(root, stack.deps);
+    }
     await server.listen();
     send("http://127.0.0.1:" + server.httpServer.address().port + base);
     for (;;) {
@@ -180,12 +205,19 @@ async function serve(files, origin) {
       send("ok");
     }
   } finally {
+    await api?.close();
     await server.close();
   }
 }
 
 try {
-  const { files, changes, origin } = await receive();
+  const payload = await receive();
+  const { files, changes, origin } = payload;
+  stack = payload.stack;
+  if (stack) {
+    common.define = stack.define;
+    common.resolve.alias = [...alias, ...stack.alias];
+  }
   const initial = new Map(files.map(source).map(file => [file, readFileSync(file, "utf8")]));
   check(initial.has(join(root, "index.html")));
   validateResources(initial);

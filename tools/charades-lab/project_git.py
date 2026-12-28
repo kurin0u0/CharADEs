@@ -112,6 +112,7 @@ class Project:
         self.files = []
         self.tracked = set()
         self.symlinks = False
+        self.stack = None
         entries = git(self.root, "ls-tree", "-rlz", self.base).split(b"\0")[:-1]
         for entry in entries:
             metadata, raw = entry.split(b"\t", 1)
@@ -149,6 +150,9 @@ class Project:
             "请先保存源仓库的暂存、修改和未跟踪文件。",
         )
 
+        if self.stack:
+            self.stack.verify(self.root)
+
     def task(self, file: str | list[str]):
         single = isinstance(file, str)
         names = [file] if single else file
@@ -168,7 +172,10 @@ def validate_selection(names, candidates):
 
 
 def fingerprint(path):
-    info = path.lstat()
+    return _stamp(path.lstat())
+
+
+def _stamp(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_ctime_ns
 
 
@@ -196,13 +203,70 @@ class Task:
         self.file = names[0]
         identifier = secrets.token_hex(12)
         self.path = project.worktrees / identifier
+        self.parent = self.link = None
+        if project.stack:
+            self.path /= "repo"
         self.branch = f"feat/voice-{identifier}-astra"
         self.ref = "refs/heads/" + self.branch
         self.can_discard = False
         self.started = False
         self.preview = None
 
+    def _verify_parent(self):
+        if not self.project.stack:
+            return
+        parent = self.path.parent
+        require(parent.resolve(strict=True) == parent and fingerprint(parent)[:3] == self.parent)
+        expected = {"repo"}
+        if self.link is not None:
+            expected.add("node_modules")
+            link = parent / "node_modules"
+            require(fingerprint(link) == self.link and link.readlink() == self.project.stack.deps)
+        require({entry.name for entry in parent.iterdir()} == expected, "任务父目录已改变，请保留现场。")
+
+    def _change_link(self, create):
+        # Anchor the mutation to the original directory even if its name is replaced.
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require(_stamp(os.fstat(fd))[:3] == self.parent)
+            name = "node_modules"
+            if create:
+                os.symlink(self.project.stack.deps, name, dir_fd=fd)
+                self.link = _stamp(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            else:
+                require(_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) == self.link)
+                os.unlink(name, dir_fd=fd)
+                self.link = None
+        finally:
+            os.close(fd)
+        self._verify_parent()
+
+    @checked
+    def link_stack(self):
+        require(self.project.stack and self.can_discard)
+        self.can_discard = False
+        self.project.check()
+        self._verify()
+        if self.link is None:
+            self._change_link(create=True)
+        self.can_discard = True
+
+    @checked
+    def unlink_stack(self):
+        if self.parent is None:
+            return
+        allowed = self.can_discard
+        self.can_discard = False
+        self.project.stack.verify(self.path)
+        self._verify_parent()
+        if self.link is not None:
+            self._change_link(create=False)
+        self.can_discard = allowed
+
     def _verify(self):
+        self._verify_parent()
+        if self.project.stack:
+            self.project.stack.verify(self.path)
         require(fingerprint(self.path)[:3] == self.directory)
         require(inventory(self.path) == self.entries and inventory(self.admin) == self.metadata)
         require(identity(self.path) == (self.ref, self.project.base))
@@ -231,6 +295,9 @@ class Task:
         self.started = True
         require(self.path.resolve() == self.path)
         require(not git(self.project.root, "for-each-ref", "--format=%(refname)", self.ref))
+        if self.project.stack:
+            self.path.parent.mkdir(parents=True, mode=0o700)
+            self.parent = fingerprint(self.path.parent)[:3]
         self.path.mkdir(parents=True, mode=0o700)
         self.directory = fingerprint(self.path)[:3]
         # A conditional include can enable a filter on the new branch only.
@@ -353,6 +420,7 @@ class Task:
 
     @checked
     def commit(self):
+        require(self.link is None, "请先关闭全栈预览。")
         require(self.can_discard and self.preview is not None, "仅允许提交已预览的改动。")
         self.current()
         self.can_discard = False
@@ -372,6 +440,7 @@ class Task:
         )
         require(identity(self.path) == (self.ref, project.base) and inventory(self.path) == self.entries)
         project.check()
+        self._verify_parent()
         # Publish the exact, verified tree only if both refs are still at the approved base.
         transaction = f"verify {project.ref} {project.base}\nupdate {self.ref} {sha} {project.base}\n"
         git(self.path, "update-ref", "--no-deref", "--stdin", data=transaction.encode())
@@ -380,6 +449,7 @@ class Task:
 
     @checked
     def discard(self):
+        require(self.link is None, "请先关闭全栈预览。")
         require(self.can_discard, "无法安全清理，请手动检查。")
         self.current()
         self.can_discard = False
@@ -388,5 +458,11 @@ class Task:
                 self._replace(name, data)
         self._verify()
         require(self._diff() is None)
+        self._verify_parent()
         git(self.project.root, "worktree", "remove", self.path)
         git(self.project.root, "update-ref", "--no-deref", "-d", self.ref, self.project.base)
+        if self.parent is not None:
+            parent = self.path.parent
+            require(parent.resolve(strict=True) == parent and fingerprint(parent)[:3] == self.parent)
+            parent.rmdir()
+            self.parent = None

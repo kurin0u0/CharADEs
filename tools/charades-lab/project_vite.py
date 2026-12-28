@@ -28,7 +28,8 @@ PUBLISH_TIMEOUT = 1.5
 LOOPBACK = rb"http://127\.0\.0\.1:([1-9][0-9]{0,4})"
 
 
-def check_runtime():
+@checked
+def check_runtime(*, stack=False):
     node = shutil.which("node", path=os.defpath + ":/opt/homebrew/bin:/usr/local/bin")
     require(node, "Vite 预览需要 Node.js。")
     for package in ("vite", "@vitejs/plugin-react", "react", "react-dom"):
@@ -36,11 +37,17 @@ def check_runtime():
             (RUNNER.parent / "node_modules" / package / "package.json").is_file(),
             "请先在 tools/charades-lab 运行 npm ci --prefix vite --ignore-scripts。",
         )
+    if stack:
+        version = subprocess.check_output(
+            [node, "--version"], env=environment(Path(os.devnull)), timeout=5
+        )
+        major = re.match(rb"v([0-9]+)\.", version)
+        require(major and int(major[1]) >= 24, "全栈预览需要 Node.js 24 或更新版本。")
     return node
 
 
 @checked
-def configure(project, directory):
+def configure(project, directory, *, stack=False):
     """Narrow the existing Git allowlist before exposing any choices to the UI."""
     require(
         isinstance(directory, str)
@@ -69,6 +76,10 @@ def configure(project, directory):
     project.vite = directory
     project.vite_files = local
     project.files = files
+    if stack:
+        from project_stack import configure_stack
+
+        configure_stack(project)
 
 
 def _validate_sources(root, files, edits):
@@ -88,6 +99,14 @@ def _validate_sources(root, files, edits):
 
 def _line(data):
     return json.dumps(data, ensure_ascii=False) + "\n"
+
+
+def _options(code, out, _err):
+    message = "无法加载可信项目配置。请检查 Node 24、依赖和 Vite 配置支持范围。"
+    require(code == 0 and len(out) <= 16385, message)
+    options = json.loads(out)
+    require(isinstance(options, dict) and set(options) == {"alias", "define", "include"}, message)
+    return options
 
 
 def _check_result(code, out, _err):
@@ -136,6 +155,9 @@ class Vite:
         self.proc = self.home = self.pending = None
         self.address = ""
         self.published = False
+        self.stack = getattr(task.project, "stack", None)
+        self.options = None
+        self.uncertain = False
 
     @property
     def running(self):
@@ -165,8 +187,25 @@ class Vite:
         payload = {"files": files, "changes": edits, "origin": self.origin}
         args = [check_runtime(), str(RUNNER)]
         # Keep compiler scratch files out of both Git trees and the serving process's cache.
-        temp = Path(tempfile.mkdtemp(dir=self.task.path.parent))
+        temp = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
         try:
+            if self.stack:
+                self.task.link_stack()
+                deps = str(self.stack.deps)
+                if self.options is None:
+                    self.options = run_cli(
+                        [args[0], str(RUNNER.with_name("stack_config.mjs"))],
+                        self.root,
+                        environment(temp),
+                        _line({"packages": self.stack.packages, "deps": deps}),
+                        cancel,
+                        threading.Event(),
+                        None,
+                        validate=_options,
+                        timeout=START_TIMEOUT,
+                    )
+                    self.task.current()
+                payload["stack"] = {**self.options, "deps": deps}
             run_cli(
                 [*args, "check"],
                 self.root,
@@ -180,6 +219,7 @@ class Vite:
             )
         except ExitUnconfirmed:
             self.task.can_discard = False
+            self.uncertain = True
             temp = None  # A process may still be using its cache.
             raise
         finally:
@@ -194,7 +234,7 @@ class Vite:
         self.pending = edits
 
     def _start(self, args, payload, cancel):
-        self.home = Path(tempfile.mkdtemp(dir=self.task.path.parent))
+        self.home = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
         try:
             proc = self.proc = subprocess.Popen(
                 [*args, "serve"],
@@ -257,3 +297,5 @@ class Vite:
         if self.home is not None:
             shutil.rmtree(self.home)
             self.home = None
+        if self.stack and not self.uncertain:
+            self.task.unlink_stack()

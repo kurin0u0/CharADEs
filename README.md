@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 在有后端的 React 项目里边试边改（Astra）
+
+从[本机工具](tools/charades-lab/README.md)用 `--repo /path/to/repo --stack .` 选择可信项目。在独立 worktree 中加载已安装的 npm 包、受限 Vite 配置和本机 JSON API。每轮口述先看 Spec，再批准修改。可以点按钮、提交表单、看热更新，核对累计 Diff 后一次提交。只改前端，内存业务数据随服务停止而清空。项目代码有本机权限，使用前请看[支持范围](docs/fullstack-preview/api-astra.md)。
+
 ## 2026-12-28 · 全栈项目预览的使用范围（Astra）
 
 [新节点](docs/fullstack-preview/spec-astra.md) 计划在独立 worktree 中使用项目的 npm 包、Vite 别名与常量，连接同进程 Node API。每轮口述修改仍须重新批准。当前契约尚未开放启动入口。

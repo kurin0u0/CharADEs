@@ -56,6 +56,7 @@ class ProjectLab:
         self.project = project
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
+        self.stack = bool(vars(project).get("stack"))
         self.origin = ""
         self.closing = threading.Event()
         self.monitor = None
@@ -138,6 +139,8 @@ class ProjectLab:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
                 pending = bool(self.iteration and self.runtime and not url and not self.keep)
                 live = {"vite": self.vite, "dev_url": url, "dev_pending": pending}
+                if self.stack:
+                    live["stack"] = True
                 if pending:
                     actions = []
             return copy.deepcopy(
@@ -335,6 +338,8 @@ class ProjectLab:
                 self._checkpoint()
                 if self.runtime is None:
                     self.runtime = Vite(self.task, self.origin)
+                if self.stack and not self.iteration:
+                    self._emit("正在核对依赖并加载已批准的项目配置。")
                 self._emit("正在编译并核对 React 模块。")
             self.task.current()
             self.runtime.prepare(
