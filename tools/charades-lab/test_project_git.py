@@ -7,12 +7,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from project_git import Project
+from project_git import Project, eligible
 from provider import LabError, environment
 
 FILE = "src/hello.py"
 BEFORE = "print('你好')\n"
 AFTER = "print('你好，世界')\n"
+JS = "other.js"
+NEW_JS = "let i = 2;\n"
 
 
 class ProjectTests(unittest.TestCase):
@@ -274,6 +276,195 @@ class ProjectTests(unittest.TestCase):
                 self.assertTrue(task.path.exists())
                 self.assertEqual(self.git("rev-parse", task.branch), old)
                 self.assertFalse(task.can_discard)
+
+    def test_web_selection_is_opt_in_and_bounded_before_checkout(self):
+        for name in ("a.html", "b.html", "a.css", "b.css"):
+            (self.repo / name).write_text("body {}\n")
+            self.assertTrue(eligible(name))
+        self.seed()
+        self.assertCountEqual(self.project().files, [FILE, JS])
+        project = Project(self.repo, self.tasks, web=True)
+        four = ["a.html", "a.css", FILE, JS]
+        refs = self.git("for-each-ref")
+        for bad in (
+            [],
+            [FILE, FILE],
+            four + ["b.css"],
+            ["a.html", "b.html"],
+            [JS, "../a.css"],
+            [None],
+            [[FILE]],
+            FILE + "\n" + JS,
+            {JS: "x"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(LabError):
+                project.task(bad)
+        task = project.task(four)
+        four.clear()
+        self.assertFalse(self.tasks.exists())
+        self.assertEqual(self.git("for-each-ref"), refs)
+        self.assertEqual(list(task.start()), ["a.html", "a.css", FILE, JS])
+        task.apply({"a.html": "<p>你好</p>\n", "a.css": "p { color: red }\n", FILE: AFTER, JS: NEW_JS})
+        self.assertEqual(task.current()["a.html"], "<p>你好</p>\n")
+        task.discard()
+        self.assertEqual(self.git("for-each-ref"), refs)
+
+    def test_single_file_protocol_and_single_item_list(self):
+        task = self.preview()
+        self.assertEqual(task.current(), AFTER)
+        task.apply("print(2)\n")
+        self.assertEqual(task.current(), "print(2)\n")
+        task.discard()
+        task = self.project().task([FILE])
+        self.assertEqual(task.start(), {FILE: BEFORE})
+        task.apply({FILE: AFTER})
+        self.assertEqual(task.current(), {FILE: AFTER})
+        task.discard()
+
+    def test_incremental_subset_one_final_commit(self):
+        before = self.snapshot()
+        task = self.project().task([JS, FILE])
+        initial = task.start()
+        self.assertEqual(initial, {JS: "let i = 1;\n", FILE: BEFORE})
+        initial[JS] = "user changes a returned copy"
+        task.apply({FILE: AFTER, JS: NEW_JS})
+        first = task.current()
+        self.assertEqual(first, {JS: NEW_JS, FILE: AFTER})
+        final = "let i = 3;\n"
+        diff = task.apply({JS: final})
+        self.assertEqual(task.current(), {JS: final, FILE: AFTER})
+        self.assertEqual(diff, self.git("diff", root=task.path) + "\n")
+        self.assertIn("+" + AFTER, diff)
+        self.assertEqual(self.git("rev-parse", task.branch), before[0])
+        sha = task.commit()
+        self.assertEqual(self.git("show", "-s", "--format=%P", sha), before[0])
+        self.assertEqual(self.git("diff", before[0], sha) + "\n", diff)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_mixed_binary_attribute_shows_all_utf8_hunks(self):
+        (self.repo / ".gitattributes").write_text("*.js -diff\n")
+        self.seed()
+        task = self.project().task([FILE, JS])
+        task.start()
+        preview = task.apply({FILE: AFTER, JS: NEW_JS})
+        self.assertIn("Binary files", self.git("diff", root=task.path))
+        self.assertNotIn("Binary files", preview)
+        self.assertIn("+" + AFTER, preview)
+        self.assertIn("+" + NEW_JS, preview)
+        sha = task.commit()
+        self.assertEqual(self.git("diff", "--text", sha + "^", sha) + "\n", preview)
+
+    def test_candidate_is_validated_before_any_write_and_partial_revert_is_allowed(self):
+        task = self.project().task([FILE, JS])
+        original = task.start()
+        task.apply({FILE: AFTER, JS: NEW_JS})
+        with patch("project_git.os.replace") as replace:
+            for changes in (
+                {},
+                "wrong",
+                {JS: NEW_JS},
+                {FILE: BEFORE, JS: ""},
+                {JS: None},
+                {JS: "x" * 65537},
+                {FILE: BEFORE, "other.py": "x"},
+                original,
+            ):
+                with self.subTest(changes=list(changes)), self.assertRaises(LabError):
+                    task.apply(changes)
+            replace.assert_not_called()
+        diff = task.apply({JS: original[JS]})
+        self.assertNotIn(JS, diff)
+        self.assertEqual(task.current(), {FILE: AFTER, JS: original[JS]})
+        task.discard()
+
+    def test_failed_iteration_recovers_exact_previous_preview(self):
+        task = self.project().task([FILE, JS])
+        task.start()
+        first = task.apply({FILE: AFTER})
+        previous = task.current()
+        replace = os.replace
+
+        def fail_second(src, dst):
+            if dst == task.path / JS:
+                raise OSError("second write failed")
+            replace(src, dst)
+
+        with patch("project_git.os.replace", side_effect=fail_second), self.assertRaises(LabError):
+            task.apply({FILE: "print(3)\n", JS: NEW_JS})
+        self.assertEqual(task.current(), previous)
+        with self.assertRaises(LabError):
+            task.apply({FILE: BEFORE, JS: "let x = 3;  \n"})
+        self.assertEqual(task.current(), previous)
+        # Plain git diff can rewrite the index stat cache after restoring a file.
+        self.assertEqual(
+            self.git("-c", "diff.autoRefreshIndex=false", "diff", root=task.path) + "\n", first
+        )
+        task.discard()
+
+    def test_external_write_during_failed_iteration_must_not_be_rolled_back(self):
+        task = self.project().task([FILE, JS])
+        task.start()
+        replace = os.replace
+
+        def interrupt(src, dst):
+            if dst == task.path / JS:
+                (task.path / FILE).write_text("external")
+                raise OSError("interrupted")
+            replace(src, dst)
+
+        with patch("project_git.os.replace", side_effect=interrupt), self.assertRaises(LabError):
+            task.apply({FILE: AFTER, JS: NEW_JS})
+        self.assertFalse(task.can_discard)
+        self.assertEqual((task.path / FILE).read_text(), "external")
+
+    def test_failed_rollback_freezes_task(self):
+        task = self.project().task([FILE, JS])
+        task.start()
+        task.apply({FILE: AFTER})
+        replace = os.replace
+        calls = 0
+
+        def fail_after_first(src, dst):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                raise OSError("cannot write")
+            replace(src, dst)
+
+        with patch("project_git.os.replace", side_effect=fail_after_first), self.assertRaises(LabError):
+            task.apply({FILE: "print(3)\n", JS: NEW_JS})
+        self.assertFalse(task.can_discard)
+        self.assertTrue(task.path.exists())
+        for action in (task.current, task.commit, task.discard):
+            with self.assertRaises(LabError):
+                action()
+
+    def test_failed_current_stays_frozen_after_external_change_is_undone(self):
+        for drift in ("task", "source", "diff"):
+            with self.subTest(drift=drift):
+                task = self.preview()
+                if drift == "diff":
+                    saved = task.preview
+                    task.preview = "incorrect diff"
+                else:
+                    extra = (task.path if drift == "task" else self.repo) / "manual"
+                    extra.touch()
+                with self.assertRaises(LabError):
+                    task.current()
+                if drift == "diff":
+                    task.preview = saved
+                else:
+                    extra.unlink()
+                for action in (
+                    task.current,
+                    lambda task=task: task.apply("print(1)\n"),
+                    task.commit,
+                    task.discard,
+                ):
+                    with self.assertRaises(LabError):
+                        action()
+                self.assertFalse(task.can_discard)
+                self.assertEqual((task.path / FILE).read_text(), AFTER)
 
 
 if __name__ == "__main__":
