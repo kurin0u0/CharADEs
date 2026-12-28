@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-29 · 框选画面生成 Spec · Astra
+
+- 节点文档：[visual-feedback](docs/visual-feedback/spec-astra.md)
+- 新增：画面框选、逐次授权、模型输入范围和回收的节点契约（#24）。
+
 ## 2026-12-29 · 前后端联调 · Astra
 
 - 节点文档：[joint-edit](docs/joint-edit/spec-astra.md)
