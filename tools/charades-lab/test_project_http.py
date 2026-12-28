@@ -13,7 +13,9 @@ from project_git import Project, git
 from project_server import ProjectServer, main
 
 
-class ProjectHTTPTests(unittest.TestCase):
+class ProjectHTTPFixture(unittest.TestCase):
+    visual = False
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = self.home / "source code"
@@ -22,7 +24,7 @@ class ProjectHTTPTests(unittest.TestCase):
         (self.repo / "app.py").write_text("n = 0\n")
         git(self.repo, "add", "app.py")
         git(self.repo, "commit", "-m", "test: local project-astra")
-        self.lab = ProjectLab(Project(self.repo, self.home / "worktrees"))
+        self.lab = ProjectLab(Project(self.repo, self.home / "worktrees"), visual=self.visual)
         self.addCleanup(self.lab.close)
         self.draft = self.enterContext(patch("project.draft"))
         self.edit = self.enterContext(patch("project.edit"))
@@ -38,7 +40,9 @@ class ProjectHTTPTests(unittest.TestCase):
             "Origin": self.server.origin,
             "X-Lab-Token": self.server.token,
             "X-Lab-Revision": str(self.lab.revision),
-            "Content-Type": "application/octet-stream" if path == "/speech" else "application/json",
+            "Content-Type": "application/octet-stream"
+            if path in {"/speech", "/visual-draft"}
+            else "application/json",
         }
         conn = http.client.HTTPConnection(self.server.host, timeout=5)
         try:
@@ -57,6 +61,15 @@ class ProjectHTTPTests(unittest.TestCase):
     def action(self, action, status=200, **fields):
         data = {"action": action, "revision": self.lab.revision, **fields}
         return json.loads(self.request("/action", json.dumps(data), status=status)[1])
+
+
+class ProjectHTTPTests(ProjectHTTPFixture):
+    def test_visual_is_opt_in(self):
+        headers, _ = self.request("/")
+        self.assertIn("display-capture=()", headers["Permissions-Policy"])
+        self.assertNotIn("visual", self.lab.state())
+        self.request("/visual-draft", b"rgb", status=403)
+        self.draft.assert_not_called()
 
     def test_static_allowlist_and_origin(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

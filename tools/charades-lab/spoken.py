@@ -6,10 +6,12 @@ import re
 import subprocess
 import tempfile
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 
 from lab import COUNTER, Lab
 from provider import LabError, cli_home, find_codex, run_cli
+from visual import encode_png
 
 STEPS = {"二": 2, "两": 2, "三": 3, "五": 5, "2": 2, "3": 3, "5": 5}
 LIMITS = {"十": 10, "二十": 20, "10": 10, "20": 20}
@@ -107,13 +109,14 @@ def generate(step, limit, cancel):
     return query(prompt, SCHEMA, cancel, validate=receipt)
 
 
-def query(prompt, schema, cancel, *, validate=json_receipt):
+def query(prompt, schema, cancel, *, validate=json_receipt, image=None):
     """One subscription turn in a fresh directory. Prompts only travel via stdin."""
+    png = encode_png(image) if image is not None else None
     exe = find_codex()
     if not exe:
         raise LabError("请先安装并登录 Codex CLI。")
     env = subscription_env()
-    with cli_home() as folder:
+    with cli_home() as folder, ExitStack() as attachments:
         done = threading.Event()
         run_cli([exe, "login", "status"], folder, env, "", cancel, done, None, validate=login, timeout=5)
         schema_file = folder / "schema.json"
@@ -138,10 +141,14 @@ def query(prompt, schema, cancel, *, validate=json_receipt):
             "--skip-git-repo-check",
             "-c",
             'forced_login_method="chatgpt"',
-            "--output-schema",
-            str(schema_file),
-            "-",
         ]
+        if png is not None:
+            # cli_home intentionally survives ExitUnconfirmed. The image must not.
+            clip = attachments.enter_context(tempfile.NamedTemporaryFile(dir=folder, suffix=".png"))
+            clip.write(png)
+            clip.flush()
+            args.extend(["--image", clip.name])
+        args.extend(["--output-schema", str(schema_file), "-"])
         return run_cli(args, folder, env, prompt, cancel, done, None, validate=validate, timeout=60)
 
 

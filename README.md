@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 框选控件，继续口述修改（Astra）
+
+[项目口述](tools/charades-lab/README.md)新增 `--visual`。可对当前预览说“把这个按钮改成绿色”，在本机框选、核对画面，单独确认后让 Codex 结合文字和累计 Diff 生成增量 Spec。默认关闭。[实测](docs/visual-feedback/tdd-astra.md)覆盖独立 worktree、React 热更新和实际 API 请求。
+
 ## 2026-12-29 · 指着画面说需求（Astra）
 
 [本轮契约](docs/visual-feedback/spec-astra.md)定义可选的画面参考。框选和核对在浏览器本地完成，只有单独同意的区域进入一次 Spec 生成。现有语音流程保持原样。
