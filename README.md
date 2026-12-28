@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 口述一个有上限的计数器（Astra）
+
+下一轮用“每次加三，最多加到十”验证本机语音识别、确认后调用真实 Codex、试用和保存提交。范围见[节点 Spec](docs/spoken-feature/spec-astra.md)。契约单只定义验收条件，原实验仍默认使用模拟响应。
+
 ## 2026-12-26 · 试着叫停一次正在改代码的任务（Astra）
 
 运行 `python3 -B tools/charades-lab/serve.py`，或在 Mac 上双击 [CharADEs.command](tools/charades-lab/CharADEs.command)。选“每次加五”，勾选“模拟慢任务”并确认。看到文件已修改后点停止，检查保留的 Diff。再试一轮时也可以让它跑完，预览后提交到临时分支。
