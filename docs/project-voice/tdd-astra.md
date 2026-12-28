@@ -19,3 +19,19 @@
 运行 `python3 -B -m unittest -q test_project_http test_speech` 检查独立静态资源、启动参数、Origin、凭据、音频版本和授权阶段。运行 `NODE_PATH="$deps/node_modules" node project_check.cjs`，Chrome 注入合成音轨，在临时 Python 项目里跑真实 Git，替换识别和推理。覆盖拒绝与迟到授权、纯口头确认、口述改版、重复批准、丢失提交回执后只读恢复、停止和丢弃。用 `node spoken_check.cjs` 与 `node browser_check.cjs` 回归原入口。CI 只跑无设备与无订阅依赖的 Python 子集。
 
 Antigravity 复查前补充了录音请求并发用例。对刚点击、已被禁用的按钮额外派发一次 click 事件，模拟已排队的重复事件。修复前第一次授权请求被取消，getUserMedia 调用 0 次。加上入口保护后应恰好请求 1 次，再验证授权拒绝提示。常规点击仍由 disabled 保护。
+
+## #11 · 用 CharADEs 给自己加上执行时间
+
+从干净的 main `72d3d1e` 启动 Project.command 并在 Chrome 打开页面，选 `tools/charades-lab/project.js`。测试驱动只以合成音轨代替物理麦克风，通过页面点击核对、批准和确认。使用本机 SenseVoice 与已登录的 Codex 订阅。没有向页面输入文字或补丁。两个转写分别为“我希望在执行记录的每条消息前面显示从任务开始经过了多少秒”和“直接用每个事件的小写的 M S 字段除以一千保留一位小数”。
+
+| 阶段 | 服务端耗时 | 输入 tokens | 输出 tokens |
+| --- | ---: | ---: | ---: |
+| 初版 Spec | 5499 ms | 8739 | 76 |
+| 修订 Spec | 8209 ms | 8826 | 89 |
+| 批准到 Diff | 7100 ms | 12201 | 82 |
+
+核对终版要求与 `ProjectLab._emit` 的 ms 字段一致。页面显示的实际 Diff 与服务端一致。一次确认生成 `e613da34c090a1f24c082b5af8442fd093929d54`，只改一行。关服后确认任务提交父节点为原 HEAD，原 main 未改变且干净。任务提交和分支保存在本地 Git bundle，后续测试与文档另作提交，按仓库流程审阅后清理临时分支。
+
+回归在 `project_check.cjs` 读取同一轮真实服务的 events，逐项比对顺序、原文、单位、一位小数和不超过 50 ms 的舍入误差。使用旧脚本时首条消息缺时间前缀，断言失败。改用任务提交后通过。另跑本机 96 项 Python 测试，通过。
+
+在 main `72d3d1e` 的一次性本地 clone 验证 P5，用 ProjectLab 驱动真实 SenseVoice 与 CLI。从观察到 codex exec 启动起等待 1.25 秒，确认进程仍在运行，发送 stop 并等待线程结束。生成 Spec 的停止耗时 582 ms，退出码 -9，触发 SIGKILL 兜底。重新口述后执行编码，停止耗时 189 ms，退出码 1，保留 worktree。随后丢弃耗时 245 ms，源工作区干净。两次取消的用量回执均为 null。一次合成短句未通过转写断言，未进入模型阶段，改用以上已核对的完整句子。
