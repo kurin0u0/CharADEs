@@ -86,6 +86,12 @@
 
 ---
 
+## 2026-12-28 · 用两轮口述改了 CharADEs 自己的页头（Astra）
+
+打开 [Project.command](tools/charades-lab/Project.command)，选中已有的 HTML 和 CSS，先说想改的地方。核对并批准 Spec 后看本地预览，继续口述修改，满意再点提交。每轮共用一个独立 worktree，最后只生成一条任务提交。[使用说明](tools/charades-lab/README.md)列出了支持的文件和静态预览限制。
+
+项目页上的“项目预览”就是这样做的。第一版改了文字并加粗成深绿色，第二版保留文字和粗体，换成深蓝字、浅蓝底和圆角。[原始提交](https://github.com/kurin0u0/CharADEs/commit/2d824228f94d40a9d795a1237950fe9bad6f9d95)只改了两份文件。使用合成语音、本机 SenseVoice 和真实 Codex，真人麦克风仍待验，Spec 展示也尚未达到 5 秒目标。详见[验收记录](docs/preview-loop/tdd-astra.md)。
+
 ## 2026-12-28 · 看本地预览，继续口述（Astra）
 
 双击 [Project.command](tools/charades-lab/Project.command)，逐个选中 HTML 和 CSS，口述并批准修改。看完页面，可以继续口述调整同一版，最后一次确认提交。支持 1–4 个文件，预览禁用脚本、外部资源和服务端运行。[操作步骤与授权范围](tools/charades-lab/README.md) · [验收记录](docs/preview-loop/ac-astra.md)。
