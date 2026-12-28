@@ -109,3 +109,50 @@ blockquote { margin: 20px 0; border-left: 3px solid var(--red); padding: 2px 0 2
   #outcome { padding-bottom: 17px }
   #diff { max-height: 180px }
 }
+
+#visualHint { grid-column: 1/-1; margin-top: 10px; font-size: .86rem; color: var(--muted) }
+#capture { color: #185640; background: #f5faf4; border-color: #89a797 }
+#capture:hover:enabled { background: #deefdf; border-color: #488265 }
+body:has(#visualDialog[open]) { overflow: hidden }
+#visualDialog {
+  width: min(1080px, 95vw); max-width: none; max-height: 94dvh; padding: 0 clamp(14px, 2.4vw, 28px);
+  border: 1px solid var(--ink); border-radius: 8px; background: var(--card); color: var(--ink);
+  box-shadow: 0 15px 70px #1618112b; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+#visualDialog::backdrop { background: #24261ec2 }
+#visualDialog .sheet-head { padding: 17px 0 13px }
+#visualTitle { font-size: clamp(21px, 3vw, 26px) }
+#visualTime { white-space: nowrap; color: var(--red) }
+#visualInstruction { margin: 10px 0; font-size: .92rem; color: var(--muted) }
+.visual-stage {
+  min-height: 90px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
+  background: radial-gradient(#acae9b52 .8px, transparent 1px) center / 14px 14px, #242622;
+  overflow: hidden; border-radius: 5px;
+}
+#visualSource { position: relative; max-width: 100%; overflow: hidden }
+#visualFrame, #visualCrop { display: block; max-width: 100%; max-height: 60dvh }
+#visualFrame { cursor: crosshair; touch-action: none; user-select: none }
+#visualMark {
+  position: absolute; pointer-events: none; border: 2px solid white;
+  box-shadow: 0 0 0 1px #132519, 0 0 0 100vmax #0c140cb0, inset 0 0 0 1px #132519;
+}
+#visualCrop { max-height: 42dvh }
+#visualReview { font-size: .9rem; margin: 14px 0; color: var(--muted) }
+#visualWords { border-left: 3px solid var(--red); padding-left: 12px; color: var(--ink); font: 600 18px/1.5 var(--serif); white-space: pre-wrap }
+#visualReview p { margin-top: 6px }
+#visualReview p:last-child { color: #82361f }
+#visualDialog .row {
+  position: sticky; bottom: 0; border-top: 1px solid var(--line);
+  padding: 13px 0; background: var(--card); justify-content: flex-end;
+}
+#cancelVisual { margin-right: auto }
+#sendVisual { flex: none; white-space: normal }
+@media (max-width: 570px) {
+  #visualDialog .row { padding: 10px 0; gap: 8px }
+  #visualDialog .row button { height: 44px }
+  #sendVisual { flex-basis: 100% }
+  #visualTime { font-size: .8rem }
+}
+@media (min-width: 801px) {
+  #outcome #speech:has(#capture:not([hidden])) .row button { min-width: 100px }
+}

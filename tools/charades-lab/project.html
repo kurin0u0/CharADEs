@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/project.css">
   <script defer src="/recorder.js"></script>
+  <script defer src="/visual.js"></script>
   <script defer src="/project.js"></script>
 </head>
 <body>
@@ -77,8 +78,10 @@
             </button>
             <button id="cancel">取消录音</button>
             <button id="finish" class="primary">说完了</button>
+            <button id="capture" aria-haspopup="dialog" aria-describedby="visualHint" hidden>框选画面</button>
             <button id="review" type="button" hidden>核对并继续 ↓</button>
           </div>
+          <p id="visualHint" hidden>选择标签页或窗口，只在本机截取一帧。请先隐藏隐私和凭据，取得他人同意。框选后另行确认发送。</p>
         </section>
         <details id="journal" hidden open>
           <summary class="editor-head"><strong>执行记录</strong><code id="duration"></code></summary>
@@ -128,6 +131,31 @@
       </section>
     </div>
   </main>
+  <dialog id="visualDialog" aria-labelledby="visualTitle" aria-describedby="visualInstruction">
+    <div class="sheet-head">
+      <h2 id="visualTitle"></h2>
+      <span class="mono" id="visualTime"></span>
+    </div>
+    <p id="visualInstruction" role="status"></p>
+    <div class="visual-stage">
+      <div id="visualSource">
+        <canvas id="visualFrame" width="0" height="0" aria-label="拖动框选这张本机截图的一部分"></canvas>
+        <div id="visualMark" hidden></div>
+      </div>
+      <canvas id="visualCrop" width="0" height="0" aria-label="将发送的选区" hidden></canvas>
+    </div>
+    <div id="visualReview" hidden>
+      <div id="visualWords" dir="auto"></div>
+      <p>所选文件名 · <code id="visualFiles"></code></p>
+      <p>确认后会将上图、这段转写、文件名和已有草稿发送给 Codex<span id="visualFeedback" hidden>，还包括上次批准的 Spec、预览轮次、入口名和累计 Diff</span>，消耗订阅额度。图中信息可能写入 Spec，进入后续编码和 Diff。</p>
+      <p>请确认你有权分享选区，已征得相关人员同意，图中没有隐私或凭据。</p>
+    </div>
+    <div class="row">
+      <button id="cancelVisual" autofocus>取消</button>
+      <button id="reselectVisual" hidden>重新框选</button>
+      <button id="sendVisual" class="primary" hidden disabled>确认发送选区并生成 Spec</button>
+    </div>
+  </dialog>
   <footer><span>语音留在本机 <i>·</i> 文字与源码分开授权</span><span>Codex 使用现有订阅。不会自动推送或合并。</span></footer>
 </body>
 </html>

@@ -74,8 +74,9 @@ def syntax(file, text):
 
 
 class ProjectLab:
-    def __init__(self, project):
+    def __init__(self, project, *, visual=False):
         self.project = project
+        self.visual = visual
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
         self.stack = bool(vars(project).get("stack"))
@@ -163,10 +164,12 @@ class ProjectLab:
             actions = self._actions()
             task = self.task if self.phase != "ROLLED_BACK" else None
             live = {}
+            if self.visual:
+                live["visual"] = True
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
                 pending = bool(self.iteration and self.runtime and not url and not self.keep)
-                live = {"vite": self.vite, "dev_url": url, "dev_pending": pending}
+                live.update(vite=self.vite, dev_url=url, dev_pending=pending)
                 if self.stack:
                     live["stack"] = True
                 if self.api_entry:
@@ -239,7 +242,8 @@ class ProjectLab:
                 result = self.state()
         return result
 
-    def action(self, data):
+    def action(self, data, *, image=None):
+        # Only the dedicated binary handler can supply pixels. Never unpack JSON as kwargs.
         with self.lock:
             kind = data.get("action") if isinstance(data, dict) else None
             fields = {"action", "revision"}
@@ -248,6 +252,7 @@ class ProjectLab:
             if (
                 not isinstance(kind, str)
                 or kind not in self._actions()
+                or (image is not None and (not self.visual or kind != "draft"))
                 or set(data) != fields
                 or type(data.get("revision")) is not int
                 or data["revision"] != self.revision
@@ -268,7 +273,7 @@ class ProjectLab:
             elif kind == "cancel":
                 self.phase = "IDLE"
             elif kind == "draft":
-                self._launch("SPEC_DRAFTING")
+                self._launch("SPEC_DRAFTING", image=image)
             elif kind == "approve":
                 validate_spec(self.spec, self.scope)
                 if not self.iteration:
@@ -327,7 +332,7 @@ class ProjectLab:
             self.error = "无法确认恢复、提交或清理结果，请保留并检查任务目录。"
             self._emit(self.error)
 
-    def _launch(self, stage, proposal=None):
+    def _launch(self, stage, proposal=None, *, image=None):
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
@@ -339,7 +344,7 @@ class ProjectLab:
         else:
             self._emit("已批准，正在核对工作区。" if self.iteration else "已批准，正在创建独立工作区。")
         try:
-            self.worker = threading.Thread(target=self._run, args=(stage, proposal))
+            self.worker = threading.Thread(target=self._run, args=(stage, proposal, image))
             self.worker.start()
         except (RuntimeError, OSError):
             self.worker = self.started = None
@@ -352,9 +357,10 @@ class ProjectLab:
         if self.cancel.is_set():
             raise Cancelled()
 
-    def _draft(self):
+    def _draft(self, image):
+        options = {"image": image} if image is not None else {}
         if not self.iteration:
-            return draft(self.scope, self.transcript, self.previous, self.cancel)
+            return draft(self.scope, self.transcript, self.previous, self.cancel, **options)
         self._current()
         self._checkpoint()
         feedback = {
@@ -363,7 +369,9 @@ class ProjectLab:
             "spec": self.applied,
             "diff": self.diff,
         }
-        return draft(self.scope, self.transcript, self.previous, self.cancel, feedback=feedback)
+        return draft(
+            self.scope, self.transcript, self.previous, self.cancel, feedback=feedback, **options
+        )
 
     def _source(self):
         if self.iteration:
@@ -398,12 +406,12 @@ class ProjectLab:
             sources = source | changes
         return render_preview(sources, self.style_nonce)
 
-    def _run(self, stage, proposal=None):
+    def _run(self, stage, proposal=None, image=None):
         usage = None
         try:
             self._checkpoint()
             if stage == "SPEC_DRAFTING":
-                spec, usage = self._draft()
+                spec, usage = self._draft(image)
             elif stage == "RUNNING_PREVIEW":
                 original, changes, _ = proposal
                 source = self._current() if self.iteration else self.task.current()

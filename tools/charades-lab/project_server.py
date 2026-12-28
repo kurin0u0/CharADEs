@@ -12,6 +12,7 @@ from project_vite import check_runtime, configure
 from provider import LabError
 from serve import LocalServer
 from speech_server import SpeechHandler, load_decoder
+from visual import MAX_EDGE
 
 
 class ProjectHandler(SpeechHandler):
@@ -26,6 +27,7 @@ class ProjectHandler(SpeechHandler):
     files: ClassVar = {
         "/": ("project.html", "text/html"),
         "/project.js": ("project.js", "text/javascript"),
+        "/visual.js": ("visual.js", "text/javascript"),
         "/project.css": ("project.css", "text/css"),
         "/style.css": ("style.css", "text/css"),
         "/mic.js": ("mic.js", "text/javascript"),
@@ -33,9 +35,46 @@ class ProjectHandler(SpeechHandler):
     }
 
 
+class VisualHandler(ProjectHandler):
+    permissions = "camera=(), microphone=(self), display-capture=(self)"
+
+    def _number(self, name):
+        (value,) = self.headers.get_all(name, [])
+        if len(value) > 16 or not value.isascii() or not value.isdecimal():
+            raise ValueError
+        return int(value)
+
+    def do_POST(self):
+        if self.path != "/visual-draft":
+            return super().do_POST()
+        if not self.valid_write("application/octet-stream"):
+            return self.reply(403, {"error": "请求来源或图像类型无效。"})
+        try:
+            revision = self._number("X-Lab-Revision")
+            width = self._number("X-Lab-Width")
+            height = self._number("X-Lab-Height")
+            if "Content-Encoding" in self.headers or not (
+                1 <= width <= MAX_EDGE and 1 <= height <= MAX_EDGE
+            ):
+                raise ValueError
+            size = width * height * 3
+            if self._number("Content-Length") != size:
+                raise ValueError
+            pixels = self.body(size)
+            self.server.touched = time.monotonic()
+            state = self.server.lab.action(
+                {"action": "draft", "revision": revision}, image=(width, height, pixels)
+            )
+        except (ValueError, TimeoutError):
+            return self.reply(400, {"error": "选区尺寸、长度或版本无效。"})
+        except LabError as exc:
+            return self.reply(409, {"error": str(exc)})
+        self.reply(200, state)
+
+
 class ProjectServer(LocalServer):
     def __init__(self, lab, decode):
-        super().__init__(lab, ProjectHandler)
+        super().__init__(lab, VisualHandler if lab.visual else ProjectHandler)
         self.decode = decode
         lab.origin = self.origin
         # Periodic health checks must not extend an idle preview indefinitely.
@@ -51,6 +90,9 @@ def main(argv=None):
         help="可信本地 Git 仓库根目录，默认使用 CharADEs",
     )
     parser.add_argument("--no-open", action="store_true", help="仅打印地址，不打开浏览器")
+    parser.add_argument(
+        "--visual", action="store_true", help="允许框选一帧，单独确认后交给 Codex 生成 Spec"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stack", metavar="DIR", help="执行受信项目的 Vite 配置、npm 依赖和本地 Node API")
     mode.add_argument("--vite", metavar="DIR", help="运行可信 React 应用，路径相对 Git 根目录")
@@ -68,7 +110,7 @@ def main(argv=None):
             check_runtime(stack=args.stack is not None)
     except LabError as exc:
         parser.error(str(exc))
-    lab = ProjectLab(project)
+    lab = ProjectLab(project, visual=args.visual)
     try:
         try:
             decode = load_decoder()

@@ -27,7 +27,7 @@ const notes = {
   ROLLED_BACK: "已清理本轮任务，源仓库保持原样。",
   FAILED: "请核对错误和任务状态。",
 };
-const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，不发送画面。";
+const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，纯文字模式不发送画面。";
 const trustNote = "请只使用可信项目。批准后，本机浏览器会执行项目和修改后的 JavaScript。引用的未选模块也会在本机加载，不会发给模型。";
 const trustMessage = s => s.api_entry ?
   "仅限已审查的本机测试项目。Node API、依赖与加载的配置能访问本机文件和网络。每轮先批准生成候选，再核对代码并批准运行。"
@@ -41,6 +41,20 @@ let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
 let pollTimer, unlock = 0;
 let replacing = false, lastDiff = "";
+const visual = setupVisual({
+  onChange(message) {
+    warning = message;
+    if (!visual.active) protectActions();
+    render();
+    poll();
+  },
+  send: crop => write("visual", crop),
+});
+
+function protectActions() {
+  unlock = performance.now() + 650;
+  setTimeout(render, 670);
+}
 
 function entry(tag, text, cls = "") {
   const node = document.createElement(tag);
@@ -284,6 +298,8 @@ function render() {
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
+  visual.sync(s, busy || offline || replacing, performance.now() < unlock);
+  $("draft").textContent = s.visual ? "仅用文字生成 Spec" : "生成 Spec";
   for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","discard","reset"]) {
     const show = id === "finish" ? recording : allowed(id) &&
       (id !== "listen" || !missingSide) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
@@ -325,8 +341,7 @@ function accept(next) {
   }
   if (state?.revision !== next.revision) {
     replacing = false;
-    unlock = performance.now() + 650;
-    setTimeout(render, 670);
+    protectActions();
   }
   state = next;
   offline = false;
@@ -355,7 +370,7 @@ function poll() {
   if (busy || offline) return;
   const working = state?.decoding || state?.dev_pending || workingPhases.has(state?.phase);
   if (working) pollTimer = setTimeout(refresh, 350);
-  else if (state?.dev_url) pollTimer = setTimeout(() => refresh(true), 1500);
+  else if (state?.dev_url || visual.active) pollTimer = setTimeout(() => refresh(true), 1500);
 }
 
 async function refresh(checkLive = false) {
@@ -363,7 +378,7 @@ async function refresh(checkLive = false) {
   try {
     const value = await request("/state");
     if (id !== reading) return;
-    if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url ||
+    if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url || value.visual !== state.visual ||
         value.phase !== state.phase || value.decoding !== state.decoding || value.dev_pending !== state.dev_pending ||
         value.actions.join() !== state.actions.join()) accept(value);
   } catch {
@@ -378,8 +393,11 @@ async function refresh(checkLive = false) {
 
 async function write(action, extra = {}) {
   if (busy || offline || !state || (replacing && action !== "select")) return false;
-  if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(action)) return false;
-  if (protectedActions.has(action) && performance.now() < unlock) return false;
+  const permission = action === "visual" ? "draft" : action;
+  if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
+  if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(permission)) return false;
+  if (protectedActions.has(permission) && performance.now() < unlock) return false;
+  if (action === "visual") protectActions();
   busy = true;
   warning = "";
   ++reading;
@@ -387,11 +405,19 @@ async function write(action, extra = {}) {
   render();
   try {
     const revision = state.revision;
-    const value = action === "speech"
-      ? await request("/speech", {method: "POST", body: extra,
-        headers: {"Content-Type": "application/octet-stream", "X-Lab-Revision": String(revision)}})
-      : await request("/action", {method: "POST", body: JSON.stringify({action,revision,...extra}),
+    let value;
+    if (action === "visual") {
+      value = await request("/visual-draft", {method: "POST", redirect: "error", body: extra.rgb, headers: {
+        "Content-Type": "application/octet-stream", "X-Lab-Revision": String(revision),
+        "X-Lab-Width": String(extra.width), "X-Lab-Height": String(extra.height),
+      }});
+    } else if (action === "speech") {
+      value = await request("/speech", {method: "POST", body: extra,
+        headers: {"Content-Type": "application/octet-stream", "X-Lab-Revision": String(revision)}});
+    } else {
+      value = await request("/action", {method: "POST", body: JSON.stringify({action,revision,...extra}),
         headers: {"Content-Type": "application/json"}});
+    }
     accept(value);
     return true;
   } catch (error) {
