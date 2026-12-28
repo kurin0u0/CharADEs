@@ -19,6 +19,7 @@
 
 - 节点文档：[fullstack-preview](docs/fullstack-preview/spec-astra.md)
 - 新增：全栈预览契约、逐轮授权、后端生命周期和外部 Git 项目的验收标准（#20）。
+- 新增：`--stack` 支持可信 npm 项目的 Vite 配置子集、同源 Node API 和跨轮交互，附独立 Git 应用实测及 CI 回归（#21）。
 
 ## 2026-12-28 · React 交互预览 · Astra
 
