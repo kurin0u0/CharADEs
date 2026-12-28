@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-28 · 口述功能 · Astra
+
+- 节点文档：[spoken-feature](docs/spoken-feature/spec-astra.md)
+- 新增：口述需求、本机识别、真实 Codex 生成与离线提交的实验契约（#5）。
+
 ## 2026-12-28 · 本地执行闭环实验 · Astra
 
 - 节点文档：[local-loop](docs/local-loop/spec-astra.md)
