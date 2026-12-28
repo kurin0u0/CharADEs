@@ -53,6 +53,11 @@
 - [Spec](react-preview/spec-astra.md) · [AC](react-preview/ac-astra.md) · [TDD](react-preview/tdd-astra.md) · [HLD](react-preview/hld-astra.md) · [LLD](react-preview/lld-astra.md)
 - [ADR 0005](adr/0005-react-preview-astra.md) · [API 说明](react-preview/api-astra.md) · [HTTP 契约](03-specs/api/react-preview-api-astra.md)
 
+## 全栈项目预览
+
+- [Spec](fullstack-preview/spec-astra.md) · [AC](fullstack-preview/ac-astra.md) · [TDD](fullstack-preview/tdd-astra.md) · [HLD](fullstack-preview/hld-astra.md) · [LLD](fullstack-preview/lld-astra.md)
+- [ADR 0006](adr/0006-fullstack-preview-astra.md) · [API 说明](fullstack-preview/api-astra.md) · [HTTP 契约](03-specs/api/fullstack-preview-api-astra.md)
+
 ## 新文档放哪里
 
 节点文档按[规则 4](00-workflow/agent-workflow.md#规则-4开发节点按需求算) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。各阶段产出放哪里见[协作流程第 10 节](00-workflow/collaboration-process-opus.md#10-产出放哪里)，其他材料按下列步骤归档。
