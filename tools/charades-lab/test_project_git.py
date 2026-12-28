@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project_git import Project, eligible
-from provider import LabError, environment
+from provider import ExitUnconfirmed, LabError, environment
 
 FILE = "src/hello.py"
 BEFORE = "print('你好')\n"
@@ -292,7 +292,8 @@ class ProjectTests(unittest.TestCase):
         task.start()
         original = task.apply({FILE: AFTER})
 
-        def lost_ack():
+        def lost_ack(written):
+            self.assertEqual(written, {JS: NEW_JS})
             self.assertEqual((task.path / JS).read_text(), NEW_JS)
             raise LabError("回执未知")
 
@@ -304,6 +305,23 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(task.can_discard)
         with self.assertRaises(LabError):
             task.commit()
+
+    def test_unknown_exit_preserves_written_bytes_and_freezes(self):
+        task = self.project().task(FILE)
+        task.start()
+
+        def unknown_exit(written):
+            self.assertEqual(written, {FILE: AFTER})
+            raise ExitUnconfirmed("进程组退出未知")
+
+        with self.assertRaises(ExitUnconfirmed):
+            task.apply(AFTER, publish=unknown_exit)
+        self.assertEqual((task.path / FILE).read_text(), AFTER)
+        self.assertIsNone(task.preview)
+        self.assertFalse(task.can_discard)
+        for op in (task.current, task.commit, task.discard):
+            with self.assertRaises(LabError):
+                op()
 
     def test_web_selection_is_opt_in_and_bounded_before_checkout(self):
         for name in ("a.html", "b.html", "a.css", "b.css"):

@@ -9,7 +9,7 @@ import tempfile
 from functools import wraps
 from pathlib import Path
 
-from provider import LabError, environment
+from provider import ExitUnconfirmed, LabError, environment
 
 EXCLUDED = {"data", "recordings", "traces", "node_modules", "vendor", "dist", "build"}
 SENSITIVE = re.compile(r"secret|credential|password|token|private_key", re.IGNORECASE)
@@ -328,7 +328,12 @@ class Task:
                 self.project.check()
                 self._verify()
                 publishing = True
-                publish()
+                # Use the bytes actually written, not the caller's mutable input mapping.
+                publish({name: data.decode("utf-8") for name, data in changes.items()})
+        except ExitUnconfirmed:
+            # The publisher may still be accessing these files. No further writes are safe.
+            self.can_discard = False
+            raise
         except Exception:  # Restore proven writes even when the preview bridge failed.
             # Roll back only a known partial write. Ownership or recovery failure stays frozen.
             self.project.check()

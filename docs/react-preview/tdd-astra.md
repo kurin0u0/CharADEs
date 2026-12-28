@@ -11,3 +11,5 @@
 在 tools/charades-lab 按 README 安装固定工具链。运行 `python3 -B -m unittest -q test_project_git test_project_model test_vite_process` 与 `NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs`。新 Git 测试在原版分别因不接受 JSX 与缺少 publish 参数失败，接入后检查失败回执回滚并冻结。
 
 真实 Chrome 使用示例副本，项目自带的 Vite 和 PostCSS 配置一旦加载就会抛错。无输出预检分别拒绝语法错误、缺失模块和未从入口加载的修改文件。页面在预览 origin 上加载，拒绝未授权的 HTTP 与 WebSocket，忽略项目环境文件。勾选、筛选后原地更新组件和 CSS，仍保留同一页面与选中项，点击新版按钮能清空状态。关闭管道后端口拒绝连接，工作区无额外文件。此脚本无需模型订阅。
+
+#17 复查。修复前在临时目录重现选择范围外的 CSS 被间接读取、额外文件写入仍获回执、退出未知时仍写回旧内容。新增对间接样式引用、服务端依赖入口、react-dom 的实际导入、候选与写入集合相等以及 ExitUnconfirmed 后保留现场的回归。

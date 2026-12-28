@@ -1,6 +1,7 @@
 // Invoked by project_vite.py, never by the target's package scripts.
 import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import react from "@vitejs/plugin-react";
@@ -11,7 +12,10 @@ const deps = join(import.meta.dirname, "node_modules");
 const cacheDir = join(realpathSync(process.env.HOME), "vite");
 const base = "/" + randomBytes(16).toString("hex") + "/";
 const nonce = randomBytes(20).toString("base64");
-const alias = Object.fromEntries(["react", "react-dom"].map(name => [name, join(deps, name)]));
+// Use exactly the same public entry points in the in-memory build and in dev.
+const packages = ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"];
+const require = createRequire(import.meta.url);
+const alias = packages.map(name => ({find: new RegExp("^" + name + "$"), replacement: require.resolve(name)}));
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const lines = input[Symbol.asyncIterator]();
 const receive = async () => JSON.parse((await lines.next()).value);
@@ -29,6 +33,16 @@ function source(name) {
   return file;
 }
 
+function validateStyles(files) {
+  // Vite can read @import, CSS Modules and asset references outside the load hook.
+  // Support self-contained CSS imported by JS. Check the initial and every candidate snapshot.
+  for (const [file, text] of files) {
+    if (file.endsWith(".css") || file.endsWith(".html")) {
+      check(!file.endsWith(".module.css") && !/@import|(?:url|image-set)\s*\(/i.test(text));
+    }
+  }
+}
+
 function overlay(current, changes, fromDisk) {
   const next = new Map(current);
   for (const [name, text] of Object.entries(changes)) {
@@ -37,6 +51,7 @@ function overlay(current, changes, fromDisk) {
     if (fromDisk) check(readFileSync(file, "utf8") === text);
     next.set(file, text);
   }
+  validateStyles(next);
   return next;
 }
 
@@ -45,6 +60,9 @@ function snapshots(getFiles, seen) {
   return {
     name: "charades-snapshot",
     enforce: "pre",
+    resolveId(id, importer) {
+      if (getFiles().has(importer) && /^(react|react-dom)(\/|$)/.test(id)) check(packages.includes(id));
+    },
     load(id) {
       if (getFiles().has(id)) {
         seen?.add(id);
@@ -135,7 +153,7 @@ async function serve(files, origin) {
   const server = await createServer({
     ...common, cacheDir, base, html: { cspNonce: nonce },
     plugins: [routes(origin, current), snapshots(current), react()],
-    optimizeDeps: { noDiscovery: true, include: ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom/client"] },
+    optimizeDeps: { noDiscovery: true, include: packages },
     server: {
       host: "127.0.0.1", port: 0, strictPort: true, cors: false, watch: null, open: false,
       fs: { strict: "extended", allow: [...files.keys(), cacheDir] }
@@ -161,6 +179,7 @@ try {
   const { files, changes, origin } = await receive();
   const initial = new Map(files.map(source).map(file => [file, readFileSync(file, "utf8")]));
   check(initial.has(join(root, "index.html")));
+  validateStyles(initial);
   if (process.argv[2] === "check") await compile(initial, changes);
   else if (process.argv[2] === "serve") await serve(initial, origin);
   else check(false);

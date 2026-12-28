@@ -74,6 +74,7 @@ async function exercise(browser, url, origin, write, publish, changes) {
   });
   const frame = page.frame({url});
   await frame.locator("main[data-first=ready] input[type=checkbox]").first().check();
+  assert.equal(await frame.locator("main").getAttribute("data-portals"), "function");
   await frame.getByRole("button", {name:"已完成", exact:true}).click();
   await frame.evaluate(() => { window.samePage = true; });
   // Replay the real HMR URL from the control origin. Only the preview may connect.
@@ -123,6 +124,7 @@ async function main() {
       "package.json":'{"private":true,"scripts":{"dev":"exit 1"}}',
       "src/main.jsx":read("src/main.jsx") + '\ndocument.body.dataset.env = import.meta.env.VITE_PROBE || "off"\n',
       "src/unused.jsx":"export default 1",
+      "src/secret.css":"h1 { color: red }",
     });
     const inventory = () => fs.readdirSync(cwd, {recursive:true}).sort();
     const before = inventory();
@@ -142,7 +144,10 @@ async function main() {
     check({[app]:"export default <"}, false);
     check({[app]:'import "./missing.jsx"\n' + read(app)}, false);
     check({"src/unused.jsx":"export default 2"}, false);
-    const first = {[app]:read(app).replace("<main", '<main data-first="ready"')};
+    check({[css]:'@import "./secret.css";\n' + read(css)}, false);
+    check({[css]:'body { background: url("./other.png") }'}, false);
+    check({[app]:'import {renderToString} from "react-dom/server"\nconsole.log(renderToString)\n' + read(app)}, false);
+    const first = {[app]:'import {createPortal} from "react-dom"\n' + read(app).replace("<main", '<main data-first="ready" data-portals={typeof createPortal}')};
     const second = {
       [app]:first[app].replace("</main>", '<button id="clear-test" onClick={() => setDone([])}>清空</button></main>'),
       [css]:read(css) + "\nh1 { color: #1e3a8a }\n",

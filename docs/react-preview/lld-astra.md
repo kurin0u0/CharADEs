@@ -24,3 +24,9 @@
 工具在自身 vite/ 下用 lockfile 固定 Vite 8、React 19、React DOM 和 React 插件。页面入口与 src 模块均为已跟踪的普通 UTF-8 文件，单份最多 64 KiB，入口与候选合计最多 8 MiB。最多 500 个模块，目录和文件段使用 ASCII 字母、数字、下划线、连字符和点，段首只能是字母、数字或下划线。动态模式拒绝含软链接的 Git 树。浏览器仅用入口、这些模块和固定客户端依赖。建议在 JS 入口导入本地 CSS。
 
 project_vite.Vite.prepare 在独立 Node 进程内检查入口和候选的模块图，成功后按需启动常驻 runner.mjs。check 和 serve 使用不同临时目录。服务从 worktree 初始化内存版本。Task.apply 接受可选的 publish 回调，只有全部写入和核验成功后才触发。回调在两端核对变更字节，替换内存快照后发出变化事件。回执表示事件已发，不保证组件运行正常。最终由用户核验。停止工作时回收进程组。入口接入前仅由测试触发。
+
+### 复查限制
+
+两端只提供 react、react/jsx-runtime、react/jsx-dev-runtime、react-dom 和 react-dom/client 五个入口。运行器在初始快照、构建候选、发布候选处限制 CSS 间接读取。请从 JS 导入独立样式表。当前保守拒绝 CSS Modules 和 HTML 或样式中含 @import、url()、image-set() 的文本，含注释中的匹配。此限制用于受信项目，未隔离任意第三方代码。
+
+Task 以本轮实际写入的完整文件和内容核对预检回执。额外或错配文件不发布。退出未确认时立即冻结，禁止回写，即使磁盘已是候选版本。

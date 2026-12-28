@@ -13,6 +13,7 @@ from project_vite import Vite, configure
 from provider import Cancelled, ExitUnconfirmed, LabError
 
 APP = "ui/src/App.tsx"
+MAIN = "ui/src/main.js"
 ORIGIN = "http://127.0.0.1:31337"
 ADDRESS = "http://127.0.0.1:51234/" + "a" * 32 + "/"
 RUNNER = r"""
@@ -75,7 +76,7 @@ class ViteProcessTests(unittest.TestCase):
         with self.assertRaises(LabError):
             configure(Project(self.repo, dynamic=True), "ui")
 
-    def launch(self):
+    def launch(self, *, include_main=False):
         runner = self.home / "runner.py"
         runner.write_text(RUNNER)
         self.enterContext(patch("project_vite.RUNNER", runner))
@@ -84,7 +85,7 @@ class ViteProcessTests(unittest.TestCase):
         self.cancel = threading.Event()
         project = Project(self.repo, self.home / "tasks", dynamic=True)
         configure(project, "ui")
-        self.task = project.task([APP])
+        self.task = project.task([APP, MAIN] if include_main else [APP])
         self.task.start()
         self.vite = Vite(self.task, ORIGIN)
         self.addCleanup(self.vite.close)
@@ -127,17 +128,43 @@ class ViteProcessTests(unittest.TestCase):
         self.assertEqual(self.task.current(), {APP: "old"})
 
     def test_unacknowledged_publication_restores_bytes_and_freezes(self):
-        for value in ("timeout", "lost", "mismatch"):
+        for value in ("timeout", "lost"):
             with self.subTest(value=value):
                 self.launch()
                 self.change("first")
                 self.vite.prepare({APP: value}, self.cancel)
-                text = value if value != "mismatch" else "not the candidate"
                 with patch("project_vite.PUBLISH_TIMEOUT", 0.2), self.assertRaises(LabError):
-                    self.task.apply({APP: text}, publish=self.vite.publish)
+                    self.task.apply({APP: value}, publish=self.vite.publish)
                 self.assertFalse(self.vite.running)
                 self.assertFalse(self.task.can_discard)
                 self.assertEqual((self.task.path / APP).read_text(), "first")
+
+    def test_publication_requires_exact_preflight_before_sending(self):
+        for actual in ({APP: "new", MAIN: "extra"}, {APP: "replaced"}, {MAIN: "other"}):
+            with self.subTest(actual=actual):
+                self.launch(include_main=True)
+                candidate = {APP: "new"}
+                self.vite.prepare(candidate, self.cancel)
+                candidate.clear()
+                candidate.update(actual)
+                with patch("project_vite._exchange") as send, self.assertRaisesRegex(LabError, "不一致"):
+                    self.task.apply(candidate, publish=self.vite.publish)
+                send.assert_not_called()
+                self.assertFalse(self.vite.running)
+                self.assertFalse(self.task.can_discard)
+                for name in (APP, MAIN):
+                    self.assertEqual((self.task.path / name).read_text(), "old")
+
+    def test_unknown_exit_after_lost_ack_keeps_new_bytes(self):
+        self.launch()
+        self.change("first")
+        with (
+            patch("project_vite.stop_process", side_effect=ExitUnconfirmed),
+            self.assertRaises(ExitUnconfirmed),
+        ):
+            self.change("lost")
+        self.assertFalse(self.task.can_discard)
+        self.assertEqual((self.task.path / APP).read_text(), "lost")
 
     def test_exit_unconfirmed_preserves_cache_and_dead_server_is_not_restarted(self):
         self.launch()

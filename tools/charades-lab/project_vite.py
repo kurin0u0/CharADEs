@@ -209,10 +209,13 @@ class Vite:
             raise
 
     @checked
-    def publish(self):
+    def publish(self, written):
         """Only acknowledge the exact snapshot written by Task.apply."""
         try:
             require(self.running and self.pending, "Vite 未准备好。")
+            prefix = Path(self.task.project.vite)
+            expected = {(prefix / name).as_posix(): text for name, text in self.pending.items()}
+            require(written == expected, "写入文件与 Vite 编译检查不一致。")
             for name, text in self.pending.items():
                 path = self.root / name
                 require(path.resolve(strict=True) == path and path.read_bytes() == text.encode())
