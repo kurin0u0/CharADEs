@@ -346,5 +346,5 @@ class Lab:
         self.cancel.set()
         if self.worker:
             self.worker.join()
-        if not self.exit_unconfirmed:
+        if not self.exit_unconfirmed and self.root.exists():
             shutil.rmtree(self.root)

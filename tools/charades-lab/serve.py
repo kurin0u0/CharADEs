@@ -85,7 +85,9 @@ class Handler(BaseHTTPRequestHandler):
         if not (ROOT / name).is_file():
             return self.reply(404, {"error": "当前分支没有此页面。"})
         content = (ROOT / name).read_text(encoding="utf-8")
-        self.reply(200, content.replace("__LAB_TOKEN__", self.server.token), kind)
+        if self.path == "/":
+            content = content.replace("__LAB_TOKEN__", self.server.token)
+        self.reply(200, content, kind)
 
     def do_POST(self):
         if (
@@ -102,7 +104,11 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 512:
                 raise ValueError()
-            payload = json.loads(self.rfile.read(size), object_pairs_hook=unique_fields)
+            try:
+                raw = self.rfile.read(size)
+            except TimeoutError:
+                return self.reply(400, {"error": "读取请求超时。"})
+            payload = json.loads(raw, object_pairs_hook=unique_fields)
             self.server.touched = time.monotonic()
             self.reply(200, self.server.lab.action(payload))
         except ValueError:

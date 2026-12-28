@@ -88,7 +88,7 @@
 
 ## 2026-12-26 · 本地跑通确认、停止与丢弃（Astra）
 
-在 [实验目录](tools/charades-lab/README.md) 执行 `python3 -B -m unittest -v test_lab test_provider worktree_probe`。真实 Codex CLI 连接本地模拟服务，在临时仓库改一行代码。测试覆盖批准、子命令失败、停止、提交和丢弃。32 个测试通过，包括 worker 启动失败后安全丢弃，以及在没有反向 DNS 时启动本机服务，详细计时见 [TDD](docs/local-loop/tdd-astra.md)。尚未测真实模型的语音和视觉理解。
+在 [实验目录](tools/charades-lab/README.md) 执行 `python3 -B -m unittest -v test_lab test_provider worktree_probe`。真实 Codex CLI 连接本地模拟服务，在临时仓库改一行代码。测试覆盖批准、子命令失败、停止、提交和丢弃。36 个测试通过，覆盖 worker 启动失败、反向 DNS 阻塞和进程组退出确认。详细计时见 [TDD](docs/local-loop/tdd-astra.md)。尚未测真实模型的语音和视觉理解。
 
 ## 2026-12-26 · 本地执行闭环实验契约（Astra）
 

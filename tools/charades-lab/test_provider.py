@@ -1,11 +1,15 @@
 """Run with python3 -B -m unittest -v test_provider. No real model or project."""
 
 import json
+import signal
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import provider
 
@@ -68,6 +72,81 @@ class ReceiptTests(unittest.TestCase):
         for failure in cases:
             with self.subTest(failure=failure), self.assertRaises(provider.LabError):
                 provider.verify_turn(0, stream(START, failure, command(), END))
+
+
+class ProcessTests(unittest.TestCase):
+    def test_cli_home_preserved_only_if_exit_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as root:
+            saved = Path(root) / "active"
+            saved.mkdir()
+            with (
+                patch("provider.tempfile.mkdtemp", return_value=str(saved)),
+                self.assertRaises(provider.ExitUnconfirmed),
+                provider.cli_home(),
+            ):
+                raise provider.ExitUnconfirmed()
+            self.assertTrue(saved.is_dir())
+        with provider.cli_home() as normal:
+            self.assertTrue(normal.is_dir())
+        self.assertFalse(normal.exists())
+
+    def test_failed_signals_do_not_block_in_popen_exit(self):
+        cancel = threading.Event()
+        spawn = subprocess.Popen
+        children = []
+
+        def start(*args, **kwargs):
+            children.append(spawn(*args, **kwargs))
+            cancel.set()
+            return children[-1]
+
+        try:
+            with (
+                patch("provider.subprocess.Popen", side_effect=start),
+                patch("provider.os.killpg"),
+                self.assertRaises(provider.ExitUnconfirmed),
+            ):
+                before = time.monotonic()
+                provider.run_cli(
+                    [sys.executable, "-I", "-c", "import time; time.sleep(3)"],
+                    None,
+                    {},
+                    "",
+                    cancel,
+                    threading.Event(),
+                    None,
+                )
+            self.assertLess(time.monotonic() - before, 2)
+            self.assertTrue(
+                all(pipe.closed for pipe in (children[0].stdin, children[0].stdout, children[0].stderr))
+            )
+        finally:
+            for child in children:
+                child.kill()
+                child.wait(timeout=2)
+
+    def test_group_outlives_leader_and_needs_time_after_kill(self):
+        proc = Mock(pid=1234, returncode=0)
+        proc.poll.return_value = 0
+        sent = []
+
+        def killpg(pid, sig):
+            self.assertEqual(pid, proc.pid)
+            sent.append(sig)
+            # The group remains observable for one poll after escalation.
+            if signal.SIGKILL in sent and sent[-2:] == [0, 0]:
+                raise ProcessLookupError
+
+        with patch("provider.os.killpg", side_effect=killpg):
+            provider.stop_process(proc)
+        self.assertEqual([s for s in sent if s], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_permission_denied_means_exit_unconfirmed(self):
+        with (
+            patch("provider.os.killpg", side_effect=PermissionError),
+            self.assertRaises(provider.ExitUnconfirmed),
+        ):
+            provider.stop_process(Mock(pid=1234))
 
 
 @unittest.skipUnless(provider.find_codex(), "Codex CLI unavailable")

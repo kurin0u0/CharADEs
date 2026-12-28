@@ -102,10 +102,12 @@ def scripted_model(spec, scenario):
                 return self.send_error(400)
             items = body.get("input", [])
             if not any(
-                marker in part.get("text", "")
+                isinstance(part, dict) and isinstance(part.get("text"), str) and marker in part["text"]
                 for entry in items
-                if entry.get("role") == "user"
-                for part in entry.get("content", [])
+                if isinstance(entry, dict)
+                and entry.get("role") == "user"
+                and isinstance(entry.get("content"), list)
+                for part in entry["content"]
             ):
                 return self.send_error(422)
             calls.append(len(calls))
@@ -160,25 +162,35 @@ def scripted_model(spec, scenario):
             thread.join()
 
 
+def signal_group(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        return False
+    except OSError as exc:
+        raise ExitUnconfirmed("不能确认进程组状态，已禁止丢弃。") from exc
+    return True
+
+
 def stop_process(proc):
     for sig, timeout in ((signal.SIGTERM, 0.55), (signal.SIGKILL, 0.5)):
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, sig)
-        try:
-            proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            continue
-        try:
-            os.killpg(proc.pid, 0)
-        except ProcessLookupError:
-            return
+        deadline = time.monotonic() + timeout
+        signal_group(proc, sig)
+        while True:
+            # Reap the leader, then wait for the entire group, even if its pipes closed.
+            if proc.poll() is not None and not signal_group(proc, 0):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.01, remaining))
     raise ExitUnconfirmed("无法确认进程组已退出，已禁止丢弃。")
 
 
 def run_cli(args, task, env, prompt, cancel, completed_tool, progress):
     if cancel.is_set():
         raise Cancelled()
-    with subprocess.Popen(
+    proc = subprocess.Popen(
         args,
         cwd=task,
         env=env,
@@ -187,28 +199,49 @@ def run_cli(args, task, env, prompt, cancel, completed_tool, progress):
         stderr=subprocess.PIPE,
         start_new_session=True,
         text=True,
-    ) as proc:
+    )
+    try:
         deadline = time.monotonic() + 20
         pending = prompt
-        try:
-            while True:
-                if cancel.is_set():
-                    raise Cancelled()
-                if time.monotonic() >= deadline:
-                    raise LabError("CLI 超时，已停止本次实验，不会自动重派。")
+        while True:
+            if cancel.is_set():
+                raise Cancelled()
+            if time.monotonic() >= deadline:
+                raise LabError("CLI 超时，已停止本次实验，不会自动重派。")
+            if completed_tool.is_set() and progress is not None:
+                progress()
+                progress = None
+            try:
+                stdout, _ = proc.communicate(pending, timeout=0.04)
                 if completed_tool.is_set() and progress is not None:
                     progress()
-                    progress = None
-                try:
-                    stdout, _ = proc.communicate(pending, timeout=0.04)
-                    if completed_tool.is_set() and progress is not None:
-                        progress()
-                    return verify_turn(proc.returncode, stdout)
-                except subprocess.TimeoutExpired:
-                    pending = None
-        finally:
-            if proc.returncode is None:
+                return verify_turn(proc.returncode, stdout)
+            except subprocess.TimeoutExpired:
+                pending = None
+    finally:
+        # Popen.__exit__ waits indefinitely, including after an unconfirmed stop.
+        try:
+            if proc.poll() is None or signal_group(proc, 0):
                 stop_process(proc)
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()
+
+
+@contextlib.contextmanager
+def cli_home():
+    home = Path(tempfile.mkdtemp(prefix="charades-cli-")).resolve()
+    keep = False
+    try:
+        yield home
+    except ExitUnconfirmed:
+        # An unconfirmed CLI may still be using HOME as well as its worktree.
+        keep = True
+        raise
+    finally:
+        if not keep:
+            shutil.rmtree(home)
 
 
 def codex_turn(task, spec, scenario="normal", *, cancel=None, progress=None):
@@ -216,12 +249,8 @@ def codex_turn(task, spec, scenario="normal", *, cancel=None, progress=None):
     if not executable:
         raise LabError("未找到 Codex CLI，未调用模型。")
     cancel = cancel or threading.Event()
-    with (
-        tempfile.TemporaryDirectory(prefix="charades-cli-") as folder,
-        scripted_model(spec, scenario) as fixture,
-    ):
+    with cli_home() as home, scripted_model(spec, scenario) as fixture:
         url, prompt, calls, completed_tool = fixture
-        home = Path(folder).resolve()
         (home / "tmp").mkdir()
         env = environment(home)
         env.update(CODEX_HOME=str(home), TMPDIR=str(home / "tmp"), XDG_CONFIG_HOME=str(home))
