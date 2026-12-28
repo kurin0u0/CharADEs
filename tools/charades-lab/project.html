@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="lab-token" content="__LAB_TOKEN__">
+  <title>项目口述 · CharADEs</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/project.css">
+  <script defer src="/recorder.js"></script>
+  <script defer src="/project.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wordmark">
+      <svg viewBox="0 0 42 42" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+        <path d="M19 3q1 22 4 36M3 23l36-5M7 9l27 23M10 36Q20 22 32 5"/>
+        <path d="M16 11q5 12 12 17M11 26q9-4 17-10" stroke-width="3"/>
+      </svg>
+      CharADEs
+    </div>
+    <span class="edition">口述开发 <span>／</span> 项目模式</span>
+    <span class="local">本机听写 · Git worktree</span>
+  </header>
+  <main>
+    <div id="notice" role="alert" hidden><span id="message"></span><button id="refresh" hidden>重新连接</button></div>
+    <div class="heading">
+      <h1 id="title">正在读取项目…</h1>
+      <ol class="path" aria-label="开发进度">
+        <li>口述</li><li>核对 Spec</li><li>编码</li><li>预览</li><li>提交</li>
+      </ol>
+    </div>
+    <div id="workspace" hidden>
+      <section class="bench" aria-label="项目与口述">
+        <div class="project-head">
+          <strong id="repo"></strong><code id="base"></code>
+        </div>
+        <label for="file">本轮允许修改的文件</label>
+        <select id="file"></select>
+        <p id="policy">仅选可共享的源码。只改一份文件，不动源分支。</p>
+        <section id="speech">
+          <div class="editor-head"><h2>你的话</h2><span id="clock">最长 8 秒</span></div>
+          <p id="heard" aria-live="polite" dir="auto"></p>
+          <div class="row">
+            <button id="listen" class="primary">
+              <svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" fill="none" aria-hidden="true"><rect x="7" y="1" width="6" height="11" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v4"/></svg>
+              <span id="listen-label">开始口述</span>
+            </button>
+            <button id="cancel">取消录音</button>
+            <button id="finish" class="primary">说完了</button>
+          </div>
+        </section>
+        <details id="journal" hidden open>
+          <summary class="editor-head"><strong>执行记录</strong><code id="duration"></code></summary>
+          <ol id="events"></ol>
+          <ol id="usage"></ol>
+        </details>
+      </section>
+
+      <section class="sheet" aria-label="需求与变更">
+        <div class="sheet-head"><h2 id="card">需求卡片</h2><span class="mono" id="revision"></span></div>
+        <div id="guide">
+          <h3>想让它发生什么变化？</h3>
+          <p>说出现在的行为、希望的结果，以及要保留的部分。</p>
+          <blockquote>“在每条执行记录前面显示从任务开始经过了多少秒，顺序不要变。”</blockquote>
+          <p>不必一次说完。生成 Spec 后，还可以补充或纠正。</p>
+        </div>
+        <div id="progress" hidden role="status"></div>
+        <p id="question" role="status" hidden></p>
+        <dl id="spec"></dl>
+        <div id="repository" hidden>
+          <div><span>分支</span><code id="branch"></code></div>
+          <div><span>位置</span><code id="worktree"></code></div>
+          <div><span>提交</span><code id="sha"></code></div>
+        </div>
+        <section id="changes" hidden>
+          <div class="file"><strong>Git Diff</strong><span id="stat"></span></div>
+          <pre id="diff" tabindex="0" aria-label="实际文件差异"></pre>
+        </section>
+        <div class="actions">
+          <p id="note"></p>
+          <div class="row">
+            <button id="reset">清空重来</button>
+            <button id="draft" class="primary">生成 Spec</button>
+            <button id="approve" class="primary">批准并修改</button>
+            <button id="stop" class="primary">停止任务</button>
+            <button id="discard">丢弃本轮</button>
+            <button id="commit" class="primary">确认提交</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer><span>语音留在本机 <i>·</i> 文字与源码分开授权</span><span>Codex 使用现有订阅。不会自动推送或合并。</span></footer>
+</body>
+</html>

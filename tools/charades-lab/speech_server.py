@@ -14,6 +14,7 @@ class SpeechHandler(Handler):
     files: ClassVar = {
         "/": ("spoken.html", "text/html"),
         "/spoken.js": ("spoken.js", "text/javascript"),
+        "/recorder.js": ("recorder.js", "text/javascript"),
         "/mic.js": ("mic.js", "text/javascript"),
         "/style.css": ("style.css", "text/css"),
         "/spoken.css": ("spoken.css", "text/css"),

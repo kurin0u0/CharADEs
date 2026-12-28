@@ -1,6 +1,23 @@
 # CharADEs 本地执行实验
 
-## 口述功能 · 使用真实模型
+## 真实项目 · 自由口述
+
+在 Apple Silicon Mac 上按下节安装 SenseVoice，准备 Git、已登录 ChatGPT 的 Codex CLI 和 Chrome。检查 JavaScript 时还需要 Node.js。只使用可信、干净的本地 Git 仓库。双击 [Project.command](Project.command) 选择 CharADEs 本身。指定其他项目时，在本目录启动，例如：
+
+```bash
+./Project.command --repo "/path/to/your/repository"
+```
+
+加 `--no-open` 可手动打开打印的本机地址。只用一个标签页。ZIP 解压目录没有 Git 历史，启动时请另指定有历史的仓库。录音、修订、预览和提交都可用点击完成。
+
+1. 在最多 500 个候选中选一份可以分享的已跟踪源码。支持 1–65536 字节的普通 UTF-8 .py、.js、.mjs、.cjs 文件，路径有[额外限制](../../docs/project-voice/lld-astra.md#文件与授权边界)。文件名筛选无法识别所有敏感内容。
+2. 点击“开始口述”，允许麦克风，在 8 秒内说清需求。比如“每条执行记录前面显示从任务开始经过的秒数”。录音仅在本机识别。核对原文，点击生成 Spec 才会将文字、文件名和上版卡片发给 Codex。补充要求可点“口述修订”，例如“用事件的 ms 字段除以一千，保留一位小数”。有待回答的问题时不能批准。
+3. **每次生成或修订、批准编码都会调用一次真实模型，可能消耗订阅额度。批准编码会发送本版 Spec 和所选文件完整源码。** 编码在独立 worktree 中进行。运行期间不要用别的工具写入该目录或操作其 Git index。核对真实 Diff 后再点提交。语法和空白检查不能保证业务正确。可在生成或编码时停止，后续按提示保留或丢弃现场。
+4. 点击提交只写本地任务分支，不合并、不推送。记下页面显示的 SHA、分支和目录。关闭页面不会关闭服务，Ctrl+C 可退出。退出保留 worktree，默认在 `~/Library/Application Support/CharADEs/worktrees/`。丢弃仅适用于未提交且可安全清理的本轮任务。
+
+[验收方法](../../docs/project-voice/ac-astra.md) · [无订阅回归](../../docs/project-voice/tdd-astra.md)
+
+## 口述功能 · 计数器样例
 
 此模式仅用于可信的 Apple Silicon Mac 和单人样例。在桌面 Chrome 打开，使用一个标签页。需要原生 Python 3.13、Git、已登录 ChatGPT 的兼容 Codex CLI。初次在本目录安装一次。安装会从 sherpa-onnx 官方 GitHub Release 下载约 158 MiB 的 SenseVoice 归档，校验模型和词表，首次安装使用 pip 的 `--require-hashes` 校验固定版本的 arm64 wheels。已有环境只检查模型、依赖版本和导入，不覆盖。安装目录位于 `~/Library/Application Support/CharADEs/sensevoice-20250909/`。
 

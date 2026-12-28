@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 口述生成 Spec，预览项目代码（Astra）
+
+双击 [Project.command](tools/charades-lab/Project.command)，选一个已跟踪的 Python 或 JavaScript 文件。口述后核对原文，生成 Spec，也可以继续口述修订。批准后才发送所选源码、创建独立 worktree。核对实际 Git Diff 后可提交到本地任务分支或丢弃。[安装与使用](tools/charades-lab/README.md) · [验收边界](docs/project-voice/ac-astra.md)。
+
 ## 2026-12-28 · 真实项目中的 Spec 和 Git 隔离（Astra）
 
 [ProjectLab](tools/charades-lab/project.py) 可在可信仓库中将口述整理成 Spec，确认后只改选定文件，核对 Diff 后另行提交。首次实测发现模型猜错事件字段，已丢弃。浏览器入口和业务验证下一单接入。
