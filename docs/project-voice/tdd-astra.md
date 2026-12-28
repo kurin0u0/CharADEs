@@ -9,3 +9,7 @@
 运行 `python3 -B -m unittest -q test_project test_project_model test_project_git test_project_flow`，覆盖状态迁移、CLI 边界、真实临时 Git 仓库、文件与引用篡改、丢弃及还原。旧入口 Chrome 回归通过。CI 在 repo-hygiene 中加入同组无订阅测试。
 
 在 CharADEs 的本机独立 clone 中使用 Tingting 合成语音和真实 Codex。首版 8302 ms，补充“时间保留一位小数”后 9532 ms，编码 6522 ms，允许检查的 Diff 中模型猜成了 e.elapsed_ms，实际应为 e.ms。此例证明语法通过不能代替业务验收。丢弃用时 242 ms，源工作区干净。随后缩短 Spec 生成提示并要求未知 API 时返回空修改。
+
+第二次在干净 clone 中用同一需求和“直接用每个事件的小写的 M S 字段除以一千，保留一位小数”修订。两张 Spec 分别耗时 5312、5724 ms，审批到 Diff 为 7990 ms。修改为 (e.ms / 1000).toFixed(1)，核对后演练丢弃，耗时 268 ms。合成语音只进本机 ASR。
+
+旧 HTTP 测试曾在写入 256002 字节期间遇到 BrokenPipeError，原因是服务端按 Content-Length 提前拒绝并关闭连接。改为只声明超限长度，断言服务端在读正文前返回 400，保留 256000 字节真实正文通过的断言。单项连续 12 次通过，随后全套 90 项通过。GitHub Actions 在 Linux 执行其中 34 项项目模式测试。

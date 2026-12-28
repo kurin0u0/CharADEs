@@ -105,6 +105,13 @@ class StateTests(unittest.TestCase):
             with self.assertRaises(LabError):
                 self.act("draft")
 
+    def test_decoder_interrupt_releases_take(self):
+        rev = self.act("listen")["revision"]
+        with self.assertRaises(KeyboardInterrupt):
+            self.lab.recognize(rev, b"00", Mock(side_effect=KeyboardInterrupt))
+        self.assertFalse(self.lab.state()["decoding"])
+        self.assertEqual(self.hear()["phase"], "TRANSCRIBED")
+
     def test_stop_both_stages_and_discard(self):
         def stopped(*args):
             entered.set()

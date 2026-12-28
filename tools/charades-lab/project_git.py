@@ -234,7 +234,7 @@ class Task:
         self.can_discard = False
         with tempfile.NamedTemporaryFile(dir=self.target.parent, delete=False) as pending:
             pending.write(data)
-            os.fchmod(pending.fileno(), stat.S_IMODE(self.target.stat().st_mode))
+            os.fchmod(pending.fileno(), stat.S_IMODE(self.target.lstat().st_mode))
         os.replace(pending.name, self.target)
         self.expected = data
         self.entries[self.file] = fingerprint(self.target)

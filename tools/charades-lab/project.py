@@ -140,20 +140,24 @@ class ProjectLab:
             if self.decoding:
                 raise LabError("正在识别，请勿重复提交。")
             self.decoding = True
+        text = ""
         try:
-            text = decode(pcm).strip()
-            if not 0 < len(text) <= 500 or not text.isprintable():
-                text = ""
+            value = decode(pcm).strip()
+            if isinstance(value, str) and 0 < len(value) <= 500 and value.isprintable():
+                text = value
         except Exception:  # noqa: BLE001 - do not expose local speech decoder details
             text = ""
-        with self.lock:
-            self.decoding = False
-            self._listening(revision)
-            self.transcript = text
-            self.phase = "TRANSCRIBED" if text else "IDLE"
-            self.error = "" if text else "未获得有效文字，请在 500 字内重说。"
-            self.revision += 1
-            return self.state()
+        finally:
+            # Release and consume the take atomically. A late callback cannot restore a cancelled draft.
+            with self.lock:
+                self.decoding = False
+                self._listening(revision)
+                self.transcript = text
+                self.phase = "TRANSCRIBED" if text else "IDLE"
+                self.error = "" if text else "未获得有效文字，请在 500 字内重说。"
+                self.revision += 1
+                result = self.state()
+        return result
 
     def action(self, data):
         with self.lock:
