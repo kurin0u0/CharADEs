@@ -9,7 +9,9 @@ const os = require("node:os");
 const path = require("node:path");
 const {chromium} = require("playwright-core");
 
-const stack = process.argv.includes("--stack");
+const joint = process.argv.includes("--joint");
+const stack = joint || process.argv.includes("--stack");
+const api = "api/index.mjs";
 const fixture = String.raw`
 import json, os, shutil, sys
 from pathlib import Path
@@ -27,7 +29,10 @@ app, css = "src/App.jsx", "src/style.css"
 (repo / "src").mkdir(parents=True)
 for name in ["index.html", "src/main.jsx", app, css]:
     shutil.copyfile(Path("../../examples/checklist") / name, repo / name)
-stack = sys.argv[2] == "--stack"
+joint = sys.argv[2] == "--joint"
+stack = joint or sys.argv[2] == "--stack"
+api = "api/index.mjs"
+selected = [app, css, api] if joint else [app, css]
 if stack:
     # Reuse a real locked npm package from the toolchain. No network or install in the fixture.
     key = "node_modules/nanoid"
@@ -83,36 +88,54 @@ git(repo, "init", "--template=", "-b", "main")
 git(repo, "add", ".")
 git(repo, "commit", "-m", "test: seed checklist-astra")
 project = Project(repo, root / "tasks", dynamic=True)
-if stack:
+if joint:
+    configure(project, ".", stack=True, api_entry=api)
+elif stack:
     configure(project, ".", stack=True)
 else:
     configure(project, ".")
 first, second = "把标题改成今日清单，颜色改成浅绿色", "标题加上复核二字，换成浅蓝色"
-words = iter([first, second])
+third = "只调整前端标题，保留后端数据"
+if joint:
+    first += "，订单返回第一版标记"
+    second += "，订单返回第二版标记"
+words = iter([first, second, third])
 
 def edit(file, old, new):
     return dict(file=file, edits=[dict(old=old, new=new)])
 
 def query(prompt, schema, cancel):
     data = json.loads(prompt.split("\n")[-1])
-    assert all(value not in prompt for value in ("127.0.0.1", "dev_url", "server-only", "__SHOP__"))
+    assert all(value not in prompt for value in ("127.0.0.1", "dev_url", "__SHOP__"))
+    assert joint or "server-only" not in prompt
     if schema == project_model.SPEC_SCHEMA:
         text = data["transcript"]
-        assert data["files"] == [app, css] and "source" not in data
+        assert data["files"] == selected and "source" not in data
         if text == second:
             prior = data["feedback"]
             assert prior["iteration"] == 1 and prior["entry"] == ""
             assert prior["spec"]["behavior"] == first
             assert "今日清单" in prior["diff"] and "lightgreen" in prior["diff"]
+        elif text == third:
+            assert joint and data["feedback"]["iteration"] == 2
         else:
-            assert text == first and "feedback" not in data
+            assert text == first and "feedback" not in data and "server-only" not in prompt
         return dict(goal="调整标题", behavior=text, non_goals="保留交互", acceptance="检查标题与样式", question=""), None
     assert schema == project_model.CHANGES_SCHEMA
-    assert set(data["source"]) == {app, css}
-    if data["spec"]["behavior"] == first:
-        return dict(changes=[edit(app, "试用清单", "今日清单"), edit(css, "h1 {", "h1 { color: lightgreen;")]), None
-    assert data["spec"]["behavior"] == second
-    return dict(changes=[edit(app, "今日清单", "今日清单 · 复核"), edit(css, "lightgreen", "lightblue")]), None
+    assert set(data["source"]) == set(selected)
+    text = data["spec"]["behavior"]
+    if text == first:
+        changes = [edit(app, "试用清单", "今日清单"), edit(css, "h1 {", "h1 { color: lightgreen;")]
+        if joint:
+            changes.append(edit(api, "server-only", "<b>v1</b>"))
+    elif text == second:
+        changes = [edit(app, "今日清单", "今日清单 · 复核"), edit(css, "lightgreen", "lightblue")]
+        if joint:
+            changes.append(edit(api, "<b>v1</b>", "<b>v2</b>"))
+    else:
+        assert joint and text == third
+        changes = [edit(app, "今日清单 · 复核", "最终清单")]
+    return dict(changes=changes), None
 
 project_model.query = query
 lab = ProjectLab(project)
@@ -136,7 +159,10 @@ async function check(page, url, repo) {
     const msg = JSON.parse(payload);
     if (msg.type === "update") updates.push(...msg.updates.map(update => update.path));
   }));
-  let preview = "";
+  let preview = "", orders = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url() === preview + "api/orders") orders++;
+  });
   await page.context().route("**/*", route => {
     const request = route.request();
     if (request.url().startsWith(url)) return route.continue();
@@ -167,15 +193,25 @@ async function check(page, url, repo) {
     await field("approve").waitFor();
     assert(!await field("commit").isVisible());
   }
-  for (const [i, name] of ["src/App.jsx", "src/style.css"].entries()) {
+  const client = ["src/App.jsx", "src/style.css"];
+  const selection = joint ? [...client, api] : client;
+  const contents = root => selection.map(name => fs.readFileSync(path.join(root, name), "utf8"));
+  const originals = contents(repo);
+  for (const [i, name] of selection.entries()) {
     await field("file").selectOption(name);
     await page.locator("#selection li").nth(i).waitFor();
+    if (joint && name !== api) assert(!await field("listen").isVisible());
   }
   await draft();
   const pending = await read();
   assert.equal(pending.vite, ".");
   assert.equal(pending.stack, stack ? true : undefined);
-  if (stack) {
+  if (joint) {
+    assert.equal(pending.api_entry, api);
+    assert.match(await field("approve").innerText(), /生成候选/);
+    assert.match(await field("trust").innerText(), /Node API/);
+  } else if (stack) {
+    assert.equal(pending.api_entry, undefined);
     assert.match(await field("trust").innerText(), /Node API/);
     assert.match(await field("note").innerText(), /当前用户权限/);
     assert.match(await field("approve").innerText(), /API/);
@@ -184,9 +220,44 @@ async function check(page, url, repo) {
   assert.equal(pending.dev_url, "");
   assert.equal(await field("live").count(), 0);
   assert.equal(git("branch", "--format=%(refname:short)"), "main");
-  await click("approve");
-  await field("commit").waitFor();
-  const first = await read();
+  async function publish(before, previous, version, apiChanged = true) {
+    await click("approve");
+    let source;
+    if (joint) {
+      await field("run").waitFor();
+      const waiting = await read();
+      const card = waiting.candidate;
+      assert.equal(waiting.phase, "AWAITING_RUN");
+      assert.equal(waiting.diff, previous?.diff || "");
+      assert.equal(waiting.dev_url, previous?.dev_url || "");
+      assert.deepEqual(contents(waiting.worktree), before);
+      assert.equal(await field("diff").textContent(), waiting.diff);
+      assert(await field("reject").isVisible());
+      assert(!await field("commit").isVisible());
+      assert.match(await field("note").innerText(), /当前用户权限/);
+      assert.equal(card.api_changed, apiChanged);
+      assert.match(await field("impact").innerText(), apiChanged ? /重置/ : /保留/);
+      assert.equal(await field("candidateDiff").textContent(), card.diff);
+      assert.equal(card.diff.includes(api), apiChanged);
+      assert.equal(await field("apiSource").textContent(), card.source);
+      assert.equal(await field("apiSource").locator("b").count(), 0);
+      source = originals.at(-1).replace("server-only", "<b>v" + version + "</b>");
+      assert.equal(card.source, source);
+      if (!previous) assert.equal(await field("live").count(), 0);
+      else assert.equal(orders, previous.iteration);
+      await click("run");
+    }
+    await field("commit").waitFor();
+    const result = await read();
+    if (joint) {
+      assert(!await field("candidate").isVisible());
+      assert.equal(await field("apiSource").textContent(), "");
+      assert.equal(contents(result.worktree).at(-1), source);
+      assert.deepEqual(contents(repo), originals);
+    }
+    return result;
+  }
+  const first = await publish(originals, null, 1);
   assert.equal(first.iteration, 1);
   assert.equal(first.preview, "");
   assert.match(first.dev_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/$/);
@@ -204,6 +275,23 @@ async function check(page, url, repo) {
   const frame = page.frame({url:first.dev_url});
   assert.equal(await heading.innerText(), "今日清单");
   assert.equal(await heading.evaluate(el => getComputedStyle(el).color), "rgb(144, 238, 144)");
+  async function order(proof) {
+    const ordered = page.waitForResponse(r =>
+      r.url() === preview + "api/orders" && r.request().method() === "POST", {timeout:4000});
+    await live.getByRole("button", {name:"北店下单"}).click();
+    const response = await ordered;
+    assert.equal(response.status(), 200);
+    const receipt = await response.json();
+    assert.match(receipt.order, /^[\w-]{10}$/);
+    assert.match(receipt.ticket, /^[\w-]{6}$/);
+    assert.equal(receipt.proof, proof);
+    await live.locator("#receipt").filter({hasText:receipt.ticket}).waitFor();
+    return receipt;
+  }
+  const stored = () => frame.evaluate(async () => {
+    const result = await fetch("./api/orders", {credentials:"omit"});
+    return result.ok && result.json();
+  });
   let receipt;
   if (stack) {
     assert(!fs.existsSync(path.join(first.worktree, "node_modules")));
@@ -219,15 +307,8 @@ async function check(page, url, repo) {
       setTimeout(() => resolve("missing violation"), 1500);
     }));
     assert.equal(directive, "form-action");
-    const ordered = page.waitForResponse(r => r.url() === preview + "api/orders" && r.request().method() === "POST", {timeout:4000});
-    await live.getByRole("button", {name:"北店下单"}).click();
-    const response = await ordered;
-    assert.equal(response.status(), 200);
-    receipt = await response.json();
-    assert.match(receipt.order, /^[\w-]{10}$/);
-    assert.match(receipt.ticket, /^[\w-]{6}$/);
-    assert.equal(receipt.proof, "server-only");
-    await live.locator("#receipt").filter({hasText:receipt.ticket}).waitFor();
+    receipt = await order(joint ? "<b>v1</b>" : "server-only");
+    assert.equal(orders, 1);
   }
   await frame.evaluate(() => { window.keepPage = true; });
   await live.getByRole("checkbox").first().check();
@@ -235,15 +316,13 @@ async function check(page, url, repo) {
   await click("narrow");
   assert((await field("live").boundingBox()).width <= 390);
   assert.equal(await field("narrow").getAttribute("aria-pressed"), "true");
-  const files = () => first.selected.map(name => fs.readFileSync(path.join(first.worktree, name), "utf8"));
+  const files = () => contents(first.worktree);
   const before = files();
   await draft();
   assert.deepEqual(files(), before);
   assert.equal(await heading.innerText(), "今日清单");
   assert.equal((await read()).dev_url, first.dev_url);
-  await click("approve");
-  await field("commit").waitFor();
-  const second = await read();
+  const second = await publish(before, first, 2);
   assert.equal(second.iteration, 2);
   for (const key of ["dev_url", "branch", "worktree"]) assert.equal(second[key], first[key]);
   assert.equal(git("rev-parse", second.branch), base);
@@ -254,14 +333,24 @@ async function check(page, url, repo) {
   assert(await frame.evaluate(() => window.keepPage));
   if (stack) {
     assert.equal(await live.locator("#receipt").innerText(), receipt.order + "/" + receipt.ticket);
-    const stored = await frame.evaluate(async () => {
-      const result = await fetch("./api/orders", {credentials:"omit"});
-      return result.ok && result.json();
-    });
-    assert.deepEqual(stored, receipt);
+    assert.equal(orders, 1);
+    if (joint) {
+      assert.equal(await stored(), null);
+      receipt = await order("<b>v2</b>");
+      const current = files();
+      await draft();
+      const third = await publish(current, second, 2, false);
+      assert.equal(third.iteration, 3);
+      assert.equal(third.dev_url, first.dev_url);
+      await frame.waitForFunction(() => document.querySelector("h1")?.innerText === "最终清单");
+      assert(await frame.evaluate(() => window.keepPage));
+      assert(!updates.includes("/" + api));
+    }
+    assert.deepEqual(await stored(), receipt);
+    assert.equal(orders, joint ? 2 : 1);
   }
   assert.equal(await field("narrow").getAttribute("aria-pressed"), "true");
-  for (const name of first.selected) assert(updates.includes("/" + name), "missing HMR for " + name);
+  for (const name of client) assert(updates.includes("/" + name), "missing HMR for " + name);
   assert.equal(await live.locator("nav [aria-pressed=true]").innerText(), "已完成");
   assert.equal(await live.getByRole("checkbox").count(), 1);
   assert(await live.getByRole("checkbox").isChecked());
@@ -294,7 +383,7 @@ async function check(page, url, repo) {
   assert.equal(git("rev-parse", first.branch), head);
   assert.equal(git("show", "-s", "--format=%P", head), base);
   assert.equal(git("diff", base, head), diff);
-  assert.equal(git("diff", "--name-only", base, head), "src/App.jsx\nsrc/style.css");
+  assert.equal(git("diff", "--name-only", base, head), [...selection].sort().join("\n"));
   assert.equal(git("rev-parse", "HEAD"), base);
   assert.equal(git("status", "--porcelain"), "");
   assert.deepEqual(fs.readdirSync(path.dirname(first.worktree)), [path.basename(first.worktree)]);
@@ -306,7 +395,7 @@ async function check(page, url, repo) {
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "charades-vite-flow-"));
-  const server = spawn("python3", ["-B", "-c", fixture, root, stack ? "--stack" : "--vite"], {
+  const server = spawn("python3", ["-B", "-c", fixture, root, joint ? "--joint" : stack ? "--stack" : "--vite"], {
     cwd: __dirname, stdio:["ignore","pipe","inherit"],
   });
   const exited = once(server, "exit");
@@ -317,6 +406,10 @@ async function main() {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     browser = await chromium.launch({channel:"chrome", args:["--use-fake-device-for-media-stream"]});
     await check(await browser.newPage({locale:"zh-CN"}), url, path.join(root, "Checklist"));
+    if (joint) {
+      console.log("PASS three candidate reviews, joint HMR, switched API, unchanged API retains data, one commit, port closed");
+      return;
+    }
     if (stack) console.log("PASS npm package, config, alias, API POST/GET, preserved order and dependency cleanup");
     console.log("PASS Vite project flow, two approvals, preserved React state, complete/reset across filters, one commit, port closed");
   } finally {

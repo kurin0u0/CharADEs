@@ -16,3 +16,11 @@
 | 停止或准备失败 | 取消进入 CANCELLED，明确失败进入 FAILED，清空候选，回收已启动的候选服务。首轮可丢弃任务，有上版时还可恢复 |
 | 复核发现外部改动，或无法确认退出及发布结果 | FAILED，清空候选并冻结，保留现场，禁用写操作 |
 | 旧服务丢失 | FAILED，清除候选，禁止恢复或提交。仅现场可信时可丢弃 |
+
+## 字段与服务约束
+
+api_entry 为仓库相对路径。candidate 仅在 AWAITING_RUN 存在。source 是完整的 API 候选，diff 是相对上一版的 unified diff，api_changed 标记是否更换 API 代码。前端独改也会显示当前 API。RUNNING_PREVIEW 的用量记录只有本机耗时，tokens 为 null。
+
+单应用入口限定在应用下的 api/index.mjs。拆分模式的两个工作区是仓库根目录的不同直接子目录，后端使用 src/index.ts、src/index.js 或 src/index.mjs。前端用固定 React、React DOM 和可选 hono/client，import.meta.env.VITE_API_URL 注入预览相对前缀。两端直接依赖按[原协议](fullstack-preview-api-astra.md)检查。工作区支持服务端单独安装的嵌套依赖，客户端直接依赖需提升到根。联调模式只支持单一后端源码入口，不支持从中加载其他项目文件。预览不执行 tsc、Wrangler 或项目命令。
+
+在途 API 请求存在时新 worker 不接管。切换窗口请求可收到 503，原客户端应检查结果，不可盲目重试。

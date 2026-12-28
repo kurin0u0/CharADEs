@@ -103,6 +103,14 @@
           <div><span>位置</span><code id="worktree"></code></div>
           <div><span>提交</span><code id="sha"></code></div>
         </div>
+        <section id="candidate" hidden aria-labelledby="candidateTitle">
+          <h3 id="candidateTitle" tabindex="-1">核对本轮候选</h3>
+          <p id="impact"></p>
+          <div class="file"><strong>本轮 Diff</strong><span>尚未写入</span></div>
+          <pre id="candidateDiff" tabindex="0" aria-label="相对本轮开始的差异"></pre>
+          <div class="file"><strong>完整 API</strong><code id="apiPath"></code></div>
+          <pre id="apiSource" tabindex="0" aria-label="待运行的完整后端源码"></pre>
+        </section>
         <div class="actions">
           <p id="note" tabindex="-1"></p>
           <div class="row">
@@ -110,6 +118,8 @@
             <button id="resume">返回上版</button>
             <button id="draft" class="primary">生成 Spec</button>
             <button id="approve" class="primary">批准并修改</button>
+            <button id="reject" hidden>拒绝候选</button>
+            <button id="run" class="primary" aria-describedby="impact note" hidden>批准写入并运行</button>
             <button id="stop" class="primary">停止任务</button>
             <button id="discard">丢弃整个任务</button>
             <button id="commit" class="primary">确认提交</button>

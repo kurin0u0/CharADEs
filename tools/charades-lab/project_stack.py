@@ -57,54 +57,136 @@ class Stack:
     deps: Path
     entries: dict[str, bytes]
     installed: dict[Path, tuple]
+    api_entry: str = ""
+    workspace: bool = False
+    nested_deps: Path | None = None
 
-    def verify(self, root):
+    def verify(self, root, expected=None):
         for name, data in self.entries.items():
+            # Only the task gets this override. The source always uses the committed blob.
+            if name == self.api_entry and expected is not None:
+                data = expected[name]
             require(_read(root / name, len(data)) == data, "全栈入口已改变，请检查项目。")
         # Detect directory replacements and package manifest changes, not package content integrity.
         for path, identity in self.installed.items():
             require(path.resolve(strict=True) == path and fingerprint(path) == identity, BAD_LOCK)
 
 
+def _direct(manifest, locked):
+    direct = {}
+    for field in ("dependencies", "devDependencies"):
+        names = _mapping(manifest.get(field, {}))
+        require(names == locked.get(field, {}) and direct.keys().isdisjoint(names), BAD_LOCK)
+        direct.update(names)
+    require(
+        not manifest.get("optionalDependencies") and not locked.get("optionalDependencies"), BAD_LOCK
+    )
+    return direct
+
+
+def _package(name, spec, folder, record, installed):
+    require(not record.get("link") and _matches(spec, record.get("version")), BAD_LOCK)
+    path = folder / "package.json"
+    require(folder.resolve(strict=True) == folder and folder.is_dir(), BAD_LOCK)
+    installed[folder] = fingerprint(folder)
+    installed[path] = fingerprint(path)
+    local = _json(_read(path))
+    require(local.get("name") == name and local.get("version") == record["version"], BAD_LOCK)
+
+
+def _workspace(project, api_entry):
+    segment = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
+    match = re.fullmatch(rf"({segment})/src/index\.(?:ts|js|mjs)", api_entry)
+    require(
+        match and re.fullmatch(segment, project.vite) and match[1].lower() != project.vite.lower(),
+        "拆分项目需指定两个不同的工作区与一个 src/index.ts、js 或 mjs 后端入口。",
+    )
+    return match[1]
+
+
+def _check_workspace(root, directory, manifest, locked, packages):
+    name = manifest.get("name")
+    require(
+        isinstance(name, str) and PACKAGE.fullmatch(name) and not manifest.get("workspaces"), BAD_LOCK
+    )
+    require(
+        locked.get("name", directory) == name and locked.get("version") == manifest.get("version"),
+        BAD_LOCK,
+    )
+    key = "node_modules/" + name
+    link = root / key
+    if key in packages or link.is_symlink() or link.exists():
+        record = _mapping(packages.get(key))
+        require(record.get("link") is True and record.get("resolved") == directory, BAD_LOCK)
+        require(link.is_symlink() and link.resolve(strict=True) == root / directory, BAD_LOCK)
+
+
 @checked
-def configure_stack(project):
+def configure_stack(project, *, api_entry=""):
     """Called after configure() has validated the selected application path."""
-    root = project.root / project.vite
+    require(isinstance(api_entry, str))
+    single = (Path(project.vite) / "api/index.mjs").as_posix()
+    server = _workspace(project, api_entry) if api_entry and api_entry != single else ""
+    root = project.root if server else project.root / project.vite
     deps = root / "node_modules"
     require(deps.is_dir() and deps.resolve() == deps, "请预装可信项目的本地 npm 依赖。")
     require(not any("node_modules" in Path(p).parts for p in project.tracked), BAD_LOCK)
     entries = {}
-    for name in ("package.json", "package-lock.json", "vite.config.mjs", "api/index.mjs"):
+
+    def tracked(name):
         path = root / name
         relative = path.relative_to(project.root).as_posix()
         require(relative in project.tracked, "全栈项目缺少已跟踪的清单、锁文件、配置或 API。")
         data = _read(path, MANIFEST_LIMIT if name.endswith(".json") else LIMIT)
         require(data == git(project.root, "cat-file", "blob", f"{project.base}:{relative}"))
         entries[relative] = data
+        return data
 
-    manifest = _json(entries[(Path(project.vite) / "package.json").as_posix()])
-    lock = _json(entries[(Path(project.vite) / "package-lock.json").as_posix()])
-    require(lock.get("lockfileVersion") == 3 and not manifest.get("workspaces"), BAD_LOCK)
+    manifest = _json(tracked("package.json"))
+    lock = _json(tracked("package-lock.json"))
+    require(lock.get("lockfileVersion") == 3, BAD_LOCK)
     packages = _mapping(lock.get("packages"))
     top = _mapping(packages.get(""))
-    direct = {}
-    for field in ("dependencies", "devDependencies"):
-        names = _mapping(manifest.get(field, {}))
-        require(names == top.get(field, {}) and direct.keys().isdisjoint(names), BAD_LOCK)
-        direct.update(names)
-    require(direct and not manifest.get("optionalDependencies"), BAD_LOCK)
+    manifests = {"": manifest}
     installed = {deps: fingerprint(deps)}
-    for name, spec in direct.items():
-        require(PACKAGE.fullmatch(name) and name != "node_modules", BAD_LOCK)
-        record = _mapping(packages.get("node_modules/" + name))
-        require(not record.get("link") and _matches(spec, record.get("version")), BAD_LOCK)
-        folder = deps / name
-        path = folder / "package.json"
-        require(folder.resolve(strict=True) == folder and folder.is_dir(), BAD_LOCK)
-        installed[folder] = fingerprint(folder)
-        installed[path] = fingerprint(path)
-        local = _json(_read(path))
-        require(local.get("name") == name and local.get("version") == record["version"], BAD_LOCK)
-    stack = Stack(list(direct), deps, entries, installed)
+    nested = None
+    if server:
+        tracked(api_entry)
+        workspaces = manifest.get("workspaces")
+        require(
+            workspaces in ([project.vite, server], [server, project.vite])
+            and top.get("workspaces") == workspaces,
+            BAD_LOCK,
+        )
+        require(all(top.get(key) == manifest.get(key) for key in ("name", "version")), BAD_LOCK)
+        for directory in workspaces:
+            child = _json(tracked(directory + "/package.json"))
+            _check_workspace(root, directory, child, _mapping(packages.get(directory)), packages)
+            manifests[directory] = child
+        candidate = root / server / "node_modules"
+        if candidate.exists() or candidate.is_symlink():
+            require(candidate.is_dir() and candidate.resolve(strict=True) == candidate, BAD_LOCK)
+            nested = candidate
+            installed[nested] = fingerprint(nested)
+    else:
+        require(not manifest.get("workspaces") and not top.get("workspaces"), BAD_LOCK)
+        tracked("vite.config.mjs")
+        tracked("api/index.mjs")
+
+    names = {}
+    for directory, owner in manifests.items():
+        for name, spec in _direct(owner, packages[directory]).items():
+            require(PACKAGE.fullmatch(name) and name != "node_modules", BAD_LOCK)
+            key = "node_modules/" + name
+            if directory:
+                local = directory + "/" + key
+                # Never silently fall back to a hoisted package in place of a nested direct dependency.
+                if local in packages or (root / local).exists() or (root / local).is_symlink():
+                    require(directory == server and nested, BAD_LOCK)
+                    key = local
+            _package(name, spec, root / key, _mapping(packages.get(key)), installed)
+            names[name] = None
+    require(names, BAD_LOCK)
+    stack = Stack(list(names), deps, entries, installed, api_entry, bool(server), nested)
     stack.verify(project.root)
     project.stack = stack

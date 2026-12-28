@@ -54,12 +54,17 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stack", metavar="DIR", help="执行受信项目的 Vite 配置、npm 依赖和本地 Node API")
     mode.add_argument("--vite", metavar="DIR", help="运行可信 React 应用，路径相对 Git 根目录")
+    parser.add_argument(
+        "--edit-api", metavar="FILE", help="与 --stack 同用，选择允许编辑的 Web API 入口"
+    )
     args = parser.parse_args(argv)
+    if args.edit_api is not None and (not args.edit_api or args.stack is None):
+        parser.error("--edit-api 需要 --stack 和非空的仓库相对路径。")
     directory = args.vite if args.stack is None else args.stack
     try:
         project = Project(args.repo.expanduser(), web=True, dynamic=directory is not None)
         if directory is not None:
-            configure(project, directory, stack=args.stack is not None)
+            configure(project, directory, stack=args.stack is not None, api_entry=args.edit_api or "")
             check_runtime(stack=args.stack is not None)
     except LabError as exc:
         parser.error(str(exc))
@@ -73,8 +78,12 @@ def main(argv=None):
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
             if lab.stack:
+                if lab.api_entry:
+                    print(
+                        f"联调入口 {lab.api_entry}。每轮均先核对生成的代码，再单独批准运行。", flush=True
+                    )
                 print(
-                    "全栈预览会以当前用户权限执行项目配置、npm 包及本机 API。请仅批准可信项目。",
+                    "全栈预览以当前用户权限运行项目代码和 npm 包。请仅批准无外部副作用的可信项目。",
                     flush=True,
                 )
             if lab.vite:

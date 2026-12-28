@@ -47,7 +47,7 @@ def check_runtime(*, stack=False):
 
 
 @checked
-def configure(project, directory, *, stack=False):
+def configure(project, directory, *, stack=False, api_entry=""):
     """Narrow the existing Git allowlist before exposing any choices to the UI."""
     require(
         isinstance(directory, str)
@@ -73,13 +73,20 @@ def configure(project, directory, *, stack=False):
     )
     local = tuple(name.removeprefix(prefix) for name in (entry, *files))
     _validate_sources(project.root / directory, local, {})
+    if api_entry:
+        require(
+            stack and api_entry in project.files and api_entry not in files,
+            "请指定已跟踪且独立于前端的 API 入口。",
+        )
     project.vite = directory
     project.vite_files = local
     project.files = files
     if stack:
         from project_stack import configure_stack
 
-        configure_stack(project)
+        configure_stack(project, api_entry=api_entry)
+        if api_entry:
+            project.files.append(api_entry)
 
 
 def _validate_sources(root, files, edits):
@@ -156,6 +163,8 @@ class Vite:
         self.address = ""
         self.published = False
         self.stack = getattr(task.project, "stack", None)
+        self.api_entry = getattr(self.stack, "api_entry", "")
+        self.staged = False
         self.options = None
         self.uncertain = False
 
@@ -170,6 +179,7 @@ class Vite:
 
     @checked
     def prepare(self, changes, cancel):
+        require(not self.staged, "上一轮的 API 尚未发布。")
         self.pending = None
         if cancel.is_set():
             raise Cancelled()
@@ -180,6 +190,10 @@ class Vite:
         files = self.task.project.vite_files
         edits = {}
         for name, text in changes.items():
+            if name == self.api_entry:
+                require(isinstance(text, str))
+                source_text(text.encode())
+                continue
             local = (self.task.path / name).relative_to(self.root).as_posix()
             require(local in files and local.startswith("src/") and isinstance(text, str))
             edits[local] = text
@@ -192,6 +206,10 @@ class Vite:
             if self.stack:
                 self.task.link_stack()
                 deps = str(self.stack.deps)
+                if self.stack.workspace:
+                    # Workspace projects keep their own proxy, plugins and scripts disabled.
+                    include = ["hono/client"] if "hono" in self.stack.packages else []
+                    self.options = {"alias": [], "define": {}, "include": include}
                 if self.options is None:
                     self.options = run_cli(
                         [args[0], str(RUNNER.with_name("stack_config.mjs"))],
@@ -206,6 +224,16 @@ class Vite:
                     )
                     self.task.current()
                 payload["stack"] = {**self.options, "deps": deps}
+                if self.api_entry:
+                    nested = self.stack.nested_deps
+                    payload["stack"]["edit"] = {
+                        "entry": str(self.task.path / self.api_entry),
+                        "source": changes.get(
+                            self.api_entry, self.task.expected[self.api_entry].decode()
+                        ),
+                        "nestedDeps": str(nested) if nested else None,
+                        "workspace": self.stack.workspace,
+                    }
             run_cli(
                 [*args, "check"],
                 self.root,
@@ -230,8 +258,29 @@ class Vite:
         if self.proc is None:
             require(not self.published, "Vite 已退出，请检查任务。")
             self._start(args, payload, cancel)
+        elif self.api_entry in changes:
+            # Drain this bounded reply even on stop. A subsequent abort must consume its own ack.
+            reply = self._control({"stageApi": changes[self.api_entry]}, (b"staged\n", b"rejected\n"))
+            require(reply == b"staged\n", "API 启动失败或仍有请求在处理，保留上次预览。")
+            self.staged = True
         require(self.running, "Vite 已退出，请检查任务。")
-        self.pending = edits
+        self.pending = (changes.copy(), edits)
+
+    def _control(self, message, valid):
+        try:
+            reply = _exchange(self.proc, message, START_TIMEOUT)
+            require(reply in valid, "后端切换回执异常。")
+            return reply
+        except Exception:
+            self.task.can_discard = False
+            self.close()
+            raise
+
+    def abort_pending(self):
+        self.pending = None
+        if self.staged:
+            self._control({"abortApi": True}, (b"ok\n",))
+            self.staged = False
 
     def _start(self, args, payload, cancel):
         self.home = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
@@ -264,14 +313,17 @@ class Vite:
         """Only acknowledge the exact snapshot written by Task.apply."""
         try:
             require(self.running and self.pending, "Vite 未准备好。")
-            prefix = Path(self.task.project.vite)
-            expected = {(prefix / name).as_posix(): text for name, text in self.pending.items()}
+            expected, edits = self.pending
             require(written == expected, "写入文件与 Vite 编译检查不一致。")
-            for name, text in self.pending.items():
-                path = self.root / name
+            for name, text in expected.items():
+                path = self.task.path / name
                 require(path.resolve(strict=True) == path and path.read_bytes() == text.encode())
-            reply = _exchange(self.proc, {"changes": self.pending}, PUBLISH_TIMEOUT)
+            request = {"changes": edits}
+            if self.staged:
+                request["publishApi"] = True
+            reply = _exchange(self.proc, request, PUBLISH_TIMEOUT)
             require(reply == b"ok\n" and self.running, "Vite 发布未确认。")
+            self.staged = False
             self.published = True
             self.pending = None
         except Exception:
@@ -281,6 +333,7 @@ class Vite:
 
     @checked
     def close(self):
+        self.staged = False
         self.pending = None
         self.address = ""
         proc = self.proc

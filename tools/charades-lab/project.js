@@ -6,6 +6,7 @@ const labels = {goal: "目标", scope: "范围", behavior: "行为", non_goals: 
 const titles = {
   IDLE: "想改点什么？", LISTENING: "说说你的想法。", TRANSCRIBED: "这是你刚才说的吗？",
   SPEC_DRAFTING: "正在整理需求…", AWAITING_APPROVAL: "核对这份 Spec。",
+  AWAITING_RUN: "检查候选代码。", RUNNING_PREVIEW: "正在准备联调预览…",
   EXECUTING: "在独立分支里编码…", STOPPING: "正在停止…",
   PREVIEW_ALIGN: "看看改得对不对。", COMMITTED: "已提交到任务分支。",
   CANCELLED: "已停止执行。", ROLLED_BACK: "本轮已丢弃。", FAILED: "本轮未完成。",
@@ -16,6 +17,8 @@ const notes = {
   TRANSCRIBED: "生成 Spec 会把这段转写、所选文件名和已有草稿发给 Codex，消耗订阅额度。此时不发送源码。",
   SPEC_DRAFTING: "这一步只整理需求，不创建分支。",
   AWAITING_APPROVAL: "批准后将发送本版 Spec 和全部所选文件的当前完整源码给 Codex，消耗订阅额度。请确认文件中没有敏感内容。",
+  AWAITING_RUN: "请核对每份改动和完整 API。Node API、依赖与加载的配置以当前用户权限执行，可访问本机文件和网络。浏览器会运行前端改动。仅批准无外部副作用的本机测试代码。",
+  RUNNING_PREVIEW: "正在本机验证并启动预览，本步骤不调用模型。",
   EXECUTING: "只允许改已选文件。停止任务仍可能产生用量。",
   STOPPING: "正在等待进程退出。",
   PREVIEW_ALIGN: "请核对累计 Diff。可以继续口述，或把所有改动一次提交到本地分支。丢弃会移除整个任务的工作区和分支。",
@@ -26,10 +29,13 @@ const notes = {
 };
 const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，不发送画面。";
 const trustNote = "请只使用可信项目。批准后，本机浏览器会执行项目和修改后的 JavaScript。引用的未选模块也会在本机加载，不会发给模型。";
-const trustMessage = s => s.stack ?
+const trustMessage = s => s.api_entry ?
+  "仅限已审查的本机测试项目。Node API、依赖与加载的配置能访问本机文件和网络。每轮先批准生成候选，再核对代码并批准运行。"
+  : s.stack ?
   "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
   : trustNote;
-const protectedActions = new Set(["finish","draft","approve","resume","commit","discard","reset"]);
+const workingPhases = new Set(["EXECUTING","SPEC_DRAFTING","RUNNING_PREVIEW","STOPPING"]);
+const protectedActions = new Set(["run","reject","finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
@@ -45,6 +51,7 @@ function entry(tag, text, cls = "") {
 
 function showSelection(s) {
   const files = s.selected;
+  const reserveApi = s.api_entry && files.length === 3 && !files.includes(s.api_entry);
   const hasPage = files.some(path => path.endsWith(".html"));
   const locked = !s.actions.includes("select");
   const picker = $("file");
@@ -55,6 +62,7 @@ function showSelection(s) {
     replacing ? "选择一份文件替换当前文件…" : files.length ? "添加文件…" : "选择已跟踪的源码…";
   for (const option of picker.options) {
     option.disabled = !option.value || files.includes(option.value) ||
+      (reserveApi && option.value !== s.api_entry) ||
       (!replacing && hasPage && option.value.endsWith(".html"));
   }
   $("count").textContent = files.length + " / 4";
@@ -75,7 +83,8 @@ function showSelection(s) {
     }
     return item;
   }));
-  const scope = s.vite ? "仅选可共享的 src 源码，支持 JS、JSX、TS、TSX 和 CSS。" :
+  const scope = s.api_entry ? "请选择 1–3 份前端源码和后端入口 " + s.api_entry + "。仅选可分享的源码。" :
+    s.vite ? "仅选可共享的 src 源码，支持 JS、JSX、TS、TSX 和 CSS。" :
     "仅选可共享的源码，最多一份 HTML。" + (hasPage ? "可一同选择本地 CSS。" : "未选 HTML 时只显示 Diff。");
   $("policy").textContent = !s.files.length ?
     (s.vite ? "应用的 src 目录没有可选的源文件。" : "没有可选的 HTML、CSS、Python 或 JavaScript 文件。") :
@@ -173,19 +182,41 @@ function showResult(s) {
   else showStatic(s);
   $("changes").hidden = !s.diff;
   if (lastDiff === s.diff) return;
+  const {added, removed} = renderDiff($("diff"), s.diff);
+  lastDiff = s.diff;
+  $("stat").textContent = "+" + added + "  −" + removed;
+}
+
+function renderDiff(target, patch) {
   const rows = document.createDocumentFragment();
   let added = 0, removed = 0, hunk = false;
-  for (const line of s.diff.match(/[^\n]*\n|[^\n]+$/g) || []) {
-    if (line.startsWith("diff --git ")) hunk = false;
+  for (const line of patch.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    if (line.startsWith("diff --git ") || line.startsWith("--- a/")) hunk = false;
     if (line.startsWith("@@")) hunk = true;
     let cls = hunk ? "" : "meta";
     if (hunk && line.startsWith("+")) { added++; cls = "add"; }
     if (hunk && line.startsWith("-")) { removed++; cls = "del"; }
     rows.append(entry("span", line, cls));
   }
-  $("diff").replaceChildren(rows);
-  lastDiff = s.diff;
-  $("stat").textContent = "+" + added + "  −" + removed;
+  target.replaceChildren(rows);
+  return {added, removed};
+}
+
+function showCandidate(s) {
+  const card = s.phase === "AWAITING_RUN" && s.api_entry && s.candidate;
+  $("candidate").hidden = !card;
+  if (!card) {
+    $("candidateDiff").replaceChildren();
+    $("apiSource").textContent = "";
+    return;
+  }
+  $("impact").textContent = card.api_changed
+    ? "后端有改动。运行时会启动新的 API，原服务的内存数据将重置。"
+    : s.iteration ? "仅前端有改动。本轮沿用当前 API，保留后端内存数据。"
+    : "本轮沿用项目的 API 源码，批准后将在本机启动。";
+  $("apiPath").textContent = s.api_entry;
+  if ($("apiSource").textContent !== card.source) $("apiSource").textContent = card.source;
+  if ($("candidateDiff").textContent !== card.diff) renderDiff($("candidateDiff"), card.diff);
 }
 
 function showJournal(s) {
@@ -193,6 +224,7 @@ function showJournal(s) {
   $("duration").textContent = (s.elapsed_ms / 1000).toFixed(1) + " s";
   $("events").replaceChildren(...s.events.map(e => entry("li", (e.ms / 1000).toFixed(1) + "秒 " + e.message)));
   $("usage").replaceChildren(...s.usage.map(({stage, elapsed_ms, tokens}) => {
+    if (stage === "RUNNING_PREVIEW") return entry("li", "本机联调 · " + (elapsed_ms / 1000).toFixed(1) + " 秒");
     const task = stage === "SPEC_DRAFTING" ? "整理需求" : "编码";
     const amount = tokens ? "输入 " + tokens.input_tokens + " / 输出 " + tokens.output_tokens + " tokens"
       : "无用量回执";
@@ -216,7 +248,7 @@ function render() {
     s.iteration && s.phase === "IDLE" ? "还想调整哪里？" : titles[s.phase];
   $("revision").textContent = "rev " + s.revision;
   const step = s.phase === "COMMITTED" ? 4 : s.phase === "PREVIEW_ALIGN" ? 3 :
-    ["EXECUTING","STOPPING","FAILED","CANCELLED","ROLLED_BACK"].includes(s.phase) ? 2 :
+    ["EXECUTING","AWAITING_RUN","RUNNING_PREVIEW","STOPPING","FAILED","CANCELLED","ROLLED_BACK"].includes(s.phase) ? 2 :
     ["SPEC_DRAFTING","AWAITING_APPROVAL"].includes(s.phase) ? 1 : 0;
   document.querySelectorAll(".path li").forEach((li,i) => {
     if (i === step) li.setAttribute("aria-current","step");
@@ -228,29 +260,33 @@ function render() {
   showSelection(s);
   $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
-  const hint = settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
+  const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
+  const hint = missingSide ? "请先选好前端和后端文件。" : settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
     listening ? recording ? "正在听…" : busy ? "正在本机识别…" : recorder ? "等待麦克风权限…" : "请取消未结束的录音。"
     : "点击按钮开始口述，声音只留在本机。";
   $("heard").textContent = s.transcript || hint;
   $("heard").classList.toggle("hint", !s.transcript);
   $("listen-label").textContent = s.phase === "PREVIEW_ALIGN" ? "继续口述" : s.spec ? "口述修订" :
     s.transcript ? "重新说" : s.iteration ? "继续口述" : "开始口述";
-  $("progress").hidden = !["EXECUTING","SPEC_DRAFTING","STOPPING"].includes(s.phase);
+  $("progress").hidden = !workingPhases.has(s.phase);
   $("progress").textContent = s.events.at(-1)?.message || "";
   showCard(s);
   showJournal(s);
   showResult(s);
+  showCandidate(s);
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
     attention ? "点“口述修订”补充以上信息，重新生成后再确认。" :
     s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
-  $("note").textContent = note + (s.vite && allowed("approve") ? trustMessage(s) : "") +
+  const approvalNote = s.api_entry ? "本次批准只生成候选，核对后再决定是否运行。" : trustMessage(s);
+  $("note").textContent = note + (s.vite && allowed("approve") ? approvalNote : "") +
     (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
-  for (const id of ["listen","cancel","finish","draft","approve","stop","resume","commit","discard","reset"]) {
-    const show = id === "finish" ? recording : allowed(id) && (id !== "reset" ||
+  for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","discard","reset"]) {
+    const show = id === "finish" ? recording : allowed(id) &&
+      (id !== "listen" || !missingSide) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
     $(id).disabled = !show || busy || offline || replacing ||
@@ -259,6 +295,7 @@ function render() {
 }
 
 function accept(next) {
+  const newCandidate = next.phase === "AWAITING_RUN" && state?.revision !== next.revision;
   const newVersion = state && next.iteration > state.iteration && next.phase === "PREVIEW_ALIGN";
   if (!state) {
     if (next.vite) {
@@ -271,11 +308,17 @@ function accept(next) {
         $("guide").querySelector("blockquote").textContent = "“在搜索栏旁加一个按钮，点击只看低库存商品。”";
       }
       $("approve").textContent = next.stack ? "批准修改并运行项目与 API" : "批准修改并运行";
+      if (next.api_entry) {
+        $("vite").querySelector("strong").textContent = "React / Vite + API 联调";
+        $("guide").querySelector("blockquote").textContent = "“后端拒绝重复的任务名称，前端显示中文错误提示。”";
+        $("guide").querySelector("p:last-child").textContent = "批准 Spec 后，核对本轮 Diff 和完整 API，再批准运行。可以继续口述，最后一次提交。";
+        $("approve").textContent = "批准生成候选";
+      }
     }
     $("journal").open = !matchMedia("(max-width: 800px)").matches;
     const first = new Option(next.files.length ? "选择已跟踪的源码…" : "没有可用的源文件", "");
     first.disabled = true;
-    $("file").replaceChildren(first, ...next.files.map(name => new Option(name, name)));
+    $("file").replaceChildren(first, ...next.files.map(name => new Option(name === next.api_entry ? "后端 · " + name : name, name)));
   }
   if (recorder && (next.phase !== "LISTENING" || next.revision !== state.revision || next.decoding || next.dev_pending)) {
     releaseTake();
@@ -288,6 +331,12 @@ function accept(next) {
   state = next;
   offline = false;
   render();
+  if (newCandidate && next.candidate) {
+    $("apiSource").scrollTop = $("apiSource").scrollLeft = 0;
+    $("candidateDiff").scrollTop = $("candidateDiff").scrollLeft = 0;
+    $("candidateTitle").focus({preventScroll: true});
+    $("candidateTitle").scrollIntoView({block: "start"});
+  }
   if (newVersion) $("title").scrollIntoView({block: "start"});
 }
 
@@ -304,7 +353,7 @@ async function request(path, options = {}) {
 function poll() {
   clearTimeout(pollTimer);
   if (busy || offline) return;
-  const working = state?.decoding || state?.dev_pending || ["SPEC_DRAFTING","EXECUTING","STOPPING"].includes(state?.phase);
+  const working = state?.decoding || state?.dev_pending || workingPhases.has(state?.phase);
   if (working) pollTimer = setTimeout(refresh, 350);
   else if (state?.dev_url) pollTimer = setTimeout(() => refresh(true), 1500);
 }
@@ -407,7 +456,7 @@ $("file").onchange = () => {
   write("select", {files: replacing ? [option.value] : [...state.selected, option.value]});
 };
 $("refresh").onclick = () => { warning = ""; refresh(); };
-for (const id of ["draft","approve","stop","resume","discard","commit","reset"]) {
+for (const id of ["draft","approve","run","reject","stop","resume","discard","commit","reset"]) {
   $(id).onclick = () => write(id);
 }
 refresh();
