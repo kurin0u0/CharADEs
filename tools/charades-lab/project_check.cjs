@@ -127,6 +127,21 @@ async function check(p, url) {
   assert.equal(posts.filter(v => v === "approve").length, 1);
   assert.match(await field("diff").innerText(),/\+ "条"/);
   assert(!posts.includes("commit"));
+  // Compare each visible timestamp and message against the actual server event in order.
+  const events = await p.evaluate(async () => {
+    const token = document.querySelector('meta[name="lab-token"]').content;
+    const response = await fetch("/state", {headers: {"X-Lab-Token": token}});
+    return (await response.json()).events;
+  });
+  assert(events.length > 1 && events.some(e => e.ms > 0));
+  const rows = await p.locator("#events li").allTextContents();
+  assert.equal(rows.length, events.length);
+  for (const [i, {ms, message}] of events.entries()) {
+    assert.match(rows[i], /^\d+\.\d秒 /);
+    const [seconds, ...parts] = rows[i].split("秒 ");
+    assert.equal(parts.join("秒 "), message);
+    assert(Math.abs(Math.round(Number(seconds) * 1000) - ms) <= 50);
+  }
   await p.setViewportSize({width: 360, height: 760});
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await click("commit");

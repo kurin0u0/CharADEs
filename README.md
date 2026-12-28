@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 用 CharADEs 给自己加上执行时间（Astra）
+
+项目页面的每条执行记录现在都显示本轮经过的秒数。这个改动来自两次中文口述。Chrome 将合成语音送入本机 SenseVoice，真实 Codex 先生成和修订 Spec，再修改 CharADEs 自己的源码。我核对 Git Diff 后通过页面提交到独立分支。[原始提交 e613da3](https://github.com/kurin0u0/CharADEs/commit/e613da34c090a1f24c082b5af8442fd093929d54) · [测试记录](docs/project-voice/tdd-astra.md)。真人口述和 5 秒内稳定生成 Spec 仍待验证。
+
 ## 2026-12-28 · 口述生成 Spec，预览项目代码（Astra）
 
 双击 [Project.command](tools/charades-lab/Project.command)，选一个已跟踪的 Python 或 JavaScript 文件。口述后核对原文，生成 Spec，也可以继续口述修订。批准后才发送所选源码、创建独立 worktree。核对实际 Git Diff 后可提交到本地任务分支或丢弃。[安装与使用](tools/charades-lab/README.md) · [验收边界](docs/project-voice/ac-astra.md)。

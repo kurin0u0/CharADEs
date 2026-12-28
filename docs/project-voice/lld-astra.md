@@ -45,3 +45,5 @@ draft 与 approve 各只启动一次推理。仅向 CLI 传 HOME、PATH、LC_ALL
 ## 页面
 
 Project.command 通过 project_server.py 绑定一个 Project，复用本机 HTTP 和语音处理器，独立限制可访问的静态资源。recorder.js 共用麦克风和 AudioWorklet 生命周期。project.js 根据 actions 开放按钮。写入期间暂停轮询，版本变化后短暂锁定关键动作，忽略迟到读取，回执失败只读恢复。模型文本和 Diff 均用 textContent 渲染。页面关闭不等于服务退出。
+
+执行记录按服务端原顺序显示。每条消息前以事件的 ms 除以 1000，显示一位小数和“秒”。起点为本轮计时起点，选择文件或重置时重新计时。顶部阶段耗时和用量记录仍按阶段展示。
