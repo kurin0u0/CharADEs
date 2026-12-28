@@ -2,13 +2,16 @@
 
 import copy
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
 import time
 
+from project_git import validate_selection
 from project_model import draft, edit, validate_spec
+from project_preview import render_preview
 from provider import Cancelled, ExitUnconfirmed, LabError
 
 DRAFTS = ("IDLE", "TRANSCRIBED", "AWAITING_APPROVAL")
@@ -17,6 +20,8 @@ RUNNING = ("SPEC_DRAFTING", "EXECUTING")
 
 def syntax(file, text):
     """Parse only. Never import, run, or resolve dependencies in the project."""
+    if file.endswith((".html", ".css")):
+        return  # Render statically. No parser or browser can certify correctness.
     if file.endswith(".py"):
         cmd = [
             sys.executable,
@@ -51,10 +56,18 @@ class ProjectLab:
         self.lock = threading.RLock()
         self.decoding = False
         self.revision = 1
-        self.file = ""
+        self.style_nonce = secrets.token_hex(16)
+        self.selected = []
         self._reset()
 
+    @property
+    def scope(self):
+        return "\n".join(self.selected)
+
     def _reset(self):
+        self.iteration = 0
+        self.preview = ""
+        self.applied = None
         self.phase = "IDLE"
         self.error = self.transcript = self.diff = self.commit = ""
         self.previous = self.spec = self.task = self.worker = None
@@ -78,8 +91,10 @@ class ProjectLab:
         if self.keep:
             return []
         if self.phase in DRAFTS:
-            allowed = ["select", "reset"]
-            if self.file and not self.decoding:
+            if self.decoding:
+                return []
+            allowed = ["resume"] if self.iteration else ["select", "reset"]
+            if self.selected:
                 allowed.append("listen")
             if self.phase == "TRANSCRIBED":
                 allowed.append("draft")
@@ -95,7 +110,11 @@ class ProjectLab:
         if self.phase in ("PREVIEW_ALIGN", "CANCELLED", "FAILED"):
             if not self.task:
                 return ["reset"]
-            allowed = ["commit"] if self.phase == "PREVIEW_ALIGN" else []
+            allowed = []
+            if self.phase == "PREVIEW_ALIGN":
+                allowed.extend(("listen", "commit"))
+            elif self.iteration and self.task.can_discard:
+                allowed.append("resume")
             if self.task.can_discard:
                 allowed.append("discard")
             return allowed
@@ -110,7 +129,10 @@ class ProjectLab:
                     "repo": str(self.project.root),
                     "base": self.project.base,
                     "files": self.project.files,
-                    "file": self.file,
+                    "file": self.selected[0] if self.selected else "",
+                    "selected": self.selected,
+                    "preview": self.preview,
+                    "iteration": self.iteration,
                     "revision": self.revision,
                     "phase": self.phase,
                     "transcript": self.transcript,
@@ -162,20 +184,22 @@ class ProjectLab:
     def action(self, data):
         with self.lock:
             kind = data.get("action") if isinstance(data, dict) else None
+            fields = {"action", "revision"}
+            if kind == "select":
+                fields.add("files" if "files" in data else "file")
             if (
                 not isinstance(kind, str)
                 or kind not in self._actions()
-                or set(data)
-                != ({"action", "revision", "file"} if kind == "select" else {"action", "revision"})
+                or set(data) != fields
                 or type(data.get("revision")) is not int
                 or data["revision"] != self.revision
             ):
                 raise LabError("操作或版本已失效，请核对当前卡片。")
             if kind == "select":
-                if data["file"] not in self.project.files:
-                    raise LabError("请选择当前清单中的源文件。")
+                names = data["files"] if "files" in data else [data["file"]]
+                validate_selection(names, self.project.files)
                 self._reset()
-                self.file = data["file"]
+                self.selected = names.copy()
             elif kind == "reset":
                 self._reset()
             elif kind == "listen":
@@ -188,8 +212,9 @@ class ProjectLab:
             elif kind == "draft":
                 self._launch("SPEC_DRAFTING")
             elif kind == "approve":
-                validate_spec(self.spec, self.file)
-                self.project.check()
+                validate_spec(self.spec, self.scope)
+                if not self.iteration:
+                    self.project.check()
                 self._launch("EXECUTING")
             elif kind == "stop":
                 self.phase = "STOPPING"
@@ -200,28 +225,47 @@ class ProjectLab:
             self.revision += 1
             return self.state()
 
+    def _current(self):
+        source = self.task.current()
+        if not self.applied or not self.diff or self.task.preview != self.diff:
+            self.keep = True
+            raise LabError("上次预览与任务不一致，请保留现场。")
+        return source
+
     def _finish(self, kind):
         try:
-            if kind == "commit":
+            if kind == "resume":
+                self._current()
+                self.spec, self.previous = self.applied, None
+                self.transcript = self.error = ""
+                self.phase = "PREVIEW_ALIGN"
+                self._emit("已撤销未应用的反馈，返回上次成功预览。")
+            elif kind == "commit":
                 self.commit = self.task.commit()
                 self.phase = "COMMITTED"
                 self._emit("已提交到独立任务分支，源分支不变。")
             else:
                 self.task.discard()
-                self.diff = self.error = ""
+                self.diff = self.preview = self.error = ""
+                self.iteration = 0
+                self.applied = None
                 self.phase = "ROLLED_BACK"
                 self._emit("已丢弃本轮任务。")
-        except (LabError, OSError, subprocess.SubprocessError):
+        except Exception:  # noqa: BLE001 - no recovery after an uncertain Git result
             self.keep = True
             self.phase = "FAILED"
-            self.error = "无法确认提交或清理结果，请保留并检查任务目录。"
+            self.error = "无法确认恢复、提交或清理结果，请保留并检查任务目录。"
             self._emit(self.error)
 
     def _launch(self, stage):
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
-        self._emit("正在整理口述需求。" if stage == "SPEC_DRAFTING" else "已批准，正在创建独立工作区。")
+        self.cancel = threading.Event()
+        if stage == "SPEC_DRAFTING":
+            self._emit("正在整理预览反馈。" if self.iteration else "正在整理口述需求。")
+        else:
+            self._emit("已批准，正在核对工作区。" if self.iteration else "已批准，正在创建独立工作区。")
         try:
             self.worker = threading.Thread(target=self._run, args=(stage,))
             self.worker.start()
@@ -234,46 +278,79 @@ class ProjectLab:
         if self.cancel.is_set():
             raise Cancelled()
 
+    def _draft(self):
+        if not self.iteration:
+            return draft(self.scope, self.transcript, self.previous, self.cancel)
+        self._current()
+        self._checkpoint()
+        feedback = {
+            "iteration": self.iteration,
+            "entry": next((name for name in self.selected if name.endswith(".html")), ""),
+            "spec": self.applied,
+            "diff": self.diff,
+        }
+        return draft(self.scope, self.transcript, self.previous, self.cancel, feedback=feedback)
+
+    def _source(self):
+        if self.iteration:
+            return self._current()
+        task = self.project.task(self.scope if len(self.selected) == 1 else self.selected)
+        with self.lock:
+            self._checkpoint()
+            self.task = task
+        return task.start()
+
+    def _prepare(self, source, changes):
+        if len(self.selected) == 1:
+            syntax(self.scope, changes)
+            sources = {self.scope: changes}
+        else:
+            for name, text in changes.items():
+                self._checkpoint()
+                syntax(name, text)
+            sources = source | changes
+        return render_preview(sources, self.style_nonce)
+
     def _run(self, stage):
         usage = None
         try:
             self._checkpoint()
             if stage == "SPEC_DRAFTING":
-                spec, usage = draft(self.file, self.transcript, self.previous, self.cancel)
+                spec, usage = self._draft()
             else:
-                task = self.project.task(self.file)
+                source = self._source()
                 with self.lock:
                     self._checkpoint()
-                    self.task = task
-                source = task.start()
+                    self._emit("工作区已核对，正在生成修改。")
+                changes, usage = edit(self.spec, source, self.cancel)
                 self._checkpoint()
-                with self.lock:
-                    self._emit("任务分支已创建，正在生成修改。")
-                text, usage = edit(self.spec, source, self.cancel)
-                self._checkpoint()
-                syntax(self.file, text)
-                self._checkpoint()
-                self.project.check()
-                self._checkpoint()
-                diff = task.apply(text)
+                preview = self._prepare(source, changes)
             with self.lock:
+                # Publish the whole round or accept stop before the first write.
                 self._checkpoint()
                 if stage == "SPEC_DRAFTING":
                     self.spec = spec
                     self.phase = "AWAITING_APPROVAL"
                     self._emit("请补充需求。" if spec["question"] else "请核对 Spec。")
                 else:
-                    self.diff = diff
+                    self.diff = self.task.apply(changes)
+                    self.preview = preview
+                    self.applied = self.spec
+                    self.iteration += 1
                     self.phase = "PREVIEW_ALIGN"
-                    self._emit("语法和 Git 检查通过，请核对 Diff。")
+                    self._emit(f"第 {self.iteration} 版已准备好，请核对累计改动。")
                 self._complete(stage, usage)
         except Exception as exc:  # noqa: BLE001 - terminal state must reach the UI even after CLI failure
             with self.lock:
                 if self.task and not self.task.started:
                     # An invalid selection failed before creating anything on disk.
                     self.task = None
-                self.keep = isinstance(exc, ExitUnconfirmed)
-                if isinstance(exc, Cancelled) or (self.cancel.is_set() and not self.keep):
+                self.keep = (
+                    self.keep
+                    or isinstance(exc, ExitUnconfirmed)
+                    or (self.task is not None and not self.task.can_discard)
+                )
+                if not self.keep and (isinstance(exc, Cancelled) or self.cancel.is_set()):
                     self.phase = "CANCELLED"
                     self._emit("任务已停止。")
                 else:

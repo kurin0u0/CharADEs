@@ -31,13 +31,30 @@
       </ol>
     </div>
     <div id="workspace" hidden>
+      <section id="outcome" hidden aria-label="上次成功的结果">
+        <div class="result-head">
+          <h2 id="iteration"></h2>
+          <code id="entry"></code>
+        </div>
+        <iframe id="site" title="本机静态预览" sandbox="" hidden referrerpolicy="no-referrer"
+          allow="microphone 'none'; camera 'none'; display-capture 'none'; geolocation 'none'"></iframe>
+        <p id="limits"></p>
+        <section id="changes" hidden>
+          <div class="file"><strong>累计 Git Diff</strong><span id="stat"></span></div>
+          <pre id="diff" tabindex="0" aria-label="相对原 HEAD 的实际文件差异"></pre>
+        </section>
+      </section>
       <section class="bench" aria-label="项目与口述">
         <div class="project-head">
           <strong id="repo"></strong><code id="base"></code>
         </div>
-        <label for="file">本轮允许修改的文件</label>
-        <select id="file"></select>
-        <p id="policy">仅选可共享的源码。只改一份文件，不动源分支。</p>
+        <div class="scope-head">
+          <label for="file">允许修改的文件</label>
+          <span id="count" class="mono" aria-live="polite"></span>
+        </div>
+        <select id="file" aria-describedby="policy"></select>
+        <ol id="selection" aria-label="已选文件"></ol>
+        <p id="policy"></p>
         <section id="speech">
           <div class="editor-head"><h2>你的话</h2><span id="clock">最长 8 秒</span></div>
           <p id="heard" aria-live="polite" dir="auto"></p>
@@ -48,6 +65,7 @@
             </button>
             <button id="cancel">取消录音</button>
             <button id="finish" class="primary">说完了</button>
+            <button id="review" type="button" hidden>核对并继续 ↓</button>
           </div>
         </section>
         <details id="journal" hidden open>
@@ -62,8 +80,8 @@
         <div id="guide">
           <h3>想让它发生什么变化？</h3>
           <p>说出现在的行为、希望的结果，以及要保留的部分。</p>
-          <blockquote>“在每条执行记录前面显示从任务开始经过了多少秒，顺序不要变。”</blockquote>
-          <p>不必一次说完。生成 Spec 后，还可以补充或纠正。</p>
+          <blockquote>“首页标题改成今日计划，背景用浅蓝色，保留原来的布局。”</blockquote>
+          <p>核对 Spec 后再批准。看到效果后，可以继续口述修改，最后一次提交。</p>
         </div>
         <div id="progress" hidden role="status"></div>
         <p id="question" role="status" hidden></p>
@@ -73,18 +91,15 @@
           <div><span>位置</span><code id="worktree"></code></div>
           <div><span>提交</span><code id="sha"></code></div>
         </div>
-        <section id="changes" hidden>
-          <div class="file"><strong>Git Diff</strong><span id="stat"></span></div>
-          <pre id="diff" tabindex="0" aria-label="实际文件差异"></pre>
-        </section>
         <div class="actions">
-          <p id="note"></p>
+          <p id="note" tabindex="-1"></p>
           <div class="row">
             <button id="reset">清空重来</button>
+            <button id="resume">返回上版</button>
             <button id="draft" class="primary">生成 Spec</button>
             <button id="approve" class="primary">批准并修改</button>
             <button id="stop" class="primary">停止任务</button>
-            <button id="discard">丢弃本轮</button>
+            <button id="discard">丢弃整个任务</button>
             <button id="commit" class="primary">确认提交</button>
           </div>
         </div>

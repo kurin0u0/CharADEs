@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 看本地预览，继续口述（Astra）
+
+双击 [Project.command](tools/charades-lab/Project.command)，逐个选中 HTML 和 CSS，口述并批准修改。看完页面，可以继续口述调整同一版，最后一次确认提交。支持 1–4 个文件，预览禁用脚本、外部资源和服务端运行。[操作步骤与授权范围](tools/charades-lab/README.md) · [验收记录](docs/preview-loop/ac-astra.md)。
+
 ## 2026-12-28 · 在同一个 worktree 里改多份文件（Astra）
 
 [预览与口述迭代](docs/preview-loop/spec-astra.md)的核心支持跨文件修改、基于当前内容的增量替换、静态页面渲染以及统一提交。浏览器入口将在下一张 PR 启用。

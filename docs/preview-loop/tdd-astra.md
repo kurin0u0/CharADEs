@@ -14,3 +14,9 @@
 实际复现两类差异。恢复文件后 --name-status 可能仍包含该路径，改用 --numstat -z 对照与基线不同的文件。另一次测试在核对恢复版本时通过普通 git diff 刷新了 index，任务按预期冻结。测试读取和内部比较都关闭 diff.autoRefreshIndex，保留外部写入冻结断言。对 .gitattributes 中的 -diff 加混合回归，检查两份 UTF-8 文件均展示文本，最终提交与预览一致。
 
 Antigravity 复查前补充 4 个文本元素回归。修复前，元素内部的标签状文本导致后续正文消失，Python 3.13.7 可复现 iframe、noscript，3.12.16 可复现 noscript。title、textarea 在两端的当前补丁版本已有特殊处理。将这四种丢弃内容按原始文本跳过后，两种环境的 10 项渲染测试全部通过，后续 style 和 h1 均保留。
+
+## #14 · 看本地预览，继续口述
+
+运行 `python3 -B -m unittest -q test_project_iterations test_project_http` 检查作用域、版本化写入、四类失败冻结及单次最终提交。Chrome 使用 `NODE_PATH="$deps/node_modules" node iteration_check.cjs`，模拟两次口述编码和一次撤销反馈，核对页面文字、计算样式、折叠交互、网络、父提交和 Git 树。依赖安装见工具 README。旧入口保留 project_check、spoken_check 和 browser_check 三套脚本。
+
+实测页面支持真实预览与累计 Diff。多选、早期取消、修订、回到上次预览、旧 revision、未知退出和异常冻结见 test_project_iterations.py。test_project_http.py 同时覆盖旧 file 请求、files 请求、两者互斥、父页 nonce、2048 字节边界。真实服务测试的第一轮页面和样式都变化，第二轮只改样式。CSS 中的外链、提前闭合标签、嵌套页面、表单、脚本和导航目标均未造成外部请求。原有三个浏览器回归脚本也通过。

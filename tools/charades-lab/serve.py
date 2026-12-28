@@ -47,6 +47,10 @@ class Handler(BaseHTTPRequestHandler):
         "camera=(self), microphone=(self), display-capture=(self), on-device-speech-recognition=(self)"
     )
     private_state = False
+    action_limit = 512
+
+    def presentation_policy(self):
+        return "style-src 'self';"
 
     def setup(self):
         super().setup()
@@ -73,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; "
-            "style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self' blob:; base-uri 'none'; "
+            f"{self.presentation_policy()} connect-src 'self'; img-src 'self'; media-src 'self' blob:; base-uri 'none'; "
             "form-action 'none'; frame-ancestors 'none'",
         )
         self.end_headers()
@@ -134,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/action" or not self.valid_write("application/json"):
             return self.reply(403, {"error": "请求来源无效。请刷新页面。"})
         try:
-            payload = json.loads(self.body(512), object_pairs_hook=unique_fields)
+            payload = json.loads(self.body(self.action_limit), object_pairs_hook=unique_fields)
             self.server.touched = time.monotonic()
             self.reply(200, self.server.lab.action(payload))
         except (ValueError, TimeoutError):

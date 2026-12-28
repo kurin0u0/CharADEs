@@ -77,6 +77,27 @@ class ProjectHTTPTests(unittest.TestCase):
         self.request("/action", b"{}", status=403, Origin="https://example.invalid")
         self.request("/action", b"{}", status=403, **{"X-Lab-Token": ""})
 
+    def test_project_only_frame_policy_and_scope_limits(self):
+        headers, _ = self.request("/")
+        policy = headers["Content-Security-Policy"]
+        self.assertIn("frame-src 'self'", policy)
+        self.assertIn(f"style-src 'self' 'nonce-{self.lab.style_nonce}'", policy)
+        self.assertNotIn("unsafe-inline", policy)
+        self.assertNotIn(self.server.token, policy)
+        self.assertIn("script-src 'self'", policy)
+        self.request("/action", b"", status=400, **{"Content-Length": "2049"})
+        data = json.dumps({"action": "select", "files": ["app.py"], "revision": self.lab.revision})
+        state = json.loads(self.request("/action", data.ljust(2048))[1])
+        self.assertEqual(state["selected"], ["app.py"])
+        self.assertEqual((state["file"], state["iteration"], state["preview"]), ("app.py", 0, ""))
+        for invalid in (
+            {"file": "app.py", "files": ["app.py"]},
+            {"files": "app.py"},
+            {"file": ["app.py"]},
+        ):
+            self.action("select", 409, **invalid)
+        self.assertEqual(self.lab.revision, state["revision"])
+
     def test_server_owns_repo_and_commands(self):
         before = json.loads(self.request("/state")[1])
         self.assertEqual(before["repo"], str(self.repo))

@@ -3,10 +3,18 @@
 #repo { font-size: 19px; overflow-wrap: anywhere }
 #base { color: var(--muted); white-space: nowrap }
 label { font-size: .9rem; font-weight: 600 }
+.scope-head,.result-head,#selection li { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+#count { color: var(--muted) }
 select { display: block; width: 100%; height: 46px; border: 1px solid #a5a597; border-radius: 5px; padding: 0 8px; background: var(--card); color: var(--ink); font: .87rem var(--mono); margin: 6px 0; text-overflow: ellipsis }
-select:focus-visible { outline: 2px solid var(--red); outline-offset: 2px }
+select:focus-visible,#site:focus-visible { outline: 2px solid var(--red); outline-offset: 2px }
 select:disabled { opacity: .85 }
-#policy,#guide p { color: var(--muted); font-size: .9rem }
+#selection { list-style: none; padding: 0; margin-bottom: 9px }
+#selection li { border-bottom: 1px solid var(--line); min-height: 38px; padding: 4px 0 4px 12px; position: relative }
+#selection li::before { position: absolute; left: 0; top: 15px; content: ""; width: 5px; height: 5px; background: var(--red); border-radius: 50% }
+#selection code,#entry { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0 }
+#selection button { font-size: .85rem; color: var(--muted); padding: 5px 6px; flex-shrink: 0 }
+#selection button:hover:enabled { color: var(--red) }
+#policy,#guide p,#limits { color: var(--muted); font-size: .9rem }
 #speech { margin-top: 22px; padding: 20px; background: radial-gradient(#72736232 .8px, transparent 1px) center / 14px 14px, #efeee5; border: 1px solid var(--line); border-radius: 6px }
 #speech .editor-head { margin: 0 0 12px }
 .editor-head h2 { font-family: inherit; font-size: 18px }
@@ -16,6 +24,8 @@ select:disabled { opacity: .85 }
 #speech.active #clock { color: var(--red); font-weight: 600 }
 #listen svg { vertical-align: -5px }
 #listen span { font-size: 15px; padding-left: 4px }
+#outcome #speech { margin-top: 12px }
+#note:focus-visible { outline: 2px solid var(--red); outline-offset: 3px }
 #listen, #stop, #finish { color: white; background: var(--red) }
 #listen:hover:enabled,#stop:hover:enabled,#finish:hover:enabled { background: #9c301d }
 #guide { margin: 21px 0 17px }
@@ -27,19 +37,31 @@ blockquote { margin: 20px 0; border-left: 3px solid var(--red); padding: 2px 0 2
 #spec .changed dt { font-weight: 650; color: var(--red) }
 #question,#progress { margin: 15px 0; color: var(--red); overflow-wrap: anywhere }
 #repository div { align-items: baseline; min-width: 0 }
-#changes { min-width: 0; margin-bottom: 16px }
-#diff { max-height: 370px; tab-size: 4; white-space: pre; word-break: normal }
+#outcome { grid-column: 1/-1; min-width: 0; border-bottom: 1px solid var(--line); padding-bottom: 23px }
+.result-head { margin-bottom: 12px; gap: 15px; justify-content: flex-start }
+#iteration { font-size: 22px; color: var(--red); white-space: nowrap }
+#entry { color: var(--muted) }
+#site { width: 100%; display: block; height: clamp(320px, 56vh, 660px); background: white; border: 1px solid #b6b5aa; border-radius: 6px; margin-bottom: 10px }
+#diff { max-height: 255px; tab-size: 4; white-space: pre; word-break: normal; border: 1px solid var(--line); background: var(--card) }
 #diff span { width: max-content; min-width: 100% }
 #journal summary { cursor: pointer }
 #journal summary strong::before { content: "›"; display: inline-block; margin-right: 8px; color: var(--red) }
 #journal[open] summary strong::before { transform: rotate(90deg) }
 #usage { padding: 10px 0 0; border-top: 1px solid var(--line); list-style: none; font-variant-numeric: tabular-nums }
 #usage li { margin-bottom: 5px }
-.row:has(>button:not([hidden])) { margin-top: 13px }
+.row:has(>button:not([hidden])) { margin-top: 13px; flex-wrap: wrap }
+.row button { white-space: nowrap }
 .row:not(:has(>button:not([hidden]))) { display: none }
 #reset.solo { width: 100% }
 #reset:not(.solo) { color: var(--muted) }
 #notice { white-space: pre-wrap }
+@media(min-width: 801px) {
+  #outcome #speech { padding: 12px 16px; display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 20px }
+  #outcome .editor-head { grid-column: 1; justify-content: start; margin: 0 0 3px }
+  #outcome #heard { grid-column: 1; margin: 0; font-size: 17px }
+  #outcome .row { grid-column: 2; grid-row: 1/3; margin: 0 }
+  #outcome .row button { min-width: 126px; padding: 0 14px }
+}
 @media(max-width: 800px) {
   #workspace { grid-template-columns: minmax(0,1fr) }
   .path li+li::before { width: 10px; margin: 0 6px }
@@ -47,4 +69,6 @@ blockquote { margin: 20px 0; border-left: 3px solid var(--red); padding: 2px 0 2
   #heard { font-size: 17px; margin-bottom: 12px }
   .project-head { margin-bottom: 10px; padding-bottom: 8px }
   .sheet { padding: 17px 16px }
+  #outcome { padding-bottom: 17px }
+  #diff { max-height: 180px }
 }
