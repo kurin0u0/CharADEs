@@ -1,0 +1,21 @@
+#workspace { align-items: start }
+.sheet { min-height: 299px }
+#example { padding: 19px 0 }
+#example p, #heard { color: var(--muted); font-size: .91rem }
+#example p:nth-child(2) { font: bold clamp(18px, 2vw, 23px)/1.55 var(--serif); color: var(--ink); margin: 5px 0 14px -.5em }
+#heard:not(:empty) { overflow-wrap: anywhere; padding: 12px 0; border-bottom: 1px solid var(--line) }
+#target { font-family: inherit }
+#spec { margin-bottom: 14px }
+.sequence { overflow-wrap: anywhere; font-size: 15px }
+#listen svg { vertical-align: -4px; margin-right: 5px }
+.row #listen.primary, .row #stop { color: white; background: var(--red) }
+.row #listen.primary:hover, .row #stop:hover { background: #982914 }
+#repository { min-width: 0 }
+#repository div { min-width: 0 }
+@media (max-width: 800px) {
+  .sheet { grid-row: 1 }
+  #workspace:has(#commit:not([hidden])) .sheet { grid-row: auto }
+  .sheet { min-height: auto }
+  #example { padding: 12px 0 }
+  #example p:nth-child(2) { margin-bottom: 8px }
+}

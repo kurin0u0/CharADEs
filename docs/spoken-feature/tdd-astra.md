@@ -16,3 +16,9 @@
 本机另做一次集成验证，Apple Silicon、Python 3.13.7、Codex CLI 0.180.0-alpha.5.1、sherpa-onnx 2.0.4。Tingting 合成三段中文，经本机 SenseVoice 得到否定、加五封顶二十、加三封顶十。第一段不能批准，最后一版经测试驱动确认后只发整数需求与固定提示。真实回执 8545 input tokens、24 output tokens，不估算订阅费用。批准到预览 5712 ms。任务提交 31e00a0，退出后重新 clone bundle，验证 HEAD 与连续点击、封顶、重置行为。此次从 Python 调用，浏览器和真人另验。
 
 旧入口 Chrome 回归在等待合成关键帧和非零音量时出现 6.5 秒超时。独立采样可观察到输出。改为每 60 ms 轮询，避免依赖浏览器绘制帧，保留原判据与超时。连续两遍四组通过。
+
+## #7 · 在浏览器口述、试用并提交
+
+在 Apple M4 上复核首次安装、重复安装和启动。运行 `python3.13 -B -m unittest -q test_lab test_provider worktree_probe test_spoken test_speech test_setup_speech`，56 项通过。Ruff 与两个入口的 Chrome 回归通过。`node spoken_check.cjs` 使用替身，覆盖拒绝权限、取消后才授权、离开页面、旧版失效、丢失批准回执、停止并丢弃、提交和关服恢复。另一次直接调用真实 CLI 的停止探针，单次停止 122 ms，丢弃 169 ms。
+
+显式执行 `node spoken_check.cjs --live`，用 Tingting 合成语音经 MediaStream、AudioWorklet、本机 SenseVoice 和真实 Codex。点击结束到观察到页面结果分别为 198 ms（拒绝否定句）、97 ms（加五封顶二十）、91 ms（加三封顶十）。仅批准最后一版。回执 8541 input tokens、24 output tokens，从批准到预览 5.1 秒。试点 0 → 3 → 6 → 9 → 10 → 10、重置后再提交。任务 8019c43，关服后 clone bundle 检查两次提交的历史和恢复的 Python 行为。以上均为单次样本，未接真人麦克风。

@@ -11,3 +11,9 @@
 - `spoken.py` 中的 `parse_request` 只接受完整句，`SpokenLab.recognize` 注入本机解码器。listen、cancel 和完成识别都会递增 revision。新版本未准备好不能执行。
 - `generate` 只给 CLI 传 HOME、PATH、LC_ALL。先验证登录类型，再以结构化输出调用一次模型。登录检查和推理分别有 5 秒和 60 秒超时。拒绝未知事件和工具调用。解析出的 return 必须符合已批准的 min 表达式，支持交换两个参数的位置。程序替换 counter.py 中 advance 的原实现并移除不用的 STEP 常量，reset 原样保留。模型不直接写仓库。
 - 在独立进程验证 23 次连续点击和重置，预览后再核对字节和 Diff。提交到样例分支后将 HEAD 与分支一同导出到仓库外的 `~/Library/Application Support/CharADEs/commits/`。即使提交回执丢失或导出失败，也保留可能已前移的仓库并禁止再次提交或丢弃。
+
+## 本地听写与页面
+
+- `Spoken.command` 运行独立的 `speech_server.py`。启动校验本地模型，使用同一个 SenseVoice 实例。原入口不加载模型。仅显式运行 `setup_speech.py` 会下载安装，先校验归档的 SHA-256，再读取两个指定的普通文件并逐个校验。依赖安装进独立 venv。
+- `spoken.js` 先完成 listen，再申请麦克风。AudioWorklet 按 16 kHz 取单通道，将最多 128000 个样本转换成 PCM16LE。停止采集先释放 tracks 与 AudioContext，再发本次版本的音频。通过采集对象身份隔离迟到的权限与异步回调。切走页面会取消正在采集的语音，已发送的短句可能完成识别，但不会被批准。
+- 执行期间每 350 ms 读一次状态。发起写请求使尚未完成的旧读失效。新卡片暂时禁用批准、提交和丢弃，减少双击误触。通过服务端校验后，浏览器根据相同整数演示行为，展示实际 Git Diff。真人需自行核对识别内容、数值和变更。

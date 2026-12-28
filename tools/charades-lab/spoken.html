@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="lab-token" content="__LAB_TOKEN__">
+  <title>口述功能 · CharADEs</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/spoken.css">
+  <script defer src="/spoken.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wordmark">
+      <svg viewBox="0 0 42 42" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+        <path d="M19 3q1 22 4 36M3 23l36-5M7 9l27 23M10 36Q20 22 32 5"/>
+        <path d="M16 11q5 12 12 17M11 26q9-4 17-10" stroke-width="3"/>
+      </svg>
+      CharADEs
+    </div>
+    <span class="edition">口述编程 <span>／</span> 计数器</span>
+    <span class="local">SenseVoice 本机听写</span>
+  </header>
+
+  <main>
+    <div id="notice" role="alert" hidden><span id="message"></span><button id="refresh" hidden>重新连接</button></div>
+    <div class="heading">
+      <h1 id="title">正在读取实验状态…</h1>
+      <ol class="path" aria-label="实验进度">
+        <li>口述与确认</li>
+        <li>编码</li>
+        <li>预览</li>
+        <li>结果</li>
+      </ol>
+    </div>
+
+    <div id="workspace" hidden>
+      <section class="bench" aria-label="交互式计数器">
+        <div class="canvas">
+          <div class="panel-top">
+            <span id="version"></span>
+            <button type="button" id="zero">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 3v5h5M3 8a7.15 7.15 0 1 1 .8 6"/>
+              </svg>
+              重置
+            </button>
+          </div>
+          <output id="value" aria-label="当前计数" aria-live="polite">0</output>
+          <div class="dial">
+            <button type="button" id="increment"></button>
+            <svg class="hand" viewBox="0 0 154 100" fill="none" aria-hidden="true">
+              <g stroke-linecap="round" stroke-linejoin="round">
+                <path stroke="currentColor" stroke-width="2.7" fill="var(--paper)"
+                  d="M141 32l-13 1c-16-2-34-17-53-13l-12 4-38-5c-10-1-16 7-8 12 6 4 21 6 41 11-8 2-9 10-3 14-7 6-3 13 4 15-3 6 0 11 11 13 19 4 38-8 54-5l16 1"/>
+                <path stroke="currentColor" stroke-width="2.55"
+                  d="M59 42l19-1c11 1 12 13 3 15-9 2-20 1-26 0m23 1c8 0 8 12-1 14l-18 .3m17 .1c7 2 6 10-3 12M85 51q13 1 19 9"/>
+                <path stroke="currentColor" stroke-width="1.8" d="M21 24l6 .4m43 21h6m-9 16 6 .1M66 76l4 .1M111 40l7 2"/>
+                <path stroke="currentColor" stroke-width="2.6" d="M145 29l-13-2q-8 22-7 59l20 1"/>
+                <path stroke="currentColor" stroke-width="1.45" d="M137 31q-8 20-7 53m-2-16 4-6m-4 13 4-6m-4 12 4-6"/>
+                <circle cx="140" cy="76" r="3" stroke="currentColor" stroke-width="1.8"/>
+                <path stroke="var(--red)" stroke-width="3" d="M9 10 4 2m5 35-8 6m19-31-1-8"/>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <section id="journal" hidden>
+          <div class="editor-head"><strong>执行记录</strong><span id="duration" class="mono"></span></div>
+          <ol id="events"></ol>
+          <p id="usage"></p>
+        </section>
+      </section>
+
+      <section class="sheet" aria-labelledby="card">
+        <div class="sheet-head"><h2 id="card"></h2><span class="mono" id="revision"></span></div>
+        <div id="example">
+          <p>可以这样说</p>
+          <p>“计数器每次加三，最多加到十。”</p>
+          <p>每次加 2、3 或 5，最多加到 10 或 20。<br>请在 8 秒内说完步长和上限。</p>
+        </div>
+        <p id="heard" dir="auto"></p>
+        <dl id="spec">
+          <div><dt>变更</dt><dd>从每次 +1、无上限改成 <strong id="target"></strong></dd></div>
+          <div><dt>范围</dt><dd>只改样例 <code>counter.py</code> 的 <code>advance</code>，移除旧常量 STEP。保留重置，不动 main。</dd></div>
+          <div><dt>验收</dt><dd>到上限再点一次，重置归零。<br><span class="sequence" id="sequence"></span></dd></div>
+        </dl>
+        <div id="changes">
+          <div class="file"><code>counter.py</code><span>Git Diff</span></div>
+          <pre id="diff" tabindex="0"></pre>
+        </div>
+        <div id="repository">
+          <div><span>分支</span><code id="branch"></code></div>
+          <div><span>交付</span><code id="bundle"></code></div>
+        </div>
+        <div class="actions">
+          <p id="note" role="status"></p>
+          <div class="row">
+            <button id="listen" class="primary">
+              <svg width="19" height="19" viewBox="0 0 20 20" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" fill="none" aria-hidden="true"><rect x="7" y="1" width="6" height="11" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v4"/></svg>
+              开始口述
+            </button>
+            <button id="cancel">取消</button>
+            <button id="finish" class="primary">说完了</button>
+            <button id="approve" class="primary">确认并调用 Codex</button>
+            <button id="stop" class="primary">停止执行</button>
+            <button id="discard">丢弃本轮</button>
+            <button id="commit" class="primary">确认提交并导出</button>
+            <button id="reset" class="primary">开始下一轮</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer><span>计数器样例 <i>·</i> 本地任务分支</span><span>语音仅用于生成草稿，授权与提交都要点击确认。</span></footer>
+</body>
+</html>
