@@ -22,3 +22,5 @@
 在 Apple M4 上复核首次安装、重复安装和启动。运行 `python3.13 -B -m unittest -q test_lab test_provider worktree_probe test_spoken test_speech test_setup_speech`，56 项通过。Ruff 与两个入口的 Chrome 回归通过。`node spoken_check.cjs` 使用替身，覆盖拒绝权限、取消后才授权、离开页面、旧版失效、丢失批准回执、停止并丢弃、提交和关服恢复。另一次直接调用真实 CLI 的停止探针，单次停止 122 ms，丢弃 169 ms。
 
 显式执行 `node spoken_check.cjs --live`，用 Tingting 合成语音经 MediaStream、AudioWorklet、本机 SenseVoice 和真实 Codex。点击结束到观察到页面结果分别为 198 ms（拒绝否定句）、97 ms（加五封顶二十）、91 ms（加三封顶十）。仅批准最后一版。回执 8541 input tokens、24 output tokens，从批准到预览 5.1 秒。试点 0 → 3 → 6 → 9 → 10 → 10、重置后再提交。任务 8019c43，关服后 clone bundle 检查两次提交的历史和恢复的 Python 行为。以上均为单次样本，未接真人麦克风。
+
+审阅后的增量验证覆盖过期卡片的 409 提示、只读恢复与 Diff 文件头。macOS arm64 下将本机下载的三个 wheel 与 PyPI 元数据核对，首次安装用 pip 校验哈希，安装和复用通过。以错误哈希做离线 dry run，安装被拒绝。另用 Tingting 合成 8 个短句覆盖六种数值组合及“加两”，本机识别与期望一致。同一合成音色的测试不能推断不同用户的识别准确率。

@@ -118,6 +118,21 @@ async function check(url, browser, root) {
   assert(!posts.includes("speech"));
   assert(!posts.includes("approve"));
 
+  // A second tab started a new draft. The stale tab should recover by GET, without a retry.
+  await p.evaluate(async () => {
+    const token = document.querySelector('meta[name="lab-token"]').content;
+    const headers = {"X-Lab-Token": token, "Content-Type": "application/json"};
+    const {revision} = await (await fetch("/state", {headers})).json();
+    const response = await fetch("/action", {method: "POST", headers,
+      body: JSON.stringify({revision, action: "listen"})});
+    if (!response.ok) throw Error("Could not advance draft");
+  });
+  await click("listen");
+  await visible("cancel");
+  assert.match(await label("message"), /卡片版本/);
+  await click("cancel");
+  await visible("listen");
+
   async function speak(text, target) {
     const wav = sample(root, text);
     await click("listen");
@@ -146,6 +161,8 @@ async function check(url, browser, root) {
   assert(await p.locator("#commit").isVisible(), await label("message"));
   assert.equal(posts.filter(x => x === "approve").length, 1);
   assert.match(await label("diff"), /return min\(/);
+  assert.deepEqual(await p.locator("#diff span.meta").allTextContents().then(
+    lines => lines.filter(line => /^(\+\+\+ |--- )/.test(line))), ["--- a/counter.py", "+++ b/counter.py"]);
   for (const n of [0, 3, 6, 9, 10, 10]) {
     if (n) await click("increment");
     assert.equal(await label("value"), String(n));

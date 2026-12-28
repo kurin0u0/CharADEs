@@ -41,8 +41,14 @@ class SetupTests(unittest.TestCase):
             env = Path(args[-1])
             env.mkdir()
             (env / "pyvenv.cfg").touch()
-        elif "install" in args and self.fail_install:
-            raise subprocess.CalledProcessError(1, args)
+        elif "install" in args:
+            self.assertIn("--require-hashes", args)
+            specs = args[args.index("-r") + 1].read_text().splitlines()
+            self.assertEqual([line.split()[0] for line in specs], list(setup.PACKAGES))
+            for line in specs:
+                self.assertRegex(line, r" --hash=sha256:[a-f0-9]{64}$")
+            if self.fail_install:
+                raise subprocess.CalledProcessError(1, args)
 
     def test_archive_rejects_link(self):
         self.link = True

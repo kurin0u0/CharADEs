@@ -62,7 +62,8 @@ function render() {
   el("changes").hidden = !s.diff;
   el("diff").replaceChildren(...s.diff.split("\n").map(line => {
     const span = document.createElement("span");
-    span.className = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "meta";
+    const header = /^(\+\+\+ |--- )/.test(line);
+    span.className = header ? "meta" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "meta";
     span.textContent = line;
     return span;
   }));
@@ -112,10 +113,13 @@ function update(next) {
   render();
 }
 
+class Conflict extends Error {}
+
 async function request(path, options = {}) {
   const res = await fetch(path, {...options, headers: {"X-Lab-Token": token, ...options.headers}});
   const value = await res.json();
-  if (!res.ok) throw new Error(value.error);
+  if (res.status === 409 && typeof value.error === "string") throw new Conflict(value.error);
+  if (!res.ok) throw new Error();
   return value;
 }
 
@@ -156,8 +160,8 @@ async function write(action, pcm) {
         headers: {"Content-Type": "application/json"}});
     update(next);
     return true;
-  } catch {
-    warning = "未确认本次操作，已尝试读取最新状态。请核对后再操作。";
+  } catch (error) {
+    warning = error instanceof Conflict ? error.message : "未确认本次操作，已尝试读取最新状态。请核对后再操作。";
     await refresh();
     return false;
   } finally {

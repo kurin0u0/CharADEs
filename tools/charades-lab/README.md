@@ -2,7 +2,7 @@
 
 ## 口述功能 · 使用真实模型
 
-此模式仅用于可信的 Apple Silicon Mac 和单人样例。在桌面 Chrome 打开，使用一个标签页。需要原生 Python 3.13、Git、已登录 ChatGPT 的兼容 Codex CLI。初次在本目录安装一次。安装会从 sherpa-onnx 官方 GitHub Release 下载约 158 MiB 的 SenseVoice 归档，校验模型和词表，安装固定版本的 Python wheels。已有环境不覆盖。安装目录位于 `~/Library/Application Support/CharADEs/sensevoice-20250909/`。
+此模式仅用于可信的 Apple Silicon Mac 和单人样例。在桌面 Chrome 打开，使用一个标签页。需要原生 Python 3.13、Git、已登录 ChatGPT 的兼容 Codex CLI。初次在本目录安装一次。安装会从 sherpa-onnx 官方 GitHub Release 下载约 158 MiB 的 SenseVoice 归档，校验模型和词表，首次安装使用 pip 的 `--require-hashes` 校验固定版本的 arm64 wheels。已有环境只检查模型、依赖版本和导入，不覆盖。安装目录位于 `~/Library/Application Support/CharADEs/sensevoice-20250909/`。
 
 ```bash
 python3.13 -B setup_speech.py

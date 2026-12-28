@@ -17,7 +17,15 @@ MODELS = {
     "model.int8.onnx": "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d",
     "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
 }
-PACKAGES = ("numpy==2.5.5", "sherpa-onnx==2.0.4", "sherpa-onnx-core==2.0.4")
+# PyPI arm64 wheels for CPython 3.13. NumPy publishes both macOS 11 and 14 builds.
+PACKAGES = {
+    "numpy==2.5.5": (
+        "7e71ac4284c700afa654e2d15b1b174166710dca932f24045e5dc92001b5bda0",
+        "e0cf407a83118faf0463ade48a4533982f1737c7c58aac29e08855f7d9ad2977",
+    ),
+    "sherpa-onnx==2.0.4": ("64f2aec8f62cc26ce3c70575325e87fe1ecbfc17d83ba07c3eaa426b7364e812",),
+    "sherpa-onnx-core==2.0.4": ("e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d16b9a4f245244cfe9c18e4a",),
+}
 
 
 def _verify(path, expected):
@@ -110,6 +118,14 @@ def setup(root):
         try:
             env = root / "venv"
             subprocess.run([sys.executable, "-I", "-m", "venv", env], check=True)
+            requirements = stage / "requirements.txt"
+            requirements.write_text(
+                "".join(
+                    spec + "".join(f" --hash=sha256:{digest}" for digest in hashes) + "\n"
+                    for spec, hashes in PACKAGES.items()
+                ),
+                encoding="ascii",
+            )
             subprocess.run(
                 [
                     env / "bin/python",
@@ -120,7 +136,9 @@ def setup(root):
                     "--disable-pip-version-check",
                     "install",
                     "--only-binary=:all:",
-                    *PACKAGES,
+                    "--require-hashes",
+                    "-r",
+                    requirements,
                 ],
                 check=True,
             )
