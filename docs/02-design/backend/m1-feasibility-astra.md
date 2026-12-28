@@ -26,6 +26,8 @@
 
 ## 本机证据
 
+下表记录契约建立前在本机运行探索性原型的结果。后续 `tools/charades-lab/` 的回归测试和实测数据单列在 [TDD](../../local-loop/tdd-astra.md)，两组数据分别核验。
+
 环境为 Apple Silicon、Python 3.13.7、Apple Git 2.39.5、Codex CLI 0.180.0-alpha.5.1。使用独立 HOME、CODEX_HOME、loopback Responses fixture、固定输入和临时 Git 仓库。模拟回复给 CLI 一条固定的本地命令，由 CLI 自己执行。页面只发送步长和控制动作。没有使用真实订阅或真实录音。
 
 | 项目 | 观察 | 可以推出什么 |

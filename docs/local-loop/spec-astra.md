@@ -1,6 +1,6 @@
 # 本地执行闭环 · Spec
 
-2026-12-26，节点 `local-loop`。这是 [M1 评估](../02-design/backend/m1-feasibility-astra.md) 后的本地实验契约草案，覆盖 [项目 spec](../01-requirements/project-spec-opus.md) 的 US-2、US-3、US-4 和 US-5、US-6 的部分场景。Owner 同意按未合并的契约分层开发，所有分支保持未合并。正式选型、独立审阅、Owner 验收仍待完成。
+2026-12-26，节点 `local-loop`。本地实验契约基于 [M1 评估](../02-design/backend/m1-feasibility-astra.md)，覆盖 [项目 spec](../01-requirements/project-spec-opus.md) 的 US-2、US-3、US-4 和 US-5、US-6 的部分场景。正式选型和 Owner 真人验收仍待完成。
 
 ## 用户要验证什么
 
@@ -20,4 +20,6 @@
 
 ## 实现与审阅
 
-契约先行，依次是 `docs/local-loop-contract-astra`、`feat/local-loop-core-astra`、`feat/local-loop-ui-astra`。本次 Astra 在 `tools/charades-lab/` 内实现本地试验，正式产品目录分工不变。涉及权限、接口和算法，建议 Gemini 与 Claude 分别独立检查全量改动。没有使用其他模型的名义签字。运行方式和剩余限制见各单的 README 与 [TDD](tdd-astra.md)。
+按 Owner 2026-12-28 的决定，本节点从 stacked branches 依次合入 `main`。先合契约 #2，再合 Core #3，最后合 UI #4。每张单由 Astra 自查，Gemini 在 Antigravity 独立审阅。收到 CR 后修改并交回原审阅方复查，当前版本获批、CI 通过后由作者合并。遇到重大风险时暂停合并，增加 Claude 独立审阅，必要时请 Owner 裁决。
+
+本次授权限于 `tools/charades-lab/` 的本地实验，正式产品目录分工和高危操作的人工批准要求不变。运行方式和剩余限制见各单的 README 与 [TDD](tdd-astra.md)。

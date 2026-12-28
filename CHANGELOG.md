@@ -14,4 +14,8 @@
 ## 未发布
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
-- 新增：[本地执行闭环实验契约](docs/local-loop/spec-astra.md)，明确确认、停止、临时提交、丢弃和独立验收条件（节点 `local-loop`）。
+
+## 2026-12-28 · 本地执行闭环实验 · Astra
+
+- 节点文档：[local-loop](docs/local-loop/spec-astra.md)
+- 新增：[M1 可行性评估](docs/02-design/backend/m1-feasibility-astra.md)和本地执行闭环实验契约，明确确认、停止、临时提交、丢弃和独立验收条件（#2）。
