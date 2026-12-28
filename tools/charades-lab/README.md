@@ -1,5 +1,26 @@
 # CharADEs 本地执行实验
 
+## React / Vite · 边试边改
+
+在 Apple Silicon Mac 上准备 Git、Chrome、已登录 ChatGPT 的 Codex CLI、Python 3.13 和 Node.js 24。Node 需在系统路径、`/opt/homebrew/bin` 或 `/usr/local/bin`。从本目录安装一次，已有语音环境会复用。
+
+```bash
+python3.13 -B setup_speech.py
+npm ci --prefix vite --ignore-scripts --no-fund --no-audit
+./React.command
+```
+
+以后双击 [React.command](React.command) 打开[试用清单](../../examples/checklist/README.md)。使用其他可信、干净的本机 Git 仓库时，运行 `./Project.command --repo "/path/to/repository" --vite .`。子目录应用把点换成相对路径，例如 `--vite apps/web`。ZIP 无 Git 历史，需用 --repo 指向真实仓库。省略 --vite 保留下节的静态模式。
+
+1. 选中应用 src 下 1–4 个可共享的 JS、JSX、TS、TSX 或 CSS 文件。试用清单可选 App.jsx 和 style.css。点“开始口述”，8 秒内说出需求，核对识别结果并生成 Spec。仍按下节的规则发送文字，反馈时还发送上版 Spec 和累计 Diff。
+2. **每次点“批准修改并运行”都会把 Spec 与全部所选文件的完整现状发给 Codex，并允许浏览器运行项目与生成的代码。** 被引用的未选模块也会在本机加载。只在信任项目及其运行环境时使用。第一次批准后才创建独立 worktree，编译通过再启动 Vite。
+3. 点页面里的控件，试试窄屏。看完后继续口述、核对并再次批准。上一版在反馈期间仍可用。同一进程在整批文件校验后发送 HMR，组件结构变化可能重置 React state。运行时的效果与错误要看实际页面。退出未知时保留现场，服务失效后不能提交。
+4. 满意后“确认提交”只在本机任务分支生成一次提交。提交或丢弃前先停服。Ctrl+C 或 60 分钟没有控制台操作会停服并保留任务目录，预览里的点击和自动轮询不延长这一时间。
+
+仅支持 [LLD 约定的客户端项目](../../docs/react-preview/lld-astra.md)。需要简单的 index.html 和 src 下的已跟踪模块，单份最多 64 KiB，合计最多 8 MiB。使用固定 React 19、React DOM 和 Vite 8，CSS 由 JS 模块导入。暂不支持其他包、CSS Modules、@import、url()、静态资源、项目插件、环境文件和后端。不运行项目的安装或启动命令。编译 TS 不做类型检查。
+
+[验收标准](../../docs/react-preview/ac-astra.md) · [回归方法](../../docs/react-preview/tdd-astra.md)
+
 ## 真实项目 · 自由口述
 
 在 Apple Silicon Mac 上按下节安装 SenseVoice，准备 Git、已登录 ChatGPT 的 Codex CLI 和 Chrome。检查 JavaScript 时还需要 Node.js。只使用可信、干净的本地 Git 仓库。双击 [Project.command](Project.command) 选择 CharADEs 本身。指定其他项目时，在本目录启动，例如：

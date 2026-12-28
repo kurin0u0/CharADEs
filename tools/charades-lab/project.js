@@ -25,6 +25,7 @@ const notes = {
   FAILED: "请核对错误和任务状态。",
 };
 const feedbackNote = "生成 Spec 会把转写、文件名和当前草稿发给 Codex，还会发送上次批准的 Spec、预览轮次、入口名和累计 Diff。消耗订阅额度，不发送画面。";
+const trustNote = "请只使用可信项目。批准后，本机浏览器会执行项目和修改后的 JavaScript。引用的未选模块也会在本机加载，不会发给模型。";
 const protectedActions = new Set(["finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
@@ -71,11 +72,12 @@ function showSelection(s) {
     }
     return item;
   }));
-  $("policy").textContent = !s.files.length ? "没有可选的 HTML、CSS、Python 或 JavaScript 文件。" :
+  const scope = s.vite ? "仅选可共享的 src 源码，支持 JS、JSX、TS、TSX 和 CSS。" :
+    "仅选可共享的源码，最多一份 HTML。" + (hasPage ? "可一同选择本地 CSS。" : "未选 HTML 时只显示 Diff。");
+  $("policy").textContent = !s.files.length ?
+    (s.vite ? "应用的 src 目录没有可选的源文件。" : "没有可选的 HTML、CSS、Python 或 JavaScript 文件。") :
     locked ? "本次任务的文件范围已固定。" :
-    "仅选可共享的源码，最多一份 HTML。" +
-    (hasPage ? "可一同选择本地 CSS。" : "未选 HTML 时只显示 Diff。") +
-    (s.previous || s.spec || s.transcript ? "改选会清空转写和草稿。" : "");
+    scope + (s.previous || s.spec || s.transcript ? "改选会清空转写和草稿。" : "");
 }
 
 function showCard(s) {
@@ -98,17 +100,46 @@ function showCard(s) {
   }
 }
 
-function showResult(s) {
-  $("repository").hidden = !s.branch;
-  $("branch").textContent = s.branch;
-  $("worktree").textContent = s.worktree;
-  $("sha").parentElement.hidden = !s.commit;
-  $("sha").textContent = s.commit;
-  $("outcome").hidden = !s.iteration || s.phase === "ROLLED_BACK";
-  const following = $("outcome").hidden ? $("journal") : $("changes");
-  if ($("speech").nextElementSibling !== following) following.before($("speech"));
-  $("review").hidden = !s.iteration || !s.actions.includes("draft");
-  $("iteration").textContent = "第 " + s.iteration + " 版";
+// Only the separate loopback origin supplied by this session can run scripts.
+function liveAddress(s) {
+  if (!s.vite || !s.iteration || s.dev_pending || typeof s.dev_url !== "string") return "";
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/[a-f0-9]{32}\/$/.exec(s.dev_url);
+  if (!match || Number(match[1]) > 65535) return "";
+  const url = new URL(s.dev_url);
+  return url.port !== location.port && url.origin !== location.origin && url.href === s.dev_url ? url.href : "";
+}
+
+function showLive(s) {
+  const address = liveAddress(s);
+  const current = $("live");
+  $("stage").hidden = !address;
+  $("runtime").hidden = false;
+  $("narrow").hidden = !address;
+  $("entry").textContent = "React / Vite";
+  const status = offline ? "状态未知" : s.dev_pending ? "正在停止" :
+    address ? "运行中 · HMR" : s.dev_url ? "地址无效" : "已停止";
+  if ($("runtime").textContent !== status) $("runtime").textContent = status;
+  $("runtime").classList.toggle("running", !!address && !offline);
+  $("limits").textContent = offline ? "与控制台断开连接，请先重新连接。" :
+    s.dev_pending ? "Vite 已断开，正在确认任务状态。" :
+    address ? "直接点击页面试用。继续口述并批准后，Vite 会热更新。修改组件结构可能重置页面状态。" :
+    s.dev_url ? "无法验证预览地址，已阻止加载。" : "交互预览已结束。可查看最后一版的累计 Diff。";
+  // Leave the iframe mounted through recording, approval and hot updates.
+  if ((current?.src || "") === address) return;
+  current?.remove();
+  $("narrow").setAttribute("aria-pressed", "false");
+  if (!address) return;
+  const frame = document.createElement("iframe");
+  frame.id = "live";
+  frame.title = "React / Vite 交互预览";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  frame.referrerPolicy = "no-referrer";
+  frame.allow = $("site").allow;
+  frame.src = address;
+  $("stage").append(frame);
+}
+
+function showStatic(s) {
   $("entry").textContent = s.selected.find(path => path.endsWith(".html")) || "仅查看差异";
   const frame = $("site");
   const preview = $("outcome").hidden ? "" : s.preview;
@@ -121,6 +152,21 @@ function showResult(s) {
   $("limits").textContent = preview
     ? "本机静态预览保留原生交互，禁用脚本、外部资源和跳转。未引用的已选 CSS 也会生效，效果可能与应用不同。"
     : "未选择 HTML，无法预览页面。可核对累计 Diff 后继续口述。";
+}
+
+function showResult(s) {
+  $("repository").hidden = !s.branch;
+  $("branch").textContent = s.branch;
+  $("worktree").textContent = s.worktree;
+  $("sha").parentElement.hidden = !s.commit;
+  $("sha").textContent = s.commit;
+  $("outcome").hidden = !s.iteration || s.phase === "ROLLED_BACK";
+  const following = $("outcome").hidden ? $("journal") : $("changes");
+  if ($("speech").nextElementSibling !== following) following.before($("speech"));
+  $("review").hidden = !s.iteration || !s.actions.includes("draft");
+  $("iteration").textContent = "第 " + s.iteration + " 版";
+  if (s.vite) showLive(s);
+  else showStatic(s);
   $("changes").hidden = !s.diff;
   if (lastDiff === s.diff) return;
   const rows = document.createDocumentFragment();
@@ -159,9 +205,10 @@ function render() {
   const allowed = id => s.actions.includes(id);
   const listening = s.phase === "LISTENING";
   const attention = s.phase === "AWAITING_APPROVAL" && s.spec?.question;
-  const frozen = s.phase === "FAILED" && !s.actions.length;
+  const settling = s.dev_pending || (s.phase === "FAILED" && s.decoding);
+  const frozen = !settling && s.phase === "FAILED" && !s.actions.length;
   $("workspace").hidden = false;
-  $("title").textContent = frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
+  $("title").textContent = settling ? "正在确认任务状态…" : frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
     s.iteration && s.phase === "IDLE" ? "还想调整哪里？" : titles[s.phase];
   $("revision").textContent = "rev " + s.revision;
   const step = s.phase === "COMMITTED" ? 4 : s.phase === "PREVIEW_ALIGN" ? 3 :
@@ -177,7 +224,7 @@ function render() {
   showSelection(s);
   $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
-  const hint = !s.file ? "先选择文件，再说想改什么。" :
+  const hint = settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
     listening ? recording ? "正在听…" : busy ? "正在本机识别…" : recorder ? "等待麦克风权限…" : "请取消未结束的录音。"
     : "点击按钮开始口述，声音只留在本机。";
   $("heard").textContent = s.transcript || hint;
@@ -189,10 +236,12 @@ function render() {
   showCard(s);
   showJournal(s);
   showResult(s);
-  const note = frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
+  const note = settling ? "正在等待本机任务结束。" :
+    frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
     attention ? "点“口述修订”补充以上信息，重新生成后再确认。" :
     s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
-  $("note").textContent = note + (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
+  $("note").textContent = note + (s.vite && allowed("approve") ? trustNote : "") +
+    (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
@@ -208,10 +257,20 @@ function render() {
 function accept(next) {
   const newVersion = state && next.iteration > state.iteration && next.phase === "PREVIEW_ALIGN";
   if (!state) {
+    if (next.vite) {
+      $("vite").hidden = false;
+      $("app").textContent = next.vite === "." ? "仓库根目录" : next.vite;
+      $("trust").textContent = trustNote;
+      $("guide").querySelector("blockquote").textContent = "“在筛选栏旁边加一个全部完成按钮，点击后勾选所有事项。”";
+      $("approve").textContent = "批准修改并运行";
+    }
     $("journal").open = !matchMedia("(max-width: 800px)").matches;
     const first = new Option(next.files.length ? "选择已跟踪的源码…" : "没有可用的源文件", "");
     first.disabled = true;
     $("file").replaceChildren(first, ...next.files.map(name => new Option(name, name)));
+  }
+  if (recorder && (next.phase !== "LISTENING" || next.revision !== state.revision || next.decoding || next.dev_pending)) {
+    releaseTake();
   }
   if (state?.revision !== next.revision) {
     replacing = false;
@@ -236,20 +295,24 @@ async function request(path, options = {}) {
 
 function poll() {
   clearTimeout(pollTimer);
-  if (!busy && !offline && (state?.decoding ||
-      ["SPEC_DRAFTING","EXECUTING","STOPPING"].includes(state?.phase))) {
-    pollTimer = setTimeout(refresh, 350);
-  }
+  if (busy || offline) return;
+  const working = state?.decoding || state?.dev_pending || ["SPEC_DRAFTING","EXECUTING","STOPPING"].includes(state?.phase);
+  if (working) pollTimer = setTimeout(refresh, 350);
+  else if (state?.dev_url) pollTimer = setTimeout(() => refresh(true), 1500);
 }
 
-async function refresh() {
+async function refresh(checkLive = false) {
   const id = ++reading;
   try {
     const value = await request("/state");
-    if (id === reading) accept(value);
+    if (id !== reading) return;
+    if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url ||
+        value.phase !== state.phase || value.decoding !== state.decoding || value.dev_pending !== state.dev_pending ||
+        value.actions.join() !== state.actions.join()) accept(value);
   } catch {
     if (id !== reading) return;
     offline = true;
+    releaseTake();
     warning = "无法读取状态，请检查本机服务。";
     render();
   }
@@ -285,6 +348,15 @@ async function write(action, extra = {}) {
   }
 }
 
+// A lost session must release the track without sending a stale cancel action.
+function releaseTake() {
+  pendingMic = false;
+  const take = recorder;
+  recorder = null;
+  recording = false;
+  take?.cancel();
+}
+
 async function cancel(message) {
   recorder = null;
   recording = false;
@@ -297,15 +369,15 @@ async function cancel(message) {
 $("listen").onclick = async () => {
   if (busy || recorder || pendingMic || document.hidden) return;
   pendingMic = true;
-  if (!await write("listen")) { pendingMic = false; return; }
+  if (!await write("listen") || state.phase !== "LISTENING" || state.dev_pending) { pendingMic = false; return; }
   if (!pendingMic || document.hidden) return cancel("");
   pendingMic = false;
   seconds = 8;
   recorder = recordSpeech({
     onReady() { recording = true; render(); },
-    onTick(n) { seconds = n; render(); },
+    onTick(n) { seconds = n; $("clock").textContent = "还剩 " + n + " 秒"; },
     onAudio(pcm) { recorder = null; recording = false; write("speech",pcm); },
-    onCancel: cancel,
+    onCancel(message) { if (recorder) cancel(message); },
   });
   render();
 };
@@ -313,6 +385,10 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) pendi
 window.addEventListener("pagehide", () => { pendingMic = false; });
 $("cancel").onclick = () => recorder ? recorder.cancel() : cancel("");
 $("finish").onclick = () => recorder?.finish();
+$("narrow").onclick = () => {
+  const active = $("narrow").getAttribute("aria-pressed") === "true";
+  $("narrow").setAttribute("aria-pressed", String(!active));
+};
 $("review").onclick = () => {
   $("note").focus({preventScroll: true});
   $("note").scrollIntoView({block: "center"});
