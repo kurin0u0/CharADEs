@@ -8,6 +8,7 @@ from typing import ClassVar
 
 from project import ProjectLab
 from project_git import Project
+from project_vite import check_runtime, configure
 from provider import LabError
 from serve import LocalServer
 from speech_server import SpeechHandler, load_decoder
@@ -17,6 +18,8 @@ class ProjectHandler(SpeechHandler):
     action_limit = 2048
 
     def presentation_policy(self):
+        if self.server.lab.vite:
+            return "frame-src http://127.0.0.1:*; style-src 'self';"
         # srcdoc inherits this policy in addition to the stricter preview policy.
         return f"frame-src 'self'; style-src 'self' 'nonce-{self.server.lab.style_nonce}';"
 
@@ -34,6 +37,9 @@ class ProjectServer(LocalServer):
     def __init__(self, lab, decode):
         super().__init__(lab, ProjectHandler)
         self.decode = decode
+        lab.origin = self.origin
+        # Periodic health checks must not extend an idle preview indefinitely.
+        self.touch_on_state = not lab.vite
 
 
 def main(argv=None):
@@ -45,9 +51,13 @@ def main(argv=None):
         help="可信本地 Git 仓库根目录，默认使用 CharADEs",
     )
     parser.add_argument("--no-open", action="store_true", help="仅打印地址，不打开浏览器")
+    parser.add_argument("--vite", metavar="DIR", help="运行可信 React 应用，路径相对 Git 根目录")
     args = parser.parse_args(argv)
     try:
-        project = Project(args.repo.expanduser(), web=True)
+        project = Project(args.repo.expanduser(), web=True, dynamic=args.vite is not None)
+        if args.vite is not None:
+            configure(project, args.vite)
+            check_runtime()
     except LabError as exc:
         parser.error(str(exc))
     lab = ProjectLab(project)
@@ -59,6 +69,8 @@ def main(argv=None):
         with ProjectServer(lab, decode) as server:
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
+            if lab.vite:
+                print(f"React · {lab.vite}  批准后将在浏览器中执行该项目的前端代码。", flush=True)
             print("按 Ctrl+C 退出，闲置 60 分钟后自动关闭。退出时保留任务分支和工作区。", flush=True)
             if not args.no_open:
                 webbrowser.open(server.origin + "/")

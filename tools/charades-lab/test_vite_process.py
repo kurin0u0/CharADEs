@@ -80,7 +80,7 @@ class ViteProcessTests(unittest.TestCase):
         runner = self.home / "runner.py"
         runner.write_text(RUNNER)
         self.enterContext(patch("project_vite.RUNNER", runner))
-        self.enterContext(patch("project_vite.shutil.which", return_value=sys.executable))
+        self.enterContext(patch("project_vite.check_runtime", return_value=sys.executable))
         self.enterContext(patch.dict(os.environ, NODE_OPTIONS="must-not-propagate"))
         self.cancel = threading.Event()
         project = Project(self.repo, self.home / "tasks", dynamic=True)

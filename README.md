@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-28 · 可以在同一页试用并继续口述（Astra）
+
+[React.command](tools/charades-lab/React.command) 接入真实项目控制台。选组件和 CSS，批准后在独立 worktree 启动 Vite。页面可点击、可切窄屏，再次批准后热更新。检查累计 Diff 和运行效果，满意后提交。准备依赖及其他仓库的用法见[工具说明](tools/charades-lab/README.md)。
+
 ## 2026-12-28 · 在 worktree 里运行 React 清单（Astra）
 
 [试用清单](examples/checklist/)是一个 React/Vite 项目。新增的运行器会在整轮写入核验后再通知 Vite 热更新。可按[本地回归说明](tools/charades-lab/README.md)试跑组件、样式和交互。此单先验证运行器，口述入口仍保持原行为。

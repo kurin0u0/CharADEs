@@ -28,6 +28,17 @@ PUBLISH_TIMEOUT = 1.5
 LOOPBACK = rb"http://127\.0\.0\.1:([1-9][0-9]{0,4})"
 
 
+def check_runtime():
+    node = shutil.which("node", path=os.defpath + ":/opt/homebrew/bin:/usr/local/bin")
+    require(node, "Vite 预览需要 Node.js。")
+    for package in ("vite", "@vitejs/plugin-react", "react", "react-dom"):
+        require(
+            (RUNNER.parent / "node_modules" / package / "package.json").is_file(),
+            "请先在 tools/charades-lab 运行 npm ci --prefix vite --ignore-scripts。",
+        )
+    return node
+
+
 @checked
 def configure(project, directory):
     """Narrow the existing Git allowlist before exposing any choices to the UI."""
@@ -152,9 +163,7 @@ class Vite:
             edits[local] = text
         _validate_sources(self.root, files, edits)
         payload = {"files": files, "changes": edits, "origin": self.origin}
-        node = shutil.which("node", path=os.defpath + ":/opt/homebrew/bin:/usr/local/bin")
-        require(node, "Vite 预览需要 Node.js。")
-        args = [node, str(RUNNER)]
+        args = [check_runtime(), str(RUNNER)]
         # Keep compiler scratch files out of both Git trees and the serving process's cache.
         temp = Path(tempfile.mkdtemp(dir=self.task.path.parent))
         try:

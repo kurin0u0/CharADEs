@@ -23,6 +23,7 @@ FILES = {
 
 class LocalServer(LoopbackServer):
     daemon_threads = False
+    touch_on_state = True
 
     def __init__(self, lab, handler=None):
         super().__init__(handler or Handler)
@@ -89,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/state":
             if self.private_state and not self.valid_token():
                 return self.reply(403, {"error": "请刷新页面。"})
-            self.server.touched = time.monotonic()
+            if self.server.touch_on_state:
+                self.server.touched = time.monotonic()
             return self.reply(200, self.server.lab.state())
         if self.path not in self.files:
             return self.reply(404, {"error": "无此资源。"})

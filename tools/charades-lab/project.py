@@ -12,6 +12,7 @@ import time
 from project_git import validate_selection
 from project_model import draft, edit, validate_spec
 from project_preview import render_preview
+from project_vite import Vite
 from provider import Cancelled, ExitUnconfirmed, LabError
 
 DRAFTS = ("IDLE", "TRANSCRIBED", "AWAITING_APPROVAL")
@@ -54,6 +55,10 @@ class ProjectLab:
     def __init__(self, project):
         self.project = project
         self.lock = threading.RLock()
+        self.vite = vars(project).get("vite", "")
+        self.origin = ""
+        self.closing = threading.Event()
+        self.monitor = None
         self.decoding = False
         self.revision = 1
         self.style_nonce = secrets.token_hex(16)
@@ -66,6 +71,8 @@ class ProjectLab:
 
     def _reset(self):
         self.iteration = 0
+        self.runtime = None
+        self.lost = False
         self.preview = ""
         self.applied = None
         self.phase = "IDLE"
@@ -88,8 +95,10 @@ class ProjectLab:
         self.events.append({"message": message, "ms": round(1000 * (time.monotonic() - self.epoch))})
 
     def _actions(self):
-        if self.keep:
+        if self.keep or self.closing.is_set() or self._offline():
             return []
+        if self.lost:
+            return ["discard"] if self.task and self.task.can_discard and not self.decoding else []
         if self.phase in DRAFTS:
             if self.decoding:
                 return []
@@ -124,8 +133,16 @@ class ProjectLab:
         with self.lock:
             actions = self._actions()
             task = self.task if self.phase != "ROLLED_BACK" else None
+            live = {}
+            if self.vite:
+                url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
+                pending = bool(self.iteration and self.runtime and not url and not self.keep)
+                live = {"vite": self.vite, "dev_url": url, "dev_pending": pending}
+                if pending:
+                    actions = []
             return copy.deepcopy(
                 {
+                    **live,
                     "repo": str(self.project.root),
                     "base": self.project.base,
                     "files": self.project.files,
@@ -153,7 +170,13 @@ class ProjectLab:
             )
 
     def _listening(self, revision):
-        if type(revision) is not int or revision != self.revision or self.phase != "LISTENING":
+        if (
+            type(revision) is not int
+            or revision != self.revision
+            or self.phase != "LISTENING"
+            or self._offline()
+            or self.closing.is_set()
+        ):
             raise LabError("本次口述已过期。")
 
     def recognize(self, revision, pcm, decode):
@@ -241,11 +264,14 @@ class ProjectLab:
                 self.phase = "PREVIEW_ALIGN"
                 self._emit("已撤销未应用的反馈，返回上次成功预览。")
             elif kind == "commit":
+                self._stop_preview(require_live=True)
                 self.commit = self.task.commit()
                 self.phase = "COMMITTED"
                 self._emit("已提交到独立任务分支，源分支不变。")
             else:
+                self._stop_preview()
                 self.task.discard()
+                self.lost = False
                 self.diff = self.preview = self.error = ""
                 self.iteration = 0
                 self.applied = None
@@ -253,6 +279,7 @@ class ProjectLab:
                 self._emit("已丢弃本轮任务。")
         except Exception:  # noqa: BLE001 - no recovery after an uncertain Git result
             self.keep = True
+            self._retire_preview()
             self.phase = "FAILED"
             self.error = "无法确认恢复、提交或清理结果，请保留并检查任务目录。"
             self._emit(self.error)
@@ -275,6 +302,8 @@ class ProjectLab:
             self.error = "后台服务未能启动。"
 
     def _checkpoint(self):
+        if self._offline():
+            raise LabError("Vite 预览服务已退出。")
         if self.cancel.is_set():
             raise Cancelled()
 
@@ -301,6 +330,17 @@ class ProjectLab:
         return task.start()
 
     def _prepare(self, source, changes):
+        if self.vite:
+            with self.lock:
+                self._checkpoint()
+                if self.runtime is None:
+                    self.runtime = Vite(self.task, self.origin)
+                self._emit("正在编译并核对 React 模块。")
+            self.task.current()
+            self.runtime.prepare(
+                {self.scope: changes} if len(self.selected) == 1 else changes, self.cancel
+            )
+            return ""
         if len(self.selected) == 1:
             syntax(self.scope, changes)
             sources = {self.scope: changes}
@@ -333,7 +373,16 @@ class ProjectLab:
                     self.phase = "AWAITING_APPROVAL"
                     self._emit("请补充需求。" if spec["question"] else "请核对 Spec。")
                 else:
-                    self.diff = self.task.apply(changes)
+                    if self.runtime:
+                        if not self.iteration:
+                            monitor = threading.Thread(
+                                target=self._watch, args=(self.runtime,), daemon=True
+                            )
+                            monitor.start()
+                            self.monitor = monitor
+                        self.diff = self.task.apply(changes, publish=self.runtime.publish)
+                    else:
+                        self.diff = self.task.apply(changes)
                     self.preview = preview
                     self.applied = self.spec
                     self.iteration += 1
@@ -350,6 +399,13 @@ class ProjectLab:
                     or isinstance(exc, ExitUnconfirmed)
                     or (self.task is not None and not self.task.can_discard)
                 )
+                if self._offline():
+                    self._service_lost()
+                elif self.keep or not self.iteration:
+                    self._retire_preview()
+                if self.lost:
+                    self._complete(stage, usage)
+                    return
                 if not self.keep and (isinstance(exc, Cancelled) or self.cancel.is_set()):
                     self.phase = "CANCELLED"
                     self._emit("任务已停止。")
@@ -361,6 +417,54 @@ class ProjectLab:
                     self._emit(self.error)
                 self._complete(stage, usage)
 
+    def _offline(self):
+        return bool(self.iteration and self.runtime and not self.runtime.running)
+
+    def _stop_preview(self, *, require_live=False):
+        if require_live and self.vite and not (self.runtime and self.runtime.url):
+            raise LabError("预览已停止。")
+        if self.runtime:
+            self.runtime.close()
+            self.runtime = None
+
+    def _retire_preview(self):
+        try:
+            self._stop_preview()
+        except Exception:  # noqa: BLE001 - An unconfirmed exit must not permit another Git action.
+            self.keep = True
+
+    def _service_lost(self):
+        # No running worker may publish or restore an earlier card after this point.
+        self.lost = True
+        self._retire_preview()
+        if not self.keep:
+            try:
+                self._current()
+            except Exception:  # noqa: BLE001 - Preserve the worktree on any verification failure.
+                self.keep = True
+        self.phase = "FAILED"
+        self.error = (
+            "Vite 已退出，已冻结任务，请保留现场。"
+            if self.keep
+            else "Vite 已退出，请检查工作区或丢弃任务。"
+        )
+        self._emit(self.error)
+
+    def _watch(self, runtime):
+        # A stale monitor can never act on a replacement task. Reads of /state are passive.
+        while not self.closing.wait(0.15):
+            with self.lock:
+                if self.runtime is not runtime or self.keep or self.closing.is_set():
+                    return
+                if runtime.running:
+                    continue
+                self.cancel.set()
+                if self.phase in RUNNING or self.phase == "STOPPING":
+                    return  # The worker rechecks service health before publication and on failure.
+                self._service_lost()
+                self.revision += 1
+                return
+
     def _complete(self, stage, usage):
         self.elapsed = self._elapsed()
         self.started = None
@@ -370,7 +474,12 @@ class ProjectLab:
     def close(self):
         # Closing the service is never consent to remove a real branch or worktree.
         with self.lock:
+            self.closing.set()
             self.cancel.set()
             worker = self.worker
         if worker:
             worker.join()
+        if self.monitor:
+            self.monitor.join()
+        with self.lock:
+            self._stop_preview()

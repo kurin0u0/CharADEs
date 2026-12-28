@@ -15,3 +15,9 @@
 #17 复查。修复前在临时目录重现选择范围外的 CSS 被间接读取、额外文件写入仍获回执、退出未知时仍写回旧内容。新增对间接样式引用、服务端依赖入口、react-dom 的实际导入、候选与写入集合相等以及 ExitUnconfirmed 后保留现场的回归。
 
 编译进程退出未知的回归在修复前仍可丢弃任务。修复后再次预检、提交和丢弃均被禁止。扩展样式、HTML 资源、模块调用及本地模块入口检查，重新验证真实 HMR。
+
+## #18 · 可以在同一页试用并继续口述
+
+工具目录执行 `python3 -B -m unittest -q test_vite_process test_vite_flow test_project_http` 和 `NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs`。临时 Git 与真实 Vite、HTTP、Chrome 下脚本化语音和模型回执。首次批准前无任务和端口，再次批准前无新写入。勾选并筛选后修改 JSX 和 CSS，观察同页标记、HMR、状态、窄屏、计算样式和新交互。核对累计 Diff、唯一提交、原仓库、缓存与端口。另用 iteration_check.cjs 和 project_check.cjs 回归静态入口。
+
+覆盖无工具链、被动轮询、停止及恢复、无效候选、丢失服务时的旧按钮、迟到识别和推理、退出结果未知与外部修改。服务丢失时关闭操作，能证明现场一致且已退出时只允许丢弃。真实推理和真人试用分开记录。
