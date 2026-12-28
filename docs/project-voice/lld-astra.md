@@ -1,7 +1,36 @@
 # 真实项目模式 LLD
 
-- ProjectLab 持有 revision、锁、取消事件、阶段、转写、当前和上一份 Spec、任务句柄及各阶段用量。IDLE → LISTENING → 核对原文 → SPEC_DRAFTING → AWAITING_APPROVAL → EXECUTING → PREVIEW_ALIGN → COMMITTED 或 ROLLED_BACK。取消、失败另列。长操作交给后台线程，返回时复核取消和版本。录音和改选立即废止旧批准资格。
+- ProjectLab 持有 revision、锁、取消事件、阶段、转写、当前和上一份 Spec、任务句柄及各阶段用量。IDLE → LISTENING → TRANSCRIBED → SPEC_DRAFTING → AWAITING_APPROVAL → EXECUTING → PREVIEW_ALIGN → COMMITTED 或 ROLLED_BACK。[下表](#操作和阶段)定义全部合法操作。长操作交给后台线程，返回时复核取消和版本。录音和改选立即废止旧批准资格。
 - 自由文本有长度上限。模型返回固定字段 goal、behavior、non_goals、acceptance、question，scope 由本地补上。question 非空或没有可执行的验收条件都不能批准。修订使用上一版及新转写，保留未涉及的约束，展示差异。模型输出仅按结构解析，拒绝重复键、多余字段、非法事件和工具调用。
 - 选择器从当前 HEAD 枚举有限大小的已跟踪普通源码。排除链接、隐藏路径、敏感或数据目录及异常路径。固定仓库、分支、完整 HEAD、所选文件及其原文。approve 必须命中当前 revision，复核源工作区后才创建唯一任务路径和分支。
 - 编码模型只返回原文和替换内容的列表。原文必须非空、唯一且不重叠，限制大小。应用前复核任务归属，原子替换一个普通文件。验证 Git 只出现预期字节和路径，做语法、git diff --check 检查，展示完整 Diff。确认提交前复查原分支和任务，再核对提交树与父节点。提交异常保留现场，不重试。
 - 丢弃前确认分支、worktree、HEAD、index、工作区与本轮预期一致。出现额外文件、外部变动、子进程状态未知或提交结果不明即保留。不执行全仓 reset 或 clean。关服不会擅自丢弃真实任务。无数据库和迁移。
+
+## 操作和阶段
+
+草稿阶段集合 D 包含 IDLE、TRANSCRIBED（核对原文）和 AWAITING_APPROVAL。每次成功的写请求、识别完成及异步终态均推进 revision。未列出的动作、旧版本、字段不匹配返回 409 且不改变状态。状态读取不推进版本。
+
+| 动作 | 起点 | 结果 |
+| --- | --- | --- |
+| select | D | 清空转写和全部草稿，换文件回 IDLE |
+| listen | D，已选文件且无解码进行 | LISTENING。旧 Spec 只能作为下次修订上下文，立即失去批准资格 |
+| cancel | LISTENING | IDLE，清空转写，保留修订上下文但旧 Spec 不可批准。迟到的解码返回 409 |
+| /speech | LISTENING，单次独占 | 非空转写 → TRANSCRIBED，失败或空白 → IDLE 并提示重说 |
+| draft | TRANSCRIBED | SPEC_DRAFTING → AWAITING_APPROVAL，含 question 的卡片只能修订、改选或重置 |
+| approve | AWAITING_APPROVAL，完整、无待答问题 | EXECUTING → PREVIEW_ALIGN |
+| stop | SPEC_DRAFTING 或 EXECUTING | STOPPING → CANCELLED。停止生成时不恢复旧版批准资格。停止编码时保留已有 worktree |
+| commit | PREVIEW_ALIGN | 通过复核才进 COMMITTED，保留本地任务分支和 worktree |
+| discard | PREVIEW_ALIGN、FAILED 或 CANCELLED，且有可安全清理的任务 | 清理成功 → ROLLED_BACK。失败保留现场并阻止重试 |
+| reset | D、COMMITTED、ROLLED_BACK，以及无任务且确认退出的 FAILED 或 CANCELLED | 保留文件选择，清空当前会话回 IDLE。已提交的成果不变 |
+
+生成、执行、停止或交付过程中出错进入 FAILED。未确认退出或提交结果不明时禁止 reset 和 discard。已开始的 commit 和 discard 串行执行，不允许中途取消。IDLE 中即使展示上版上下文也不能批准，必须重新转写并生成新版。
+
+## 文件与授权边界
+
+唯一工作目录根设在仓库外的 `~/Library/Application Support/CharADEs/worktrees/`，以随机子目录和独立 `feat/voice-<随机值>-astra` 分支执行，拒绝嵌入源目录。禁止选择路径中的链接、点开头的组件、data、recordings、traces、node_modules、vendor、dist、build 或名称中含 secret、credential、password、token、private_key 的文件。只列出 Git 100644 模式的 .py、.js、.mjs、.cjs 常规文件，路径最多 180 个 ASCII 字符，基线 1–65536 字节，UTF-8 文本且不含 NUL。文件名规则不构成脱敏保证，用户需确认有权共享文件。
+
+转写去首尾空白后 1–500 字符。模型返回五个字符串，每项不超过 600 字符。只有 question 为空、goal / behavior / non_goals / acceptance 去空白后均非空、scope 匹配当前选择、revision 一致且基线未变时才能执行。模型缺信息时应返回明确问题。一次最多 8 处替换，结果非空且不超过 65536 字节。模型不指定路径、引用、命令或提交操作。
+
+枚举最多 500 个候选路径，实际选择后、分享源码前验证字节。源基线用 Git status --porcelain --untracked-files=all 判定，允许 ignored 缓存。任务额外检查 ignored 和手工新增内容。Python 用隔离解释器的 compile 或 ast.parse，JavaScript 用 node --check 的标准输入，缺失检查器则失败。提交成功后保留分支与仓外 worktree，关服仍保留。
+
+draft 与 approve 各只启动一次推理。仅向 CLI 传 HOME、PATH、LC_ALL，检查 ChatGPT 登录（5 秒），强制 chatgpt、只读、禁工具、搜索、插件、子任务和记忆。在空临时目录运行，联网仅用于正常的订阅服务通信。每阶段最长 60 秒，超时终止进程组。禁 API key、自动重试、充值和模拟回退。
