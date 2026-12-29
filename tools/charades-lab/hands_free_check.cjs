@@ -193,11 +193,14 @@ async function check(p, url, decoder) {
       constructor(...args) { super(...args); window.input = this.port; }
     };
     window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    window.spoken = [];
     Object.defineProperty(window, "speechSynthesis", {value:{
       getVoices: () => [{lang:"zh-CN",localService:true}],
       speak(line) {
         window.readWithMicPaused = !fixture.track.enabled;
+        window.spoken.push([line.text,window.readWithMicPaused]);
         line.onstart();
+        if (window.hangNext) { window.hangNext = false; return; }
         // The completed card is still being read when the first command arrives.
         if (line.text === "上限已更新。") window.reading = true;
         else line.onend();
@@ -239,6 +242,7 @@ async function check(p, url, decoder) {
   }
   const challenge = async (action, text) => {
     await see("rtVoiceAction", text);
+    const count = await p.evaluate(() => spoken.length);
     const {headers,events} = await say(text);
     assert.equal(headers["x-lab-voice"], "1");
     assert.equal(events.length, 1);
@@ -248,6 +252,13 @@ async function check(p, url, decoder) {
     await see("rtChallenge",text);
     const [digits] = (await el("rtChallenge").innerText()).match(/\d{4}/);
     assert(digits === events[0].code);
+    if (discover && await el("rtRead").isChecked()) {
+      assert.deepEqual(await p.evaluate(() => spoken.at(-1)),["请看屏幕，稍后复述。",true]);
+      await p.waitForFunction(() => fixture.track.enabled);
+      await see("rtVoiceAction","下一句复述完整口令");
+      assert(!await el("rtReplay").isVisible());
+      assert((await el("rtChallenge").innerText()).includes(digits));
+    } else assert.equal(await p.evaluate(() => spoken.length),count);
     return digits;
   };
   async function authorize(action, text, duringChallenge) {
@@ -275,6 +286,12 @@ async function check(p, url, decoder) {
     } else {
       assert.equal(res.status(), 200);
       assert(!JSON.stringify(await res.json()).includes(data.proof));
+      if (discover) {
+        const expected = action === "approve" ? "已开始编码。" : "正在准备预览。";
+        await p.waitForFunction(s => spoken.at(-1)[0] === s,expected);
+        assert.deepEqual(await p.evaluate(() => spoken.at(-1)),[expected,true]);
+        await p.waitForFunction(() => fixture.track.enabled);
+      }
     }
   }
 
@@ -360,6 +377,8 @@ async function check(p, url, decoder) {
     await see("rtVoiceAction","语音确认 · rev");
     assert.equal(await el("rtApproval").evaluate(node => getComputedStyle(node).position),"sticky");
     await see("rtModel","语音确认已开启");
+    await el("rtSpeaker").check();
+    await el("rtRead").uncheck();
   }
   const code = await challenge("approve","确认编码");
   const wrong = await ignored("确认编码" + ((Number(code[0])+1)%10) + code.slice(1));
@@ -371,6 +390,10 @@ async function check(p, url, decoder) {
   assert.equal(before.worktree,"");
   assert.equal(git("branch","--format=%(refname:short)"),"main");
 
+  if (discover) {
+    await el("rtRead").check();
+    await p.evaluate(() => { window.hangNext = true; });
+  }
   await authorize("approve","确认编码");
   await see("apiSource","limit:12");
   await see("candidateDiff","maxLength={12}");
@@ -455,6 +478,12 @@ async function check(p, url, decoder) {
   if (discover) assert.deepEqual(final.discovery.observed,[]);
   assert.deepEqual(actions,discover ? ["locate","clarify","clarify"] : ["locate","clarify"]);
   assert.deepEqual(confirmations,discover ? ["approve","run","approve","run","commit"] : ["approve","run","commit"]);
+  if (discover) {
+    const cues = await p.evaluate(() => spoken.map(([text]) => text));
+    assert.equal(cues.filter(line => line === "请看屏幕，稍后复述。").length,5);
+    assert(!cues.some(line => /确认|提交|[0-9]/.test(line)));
+    assert.equal(cues.at(-1),"请看屏幕，稍后复述。");
+  }
   assert.deepEqual(errors,[]);
   assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
 }

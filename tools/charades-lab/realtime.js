@@ -30,6 +30,7 @@ function setupRealtime({token, request, render, write, poll}) {
   // pre-roll, then wait out the speaker tail before accepting any new input.
   function resumeAfterPlayback(job) {
     if (job !== session || !job.protected || job.resumeTimer) return;
+    clearTimeout(job.cueTimer);
     job.resumeTimer = setTimeout(() => {
       if (!valid(job)) return;
       job.resumeTimer = null;
@@ -41,17 +42,21 @@ function setupRealtime({token, request, render, write, poll}) {
     replay.disabled = true;
   }
 
+  function pauseForSpeaker(job) {
+    job.start = null;
+    job.protected = true;
+    job.audio.pause(true);
+    level.value = 0;
+    db.textContent = "";
+    hint.textContent = "收音已暂停，可点「打断朗读」继续说。";
+  }
+
   function readAnswer(job, text, protect = external.checked) {
     job.answer = {text, revision:state.revision};
     job.speechError = false;
     if (protect) {
       clearChallenge(job);
-      job.start = null;
-      job.protected = true;
-      job.audio.pause(true);
-      level.value = 0;
-      db.textContent = "";
-      hint.textContent = "收音已暂停，可点「打断朗读」继续说。";
+      pauseForSpeaker(job);
     }
     progress.answer(text, ok => {
       if (session !== job) return;
@@ -377,6 +382,7 @@ function setupRealtime({token, request, render, write, poll}) {
   }
 
   function voiceInstruction(job) {
+    if (job.challenge && job.protected) return "请等收音恢复，再复述屏幕上的口令。";
     if (job.challenge) return "30 秒内，下一句复述完整口令，数字逐位读。";
     if (job.echo) return "疑似回声，语音确认已暂停。请戴耳机后重新勾选朗读回答。";
     if (job.protected || tts.recent) return "请等朗读结束并显示确认提示后再说口令。";
@@ -425,6 +431,26 @@ function setupRealtime({token, request, render, write, poll}) {
       start.challenge === job.challenge && (!start.challenge || performance.now() < start.challenge.until);
   }
 
+  // Only fixed cues. No approval data enters the answer, replay or TTS text.
+  function approvalCue(job, turn, stage) {
+    if (!valid(job) || !job.hands || !read.checked || !external.checked || job.echo ||
+        job.start !== turn.start || job.last !== turn.number || job.turn || job.pending ||
+        job.notes.length || job.submitting || blocked() || tts.active || !tts.available) return;
+    const text = stage === "prompt" ? "请看屏幕，稍后复述。" :
+      stage === "EXECUTING" ? "已开始编码。" :
+      stage === "RUNNING_PREVIEW" ? "正在准备预览。" : "";
+    if (!text) return;
+    pauseForSpeaker(job);
+    // A stalled synthesizer must not monopolize the 30 s challenge window.
+    job.cueTimer = setTimeout(() => {
+      if (session !== job || !job.protected || job.resumeTimer) return;
+      progress.silenceAnswer();
+      resumeAfterPlayback(job);
+    }, 4500);
+    progress.answer(text, () => resumeAfterPlayback(job));
+    render();
+  }
+
   function finishApproval(job, turn, receipt) {
     const pending = job.challenge;
     const displayed = pending && !challenge.hidden && pending.number+1 === turn.number;
@@ -438,12 +464,18 @@ function setupRealtime({token, request, render, write, poll}) {
       challenge.textContent = commands[receipt.action] + " " + receipt.code;
       challenge.hidden = false;
       reply.textContent = "请核对屏幕上的操作与数字。";
+      approvalCue(job, turn, "prompt");
     } else if (ok && receipt.control === "confirmed" && displayed && pending.action === receipt.action) {
       reply.textContent = "正在核对语音确认…";
       const voice = {session:job.sid, turn:turn.number, revision:turn.revision, proof:receipt.proof};
       write(receipt.action, {}, voice).then(success => {
-        if (job === session && job.last === turn.number)
-          reply.textContent = success ? "已收到确认。" : "未收到确认回执，请先核对当前状态，不会自动重试。";
+        if (job !== session || job.last !== turn.number) return;
+        reply.textContent = success ? "已收到确认。" : "未收到确认回执，请先核对当前状态，不会自动重试。";
+        if (success && state.revision === turn.revision + 1 &&
+            ((receipt.action === "approve" && state.phase === "EXECUTING") ||
+             (receipt.action === "run" && state.phase === "RUNNING_PREVIEW"))) {
+          approvalCue(job, turn, state.phase);
+        }
       });
     } else reply.textContent = "语音确认未通过，请核对当前状态后重新说出动作。";
   }
@@ -486,6 +518,7 @@ function setupRealtime({token, request, render, write, poll}) {
     message = reason;
     clearInterval(job.timer);
     clearTimeout(job.resumeTimer);
+    clearTimeout(job.cueTimer);
     clearTimeout(job.stopProbe);
     interrupt(job);
     job.stream?.discard();
