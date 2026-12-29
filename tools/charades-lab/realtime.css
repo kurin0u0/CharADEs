@@ -1,0 +1,39 @@
+#rtPanel {
+  --accent: #13594c;
+  margin: 0 0 18px; border: 1px solid #9bb7ac; border-radius: 10px;
+  padding: 13px 17px; background: #f2f7f2; color: #18483d; font-size: .88rem;
+}
+#rtPanel:not([data-status=off]) { position: sticky; top: 5px; z-index: 4; box-shadow: 0 5px 20px #253f3317 }
+#rtPanel button {
+  padding: 7px 12px; border: 1px solid #abbfb4; background: #fff;
+  color: var(--accent); border-radius: 6px; font-size: .88rem; font-weight: 600;
+}
+#rtPanel button:enabled:hover { border-color: currentColor }
+#rtPanel :is(#rtStart,#rtConfirm,#rtUse) { color: white; background: var(--accent); border-color: var(--accent) }
+#rtPanel :is(#rtEnd,#rtStop) { color: var(--red) }
+#rtStatus { font-size: 1rem; display: inline-flex; align-items: center; gap: 10px }
+#rtStatus::before { content: ""; width: 9px; height: 9px; background: var(--accent); border-radius: 50% }
+#rtPanel:not([data-status=off]) #rtStatus::before { background: var(--red); box-shadow: 0 0 0 4px #bc38211a }
+.rt-bar,#rtFoot,.rt-body,#rtSaved { display: flex; gap: 10px; align-items: center; flex-wrap: wrap }
+#rtModel { margin-right: auto; font-size: .8rem }
+#rtConsent,#rtUndoHint { line-height: 1.65; margin-top: 8px }
+.rt-body { flex-wrap: nowrap; height: 83px; margin: 7px 0 }
+#rtFrame { width: 106px; max-height: 78px; object-fit: contain; border-radius: 4px }
+#rtFrame[width="0"] { display: none }
+.rt-text { flex: 1; min-width: 0; max-height: 100%; overflow: auto; overflow-wrap: anywhere }
+#rtHeard { color: #506d64 }
+#rtReply { color: var(--ink); font-size: 1.02rem; line-height: 1.48; white-space: pre-wrap }
+#rtFoot { font-size: .8rem; justify-content: space-between; color: #486459; min-height: 1.3em }
+#rtSaved,#rtUndoPanel { margin-top: 9px; padding-top: 9px; border-top: 1px solid #c6d6ce }
+#rtSaved span { max-height: 4em; overflow: auto; flex: 1; min-width: 140px; overflow-wrap: anywhere }
+#rtUndoPanel button { margin: 8px 8px 0 0 }
+#rtPanel:not([hidden]) ~ #workspace :is(#stage,#note,#card,#candidateTitle) { scroll-margin-top: 254px }
+@media (max-width: 660px) {
+  #rtPanel { padding: 9px }
+  .rt-bar { gap: 6px }
+  #rtPanel button { padding: 6px 8px }
+  #rtFrame { width: 58px }
+  #rtModel { order: 3; width: 100% }
+  #rtTime { margin-right: auto }
+  .rt-body { height: 100px }
+}

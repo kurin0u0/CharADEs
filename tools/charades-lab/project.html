@@ -8,11 +8,13 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/project.css">
   <link rel="stylesheet" href="/dialogue.css">
+  <link rel="stylesheet" href="/realtime.css">
   <script defer src="/recorder.js"></script>
   <script defer src="/visual.js"></script>
   <script defer src="/dialogue_audio.js"></script>
   <script defer src="/dialogue_frame.js"></script>
   <script defer src="/dialogue.js"></script>
+  <script defer src="/realtime.js"></script>
   <script defer src="/project.js"></script>
 </head>
 <body>
@@ -52,6 +54,34 @@
           <small id="talkContext"></small>
           <small id="dialogueLatency" class="mono"></small>
         </div>
+      </div>
+    </section>
+    <section id="rtPanel" aria-label="看图对话" data-status="off" hidden>
+      <div class="rt-bar">
+        <strong id="rtStatus" role="status">看图对话</strong>
+        <span id="rtTime" class="mono"></span>
+        <span id="rtModel"></span>
+        <button id="rtStart" aria-describedby="rtConsent">开启看图对话</button>
+        <button id="rtStop" hidden>停止后台任务</button>
+        <button id="rtEnd" hidden>结束对话</button>
+      </div>
+      <p id="rtConsent"></p>
+      <div class="rt-body" hidden id="rtBody">
+        <canvas id="rtFrame" width="0" height="0" aria-label="这一句使用的画面"></canvas>
+        <div class="rt-text">
+          <div id="rtHeard" dir="auto"></div>
+          <div id="rtReply" dir="auto" aria-live="polite"></div>
+        </div>
+        <button id="rtNote" hidden>用这句起草</button>
+      </div>
+      <div id="rtFoot" hidden>
+        <span id="rtLatency"></span>
+        <span id="rtScope"></span>
+      </div>
+      <div id="rtSaved" hidden><span></span><button id="rtUse">带回需求</button><button id="rtForget">取消保留</button></div>
+      <div id="rtUndoPanel" hidden role="group" aria-label="确认回滚">
+        <p id="rtUndoHint"></p>
+        <button id="rtConfirm">确认回退一版</button><button id="rtDismiss">取消</button>
       </div>
     </section>
     <div id="workspace" hidden>
@@ -147,6 +177,7 @@
             <button id="reject" hidden>拒绝候选</button>
             <button id="run" class="primary" aria-describedby="impact note" hidden>批准写入并运行</button>
             <button id="stop" class="primary">停止任务</button>
+            <button id="undo" hidden>回退一版</button>
             <button id="discard">丢弃整个任务</button>
             <button id="commit" class="primary">确认提交</button>
           </div>

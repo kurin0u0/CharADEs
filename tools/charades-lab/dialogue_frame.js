@@ -22,7 +22,7 @@ function dialogueFocus(frame, origin) {
   });
 }
 
-function openDialogueFrame({stage, frame, canvas, onLost}) {
+function openDialogueFrame({stage, frame, canvas, onLost, pixelsOnly=false}) {
   const src = frame.src, preview = frame.contentWindow;
   const video = document.createElement("video");
   video.muted = true;
@@ -127,13 +127,13 @@ function openDialogueFrame({stage, frame, canvas, onLost}) {
     const current = version;
     try {
       if (!valid() || pending !== undefined) throw new Error("预览未就绪。");
-      const [focus] = await Promise.all([dialogueFocus(frame, new URL(src).origin),
+      const [focus] = await Promise.all([pixelsOnly ? null : dialogueFocus(frame, new URL(src).origin),
         limited(new Promise(resolve => {
           pending = video.requestVideoFrameCallback(() => { pending = undefined; resolve(); });
         }), 750)]);
       const {videoWidth:w, videoHeight:h} = video;
       if (current !== version || !valid() || !w || !h) throw new Error("预览已失效。");
-      const scale = Math.min(1,640 / Math.max(w,h));
+      const scale = Math.min(1,(pixelsOnly ? 480 : 640) / Math.max(w,h));
       canvas.width = Math.max(1,Math.round(w * scale));
       canvas.height = Math.max(1,Math.round(h * scale));
       canvas.getContext("2d", {alpha:false}).drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -144,5 +144,5 @@ function openDialogueFrame({stage, frame, canvas, onLost}) {
     }
   }
   const ready = start().catch(error => { lost(); throw error; });
-  return {ready, pause, capture, close};
+  return {ready, pause, capture, close, visible};
 }

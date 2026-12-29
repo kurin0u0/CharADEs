@@ -1,5 +1,34 @@
 # CharADEs 本地执行实验
 
+## 让视觉模型看预览，边编码边聊
+
+在下面的操作中，预览项目仍须是可信的本机开发环境。先按下文准备 SenseVoice、Node.js 和前端依赖。实时模式从第一版成功的预览开始，首版需求和后续编码仍走原有 Codex 确认流程，可能消耗订阅额度。
+
+### 本机模型
+
+Apple Silicon Mac 在本目录运行以下命令。首次安装会从 [Qwen](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) 和 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13792) 下载约 1.55 GB 已固定版本的文件并校验到用户的 Application Support 目录。再次运行只核对已有内容。启动时不会下载，也不会自动切到外部服务。
+
+```bash
+python3.13 -B setup_vision.py
+./Project.command --repo "/path/to/nodefun" --stack client --edit-api server/src/index.ts --realtime local
+```
+
+也可使用原有的 `--vite .` 项目。运行时用独立的 llama-server 进程与私有 Unix socket。macOS 必须提供 sandbox-exec，进程禁止 IP 联网。保持终端打开，按 Ctrl+C 停止。仅在本机识别、推理和播报；用户另行确认的 Spec 起草和编码仍使用 Codex。
+
+### 在 Chrome 里使用
+
+1. 选文件，口述首版，核对并批准，联调项目还需核对候选再批准运行。在出现预览后点击「开启看图对话」。授权共享当前标签页和麦克风。请先取得相关人员同意并移除敏感内容。
+2. 操作预览并问“这里的主要按钮在哪儿”“这个布局对新用户友好吗”。系统识别每句最多 8 秒的语音，关联当下受限预览帧及最近三轮已完成的问答文字。预览滚出可见区域时仅用语音。插话立即停播并取消上轮输出。没有本机中文语音时显示文字。小模型可能误读小字、位置和颜色，请核对回答。
+3. 「用这句起草」只带回你刚说的文字，先核对，再点生成 Spec。编码时可以继续讨论，点「记下这句」保留一条口述，回到预览后可「带回需求」。对话本身不会修改代码、批准或提交。
+4. 说“现在什么进度”查询阶段。说“先停下”或点「停止后台任务」请求取消，等界面确认进程退出。点「结束对话」只退出看图对话。切换标签页、离线、撤权或五分钟到期也会结束对话并清除历史及未带回的笔记。
+5. 说“回滚”查看可用范围。未发布时可返回上版。第 2 版起可点「回退一版」并确认，恢复上次成功的源码、Spec 和 Diff。单次快照用后即清除。API 变化会重启进程，无法还原内存、数据库或外部副作用。整个任务的丢弃和最终提交仍分别操作。
+
+### 可选 OpenAI Realtime
+
+此模式与本机模式分开启动，默认关闭。使用有 API 权限和额度的项目，在运行 Project.command 的 SenseVoice 独立环境中安装 `websockets==17.3`，仅在启动进程中安全提供 `OPENAI_API_KEY`，将上例的 `--realtime local` 换为 `--realtime openai`。不要把密钥写入项目或命令参数。浏览器需单独确认外发和费用。
+
+每次断句后仅向 OpenAI 发送本句音频、转写、可见时的预览帧、至多三轮对话文字、阶段名及版号。每轮一次 WSS 连接，接收模型的流式文字，由本机播报。已发送的数据与产生的费用无法撤回。当前只验过离线协议及本机 WSS 模拟服务，真实 API 调用尚未验收。详见[接口边界](../../docs/03-specs/api/realtime-preview-api-astra.md)和[实测记录](../../docs/realtime-preview/tdd-astra.md)。`--dialogue` 与 `--realtime` 二选一。
+
 ## 边操作预览边说
 
 按下文准备本机语音环境、Chrome 和可信的 Vite 项目。在项目命令后加 `--dialogue`，默认关闭。例如在本目录运行

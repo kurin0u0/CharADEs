@@ -19,6 +19,7 @@
 
 - 节点文档：[realtime-preview](docs/realtime-preview/spec-astra.md)
 - 新增：实时视觉对话、并发停止与单步回滚契约（#28）。
+- 新增：本机 Qwen3-VL、可选 OpenAI Realtime 适配器、流式回答与插话、后台口述笔记和停止、单步回滚及 CI 回归（#29）。
 
 ## 2026-12-29 · 预览中的实时对话 · Astra
 

@@ -1,0 +1,252 @@
+"""Realtime handoff and one-step restore using disposable Git tasks. No external models."""
+
+import json
+import threading
+import unittest
+from unittest.mock import patch
+
+import project_vite
+import test_joint_edit
+import test_vite_flow
+from project import ProjectLab
+from project_git import git
+from provider import LabError
+
+
+class RealtimeTests(unittest.TestCase):
+    def vite_fixture(self, provider="local"):
+        f = test_vite_flow.ViteFlowTests()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        origin = f.lab.origin
+        f.lab = ProjectLab(f.project, realtime=provider)
+        f.lab.origin = origin
+        self.addCleanup(f.lab.close)
+        f.act("select", file=test_vite_flow.APP)
+        return f
+
+    def joint_fixture(self):
+        f = test_joint_edit.JointTests()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        origin = f.lab.origin
+        f.lab = ProjectLab(f.project, realtime="openai")
+        f.lab.origin = origin
+        self.addCleanup(f.lab.close)
+        f.action("select", files=[f.f.src, f.f.api])
+        return f
+
+    def test_disabled_and_first_preview_gates(self):
+        f = self.vite_fixture("")
+        state = f.first()
+        self.assertNotIn("realtime", state)
+        for kind, args in (("note", {"text": "修改按钮"}), ("undo", {})):
+            self.assertNotIn(kind, state["actions"])
+            with self.assertRaises(LabError):
+                f.act(kind, **args)
+        f.act("discard")
+
+    def test_note_is_explicit_and_does_not_approve_or_dispatch(self):
+        f = self.vite_fixture()
+        self.assertEqual(f.lab.state()["realtime"], "local")
+        with self.assertRaises(LabError):
+            f.act("note", text="开始")
+        first = f.first()
+        self.assertNotIn("undo", first["actions"])
+        self.assertNotIn("dialogue", first)
+        count = f.query.call_count
+        for args in (
+            {},
+            {"text": ""},
+            {"text": "   "},
+            {"text": "换行\n"},
+            {"text": "甲" * 501},
+            {"text": None},
+            {"text": "提交", "approve": True},
+            {"text": "过期", "revision": first["revision"] - 1},
+        ):
+            with self.subTest(args=args), self.assertRaises(LabError):
+                f.act("note", **args)
+        note = f.act("note", text="按钮改为办妥")
+        self.assertEqual(note["phase"], "TRANSCRIBED")
+        self.assertEqual(note["transcript"], "按钮改为办妥")
+        self.assertEqual(note["previous"], first["spec"])
+        self.assertIsNone(note["spec"])
+        self.assertEqual(f.query.call_count, count)
+        for action in ("approve", "undo", "commit"):
+            with self.assertRaises(LabError):
+                f.act(action)
+        f.query.return_value = test_vite_flow.CARD | {"behavior": note["transcript"]}, None
+        f.act("draft")
+        f.wait("AWAITING_APPROVAL")
+        payload = json.loads(f.query.call_args.args[0].splitlines()[-1])
+        self.assertEqual(payload["transcript"], note["transcript"])
+        self.assertEqual(payload["feedback"]["diff"], first["diff"])
+        second = f.edit("完成", "办妥")
+        self.assertIn("undo", second["actions"])
+        f.draft("改成已处理")
+        third = f.edit("办妥", "已处理")
+        self.assertNotEqual(third["spec"], second["spec"])
+        count = f.query.call_count
+        with self.assertRaises(LabError):
+            f.act("undo", revision=second["revision"])
+        with self.assertRaises(LabError):
+            f.act("undo", text="更改内容")
+        self.assertEqual(f.act("undo")["phase"], "RUNNING_PREVIEW")
+        restored = f.wait("PREVIEW_ALIGN")
+        self.assertGreater(restored["revision"], third["revision"])
+        self.assertNotIn("undo", restored["actions"])
+        for key in ("spec", "iteration", "diff", "branch", "worktree", "dev_url"):
+            self.assertEqual(restored[key], second[key])
+        self.assertEqual(f.query.call_count, count)
+        self.assertIn("办妥", f.lab.task.current())
+        with self.assertRaises(LabError):
+            f.act("undo")
+        result = f.act("commit")
+        self.assertEqual(result["phase"], "COMMITTED")
+        self.assertEqual(
+            git(f.repo, "diff", first["base"], result["commit"]).decode(), second["diff"]
+        )
+        f.project.check()
+
+    def two_versions(self):
+        f = self.joint_fixture()
+        f.propose()
+        first = f.publish()
+        f.propose("number:2", "number:3", ui="export default 3")
+        second = f.publish()
+        self.assertEqual(second["realtime"], "openai")
+        self.assertIn("undo", second["actions"])
+        return f, first, second
+
+    def test_joint_stop_after_staging_then_restore_both_sides(self):
+        f, first, second = self.two_versions()
+        runtime = f.lab.runtime
+        prepare = runtime.prepare
+        count = f.query.call_count
+        staged, release = threading.Event(), threading.Event()
+
+        def pause(changes, cancel):
+            prepare(changes, cancel)
+            staged.set()
+            release.wait(10)
+
+        with patch.object(runtime, "prepare", pause):
+            pending = f.action("undo")
+            try:
+                self.assertEqual(pending["actions"], ["stop"])
+                self.assertTrue(staged.wait(12))
+                self.assertTrue(runtime.staged)
+                for action in ("undo", "note", "commit", "discard"):
+                    with self.assertRaises(LabError):
+                        f.action(action)
+                f.action("stop")
+            finally:
+                release.set()
+            f.wait("CANCELLED")
+        self.assertFalse(runtime.staged)
+        resumed = f.action("resume")
+        self.assertEqual(resumed["diff"], second["diff"])
+        f.check_value(resumed, 3)
+        with self.assertRaises(LabError):
+            f.lab.action({"action": "undo", "revision": second["revision"]})
+        f.action("undo")
+        restored = f.wait("PREVIEW_ALIGN")
+        self.assertIs(f.lab.runtime, runtime)
+        for key in ("spec", "iteration", "diff", "branch", "worktree", "dev_url"):
+            self.assertEqual(restored[key], first[key])
+        self.assertEqual(f.query.call_count, count)
+        self.assertEqual((f.lab.task.path / f.f.src).read_text(), "export default 1\n")
+        self.assertIn("number:2", (f.lab.task.path / f.f.api).read_text())
+        self.assertNotIn("undo", restored["actions"])
+        f.check_value(restored, 2)
+        f.project.check()
+        f.action("discard")
+
+    def test_unconfirmed_api_switch_freezes_instead_of_retrying(self):
+        f, _, second = self.two_versions()
+        original = project_vite._exchange
+
+        def lose(proc, message, *args):
+            reply = original(proc, message, *args)
+            return b"unknown\n" if "publishApi" in message else reply
+
+        with patch("project_vite._exchange", lose):
+            f.action("undo")
+            failed = f.wait("FAILED")
+        self.assertEqual(failed["actions"], [])
+        self.assertEqual(failed["dev_url"], "")
+        self.assertEqual(failed["iteration"], second["iteration"])
+        self.assertTrue(f.lab.task.path.is_dir())
+        with self.assertRaises(LabError):
+            f.action("undo")
+
+    def test_drift_after_build_blocks_publication_and_preserves_manual_edits(self):
+        f, _, second = self.two_versions()
+        runtime = f.lab.runtime
+        prepare = runtime.prepare
+        target = f.lab.task.path / f.f.src
+
+        def modify(changes, cancel):
+            prepare(changes, cancel)
+            target.write_text("manual edit")
+
+        with patch.object(runtime, "prepare", modify):
+            f.action("undo")
+            failed = f.wait("FAILED")
+        self.assertEqual(failed["actions"], [])
+        self.assertEqual(failed["diff"], second["diff"])
+        self.assertEqual(target.read_text(), "manual edit")
+        self.assertIn("number:3", (f.lab.task.path / f.f.api).read_text())
+        f.project.check()
+
+    def test_changed_lock_freezes_and_close_cannot_retry_dependency_unlink(self):
+        f, _, _ = self.two_versions()
+        task = f.lab.task
+        lock = task.path / "apps/shop/package-lock.json"
+        lock.write_text("{}")
+        f.action("undo")
+        failed = f.wait("FAILED")
+        self.assertEqual(failed["actions"], [])
+        self.assertEqual(failed["dev_url"], "")
+        with patch.object(task, "unlink_stack") as unlink:
+            f.lab.close()
+            unlink.assert_not_called()
+        self.assertEqual(lock.read_text(), "{}")
+        self.assertTrue((task.path.parent / "node_modules").is_symlink())
+        self.assertIn("number:3", (task.path / f.f.api).read_text())
+
+    def test_inventory_and_dependency_changes_refuse_undo_before_build(self):
+        # Keep real git, stack verification and task writes. Skip Vite startup for each
+        # invalid tree so a call to prepare is observable and a test failure.
+        for mutation in ("added", "deleted", "renamed", "manifest", "deps", "index"):
+            with self.subTest(mutation=mutation), patch("project.Vite", autospec=True) as vite:
+                runtime = vite.return_value
+                runtime.running = True
+                runtime.url = "http://127.0.0.1:4242/"
+                f, _, second = self.two_versions()
+                runtime.prepare.reset_mock()
+                task = f.lab.task
+                view = task.path / f.f.src
+                if mutation == "added":
+                    (task.path / "new.txt").write_text("do not remove")
+                elif mutation == "deleted":
+                    view.unlink()
+                elif mutation == "renamed":
+                    view.rename(view.with_name("other.jsx"))
+                elif mutation == "manifest":
+                    (f.f.module / "package.json").write_text("{}")
+                elif mutation == "deps":
+                    f.f.deps.rename(f.f.deps.with_name("previous"))
+                    f.f.deps.mkdir()
+                else:
+                    git(task.path, "add", "--", f.f.src)
+                before = {p: p.read_bytes() for p in task.path.rglob("*") if p.is_file()}
+                f.action("undo")
+                failed = f.wait("FAILED")
+                runtime.prepare.assert_not_called()
+                self.assertEqual(failed["actions"], [])
+                self.assertEqual(failed["diff"], second["diff"])
+                self.assertEqual(
+                    before, {p: p.read_bytes() for p in task.path.rglob("*") if p.is_file()}
+                )

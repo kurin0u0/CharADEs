@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 
 from dialogue_spec import respond
 from project_git import validate_selection
@@ -19,6 +20,21 @@ from provider import Cancelled, ExitUnconfirmed, LabError
 
 DRAFTS = ("IDLE", "TRANSCRIBED", "AWAITING_APPROVAL")
 RUNNING = ("SPEC_DRAFTING", "EXECUTING", "RUNNING_PREVIEW")
+
+
+@dataclass(frozen=True)
+class PreviewSnapshot:
+    """One previously published selection, never supplied by the browser or a model."""
+
+    source: str | dict[str, str]
+    spec: dict[str, str]
+    diff: str
+    iteration: int
+
+    def changes(self, current):
+        if isinstance(self.source, str):
+            return self.source
+        return {name: text for name, text in self.source.items() if current[name] != text}
 
 
 def candidate_view(entry, source, changes):
@@ -75,12 +91,13 @@ def syntax(file, text):
 
 
 class ProjectLab:
-    def __init__(self, project, *, visual=False, dialogue=False):
+    def __init__(self, project, *, visual=False, dialogue=False, realtime=""):
         self.project = project
         self.visual = visual
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
+        self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
         self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
         self.origin = ""
@@ -98,6 +115,7 @@ class ProjectLab:
 
     def _reset(self):
         self.proposal = None
+        self.snapshot = None
         self.iteration = 0
         self.runtime = None
         self.lost = False
@@ -154,6 +172,10 @@ class ProjectLab:
             allowed = []
             if self.phase == "PREVIEW_ALIGN":
                 allowed.extend(("listen", "commit"))
+                if self.realtime and self.runtime and self.runtime.url and self.task.can_discard:
+                    allowed.append("note")
+                    if self.snapshot is not None:
+                        allowed.append("undo")
             elif self.iteration and self.task.can_discard:
                 allowed.append("resume")
             if self.task.can_discard:
@@ -170,6 +192,8 @@ class ProjectLab:
                 live["visual"] = True
             if self.dialogue:
                 live["dialogue"] = True
+            if self.realtime:
+                live["realtime"] = self.realtime
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
                 pending = bool(self.iteration and self.runtime and not url and not self.keep)
@@ -301,6 +325,8 @@ class ProjectLab:
             fields = {"action", "revision"}
             if kind == "select":
                 fields.add("files" if "files" in data else "file")
+            elif kind == "note":
+                fields.add("text")
             if (
                 not isinstance(kind, str)
                 or kind not in self._actions()
@@ -317,6 +343,19 @@ class ProjectLab:
                 self.selected = names.copy()
             elif kind == "reset":
                 self._reset()
+            elif kind == "note":
+                text = data["text"]
+                if (
+                    not isinstance(text, str)
+                    or not 1 <= len(text) <= 500
+                    or not text.isprintable()
+                    or not text.strip()
+                ):
+                    raise LabError("口述笔记需要 1–500 个可显示字符。")
+                self.previous, self.spec = self.applied, None
+                self.transcript, self.error = text.strip(), ""
+                self.phase = "TRANSCRIBED"
+                self._emit("已带回口述，请核对后生成 Spec。")
             elif kind == "listen":
                 self.previous = self.spec or self.previous
                 self.spec = None
@@ -339,6 +378,8 @@ class ProjectLab:
                 validate_spec(self.spec, self.scope)
                 proposal, self.proposal = self.proposal, None
                 self._launch("RUNNING_PREVIEW", proposal)
+            elif kind == "undo":
+                self._launch("RUNNING_PREVIEW", undo=self.snapshot)
             elif kind == "stop":
                 self.phase = "STOPPING"
                 self.cancel.set()
@@ -366,11 +407,13 @@ class ProjectLab:
             elif kind == "commit":
                 self._stop_preview(require_live=True)
                 self.commit = self.task.commit()
+                self.snapshot = None
                 self.phase = "COMMITTED"
                 self._emit("已提交到独立任务分支，源分支不变。")
             else:
                 self._stop_preview()
                 self.task.discard()
+                self.snapshot = None
                 self.lost = False
                 self.diff = self.preview = self.error = ""
                 self.iteration = 0
@@ -384,19 +427,21 @@ class ProjectLab:
             self.error = "无法确认恢复、提交或清理结果，请保留并检查任务目录。"
             self._emit(self.error)
 
-    def _launch(self, stage, proposal=None, *, image=None):
+    def _launch(self, stage, proposal=None, *, image=None, undo=None):
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
         self.cancel = threading.Event()
         if stage == "SPEC_DRAFTING":
             self._emit("正在整理预览反馈。" if self.iteration else "正在整理口述需求。")
+        elif undo is not None:
+            self._emit(f"正在核对工作区，准备恢复第 {undo.iteration} 版。")
         elif stage == "RUNNING_PREVIEW":
             self._emit("已批准运行，正在核对候选与工作区。")
         else:
             self._emit("已批准，正在核对工作区。" if self.iteration else "已批准，正在创建独立工作区。")
         try:
-            self.worker = threading.Thread(target=self._run, args=(stage, proposal, image))
+            self.worker = threading.Thread(target=self._run, args=(stage, proposal, image, undo))
             self.worker.start()
         except (RuntimeError, OSError):
             self.worker = self.started = None
@@ -458,12 +503,17 @@ class ProjectLab:
             sources = source | changes
         return render_preview(sources, self.style_nonce)
 
-    def _run(self, stage, proposal=None, image=None):
+    def _run(self, stage, proposal=None, image=None, undo=None):
         usage = None
         try:
             self._checkpoint()
             if stage == "SPEC_DRAFTING":
                 spec, usage = self._draft(image)
+            elif undo is not None:
+                source = self._current()
+                changes = undo.changes(source)
+                self._checkpoint()
+                preview = self._prepare(source, changes)
             elif stage == "RUNNING_PREVIEW":
                 original, changes, _ = proposal
                 source = self._current() if self.iteration else self.task.current()
@@ -498,6 +548,10 @@ class ProjectLab:
                     self.phase = "AWAITING_APPROVAL"
                     self._emit("请补充需求。" if spec["question"] else "请核对 Spec。")
                 else:
+                    # Save the complete selected source, not just the subset edited this turn.
+                    previous = None
+                    if self.realtime and self.iteration and undo is None:
+                        previous = PreviewSnapshot(source, self.applied, self.diff, self.iteration)
                     if self.runtime:
                         if not self.iteration:
                             monitor = threading.Thread(
@@ -509,8 +563,15 @@ class ProjectLab:
                     else:
                         self.diff = self.task.apply(changes)
                     self.preview = preview
+                    self.snapshot = previous
+                    if undo is not None:
+                        if self.diff != undo.diff:
+                            self.keep = True
+                            raise LabError("回滚结果与上版 Diff 不符，请保留现场。")
+                        self.spec, self.previous = undo.spec, None
+                        self.transcript = ""
                     self.applied = self.spec
-                    self.iteration += 1
+                    self.iteration = undo.iteration if undo is not None else self.iteration + 1
                     self.phase = "PREVIEW_ALIGN"
                     self._emit(f"第 {self.iteration} 版已准备好，请核对累计改动。")
                 self._complete(stage, usage)
@@ -562,6 +623,10 @@ class ProjectLab:
             self._stop_preview()
         except Exception:  # noqa: BLE001 - An unconfirmed exit must not permit another Git action.
             self.keep = True
+            # If only dependency unlink failed, preserve the unverified link. Closing the
+            # lab later must not retry a filesystem mutation on this frozen task.
+            if self.runtime and self.runtime.proc is None and self.runtime.home is None:
+                self.runtime = None
 
     def _service_lost(self):
         # No running worker may publish or restore an earlier card after this point.
@@ -614,4 +679,5 @@ class ProjectLab:
         if self.monitor:
             self.monitor.join()
         with self.lock:
+            self.snapshot = None
             self._stop_preview()

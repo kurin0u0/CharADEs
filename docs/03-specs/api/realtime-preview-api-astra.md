@@ -19,3 +19,11 @@
 | openai | 固定 OpenAI Realtime WSS 地址 | 与 local 相同，另含本句音频。需单独同意费用与外发 |
 
 其余仅固定模型参数、固定提示词及协议元数据。供应商认证只用于连接该服务，提示和输入中不得附带任何凭证。不附加文件名、路径、源码、Spec、Diff、CLI 输出、其他页面或系统声音。画面与口述自身可能暴露敏感内容，授权前须明确提醒。已有 Codex 起草和编码走独立确认及授权。
+
+## 请求和事件
+
+/state 的 realtime 字段取 local 或 openai。关闭时省略此字段。使用 application/json 的实时控制请求上限为 512 字节。open 只接收 revision 正整数及 provider，返回 session（48 位小写十六进制）。close 只接收 session，cancel 再附 turn 正整数。仅单活动会话，新起声取消原轮次。取消可早于同序号的媒体到达。
+
+turn 使用 application/octet-stream，单个 X-Lab-Session 以及十进制 X-Lab-Turn、X-Lab-Revision、X-Lab-Width 和 X-Lab-Height。先非空偶数字节的 PCM，后 width × height × 3 字节 RGB。没有可见帧时宽高均为 0。控制台取帧长边最多 480，服务端硬上限 640。模型仅接收本机重编码的 PNG。响应为 application/x-ndjson，依次呈现 heard、phase 和 iteration，然后是 control 或若干 delta，模型答复以 done 和 tokens 结束。空识别只返回 control=unclear。error 或缺少最终回执时不得重放。模型返回的文字只写入文本节点，无法产生控制事件。
+
+/action 增加 note 和 undo，均仅在稳定 PREVIEW_ALIGN 可用。note 只附 text（1–500 个可打印字符），进入 TRANSCRIBED 后由用户核对并发起草稿。undo 仅在快照可用时出现，不接收路径或文件内容。已有 stop 的版本门控不变。接口适配依据 [Realtime 事件](https://developers.openai.com/api/docs/guides/realtime-conversations)；仅 openai 模式会建立外部 WSS。
