@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-29 · 口述定位与语音审批 · Astra
+
+- 节点文档：[hands-free](docs/hands-free/spec-astra.md)
+- 新增：本机文件推荐、范围澄清、语音分步审批到本地提交的契约（#40）。
+
 ## 2026-12-29 · 对话式需求澄清 · Astra
 
 - 节点文档：[spec-conversation](docs/spec-conversation/spec-astra.md)

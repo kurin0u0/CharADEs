@@ -100,3 +100,8 @@
 
 - [Spec](spec-conversation/spec-astra.md) · [AC](spec-conversation/ac-astra.md) · [TDD](spec-conversation/tdd-astra.md) · [HLD](spec-conversation/hld-astra.md) · [LLD](spec-conversation/lld-astra.md)
 - [ADR 0013](adr/0013-spec-conversation-astra.md) · [API 说明](spec-conversation/api-astra.md) · [HTTP 契约](03-specs/api/spec-conversation-api-astra.md)
+
+## 口述定位与语音审批
+
+- [Spec](hands-free/spec-astra.md) · [AC](hands-free/ac-astra.md) · [TDD](hands-free/tdd-astra.md) · [HLD](hands-free/hld-astra.md) · [LLD](hands-free/lld-astra.md)
+- [ADR 0014](adr/0014-hands-free-astra.md) · [API 说明](hands-free/api-astra.md) · [HTTP 契约](03-specs/api/hands-free-api-astra.md)
