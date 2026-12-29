@@ -101,7 +101,12 @@ class Turn:
 class Room:
     """Own one browser grant. No decoding, model or socket I/O under the project lock."""
 
-    def __init__(self, lab, decode, model, *, captions=None):
+    def __init__(self, lab, decode, model, *, captions=None, relisten=None):
+        self.relisten = None
+        if relisten is not None:
+            from acoustic import Listener
+
+            self.relisten = Listener(relisten)
         self.lab, self.decode, self.model = lab, decode, model
         self.lock = threading.RLock()
         self.timer = self.turn = self.sid = self.task = self.scope = None
@@ -347,7 +352,27 @@ class Room:
                 raise LabError("请核对当前版本。")
             return self.lab.action({"action": action, "revision": revision})
 
-    def stream(self, context, pcm, frame, send, *, partial=False, notes=False):
+    def _note_result(self, turn, pcm, text, prefer):
+        event = {"done": True, "tokens": None}
+        if self.relisten is None or turn.challenge or self.lab.realtime != "local":
+            return event
+        self.check(turn)
+        with self.lab.lock:
+            if self.lab.revision != turn.revision:
+                raise Cancelled()
+            selected = tuple(self.lab.selected)
+        if not selected:
+            return event
+        suggestion = self.relisten.compare(pcm, text, turn.cancelled, prefer=prefer)
+        self.check(turn)
+        with self.lab.lock:
+            if self.lab.revision != turn.revision or tuple(self.lab.selected) != selected:
+                raise Cancelled()
+        if suggestion:
+            event["relisten"] = suggestion
+        return event
+
+    def stream(self, context, pcm, frame, send, *, partial=False, notes=False, prefer=False):
         turn, phase, version, history = context
         limit = threading.Timer(25, turn.cancel)
         limit.daemon = True
@@ -393,7 +418,7 @@ class Room:
                 send({"control": control, "status": PHASES[phase]})
                 return
             if notes:
-                send({"done": True, "tokens": None})
+                send(self._note_result(turn, pcm, text, prefer))
                 return
             image = encode_png(frame) if frame else None
             self.check(turn)
@@ -479,6 +504,9 @@ def handle(handler):
             notes = handler.headers.get_all("X-Lab-Notes", [])
             if notes and (not room.captions or not local or size or flags or notes != ["1"]):
                 raise ValueError
+            prefer = handler.headers.get_all("X-Lab-Prefer-ASR", [])
+            if prefer and (not notes or room.relisten is None or prefer != ["1"]):
+                raise ValueError
             voice = handler.headers.get_all("X-Lab-Voice", [])
             if voice and (not notes or voice != ["1"]):
                 raise ValueError
@@ -545,7 +573,7 @@ def handle(handler):
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        room.stream(context, body[:n], frame, send, partial=bool(flags), notes=bool(notes))
+        room.stream(context, body[:n], frame, send, partial=bool(flags), notes=bool(notes), prefer=bool(prefer))
     except Exception:  # noqa: BLE001 - do not expose provider errors to the browser
         # Never pass through transport status bodies, local paths or model diagnostics.
         room.cancel(sid, number)

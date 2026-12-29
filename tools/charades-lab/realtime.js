@@ -20,8 +20,15 @@ function setupRealtime({token, request, render, write, poll}) {
     ["approve", "commit", "run"].includes(action));
   const auto = el("rtAuto"), tips = el("rtTips"), manualTips = tips.textContent;
   const hands = el("rtHandsFree"), challenge = el("rtChallenge"), voiceHint = el("rtVoiceAction");
+  const prefer = el("rtPreferASR"), preference = el("rtPreferMode");
+  let preferOnce = false;
+  prefer.onclick = event => {
+    if (!event.isTrusted || preference.hidden || session) return event.preventDefault();
+    preferOnce = prefer.checked;
+  };
   const modes = [collect, auto, hands];
   for (const mode of modes) mode.onchange = () => {
+    preferOnce = false;
     if (mode.checked) for (const other of modes) if (other !== mode) other.checked = false;
     render();
   };
@@ -98,10 +105,13 @@ function setupRealtime({token, request, render, write, poll}) {
 
   // Labels describe a single ordinary final, never a caption or an approval.
   // Row identity distinguishes two utterances with exactly the same words.
-  function comparison(job, row = null, label = "", extra = "") {
+  function comparison(job, row = null, label = "", extra = "", second = "") {
+    if (!row || row !== job.displayed) job.relisten = null;
     job.displayed = row;
     job.displayRevision = label ? state.revision : null;
-    original.hidden = !row;
+    original.hidden = !row && !second;
+    el("rtSecond").hidden = !second;
+    el("rtRelisten").textContent = second;
     result.textContent = label || (row ? "待处理" : "");
     detail.textContent = extra;
   }
@@ -111,16 +121,33 @@ function setupRealtime({token, request, render, write, poll}) {
     if (state.phase !== "AWAITING_APPROVAL" || !card || state.transcript !== pending.text ||
         card.scope !== state.selected.join("\n") ||
         Object.keys(card).every(key => pending.before?.[key] === card[key])) {
-      comparison(job, pending.row, "未更新");
+      comparison(job, pending.row, "未更新", "", pending.second);
       return;
     }
     const value = card.question || card.behavior;
     // The regular reply often already contains the question or the behavior.
     comparison(job, pending.row, card.question ? "待补充" : "本机理解",
-      state.clarification.includes(value) ? "" : value);
+      state.clarification.includes(value) ? "" : value, pending.second);
   }
 
-  function record(job, text) {
+  function sameSelection(job, identity) {
+    return job.auto && identity.revision === state.revision && state.selected.length &&
+      identity.files === state.selected.join("\n") && draftAction(job) === "clarify";
+  }
+
+  function record(job, turn) {
+    const text = turn.note, second = turn.relisten;
+    if (second && !sameSelection(job, turn)) {
+      reply.textContent = "方案或文件已变化，本句未记入，请再说一次。";
+      return;
+    }
+    if (second?.decision === "repeat") {
+      if (job.pending || job.listening) return;
+      turn.repeat = "两次转写不一致，本句未记入。请再说一次，说明数字、单位或要保留的内容。";
+      comparison(job, null, "待重说", "", second.text);
+      reply.textContent = turn.repeat;
+      return;
+    }
     if (job.notes.length >= 12) {
       reply.textContent = "已满 12 句，这句未加入。请先整理或清空。";
       return;
@@ -134,6 +161,11 @@ function setupRealtime({token, request, render, write, poll}) {
     rows.scrollTop = rows.scrollHeight;
     job.notes.push({text, box, label});
     if (job.auto) comparison(job, job.notes.at(-1));
+    // Keep the original ledger intact. Only the next single automatic
+    // clarification can use this suggestion, never a retry or location.
+    if (second && job.notes.length === 1 && !job.pending && !job.listening && !job.held && allowed("clarify")) {
+      job.relisten = {revision:turn.revision, files:turn.files, text:second.text};
+    }
     reply.textContent = "已记下，请继续说。";
   }
 
@@ -141,6 +173,10 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtMode").hidden = !state.stream_notes || !!job;
     el("rtAutoMode").hidden = !state.stream_notes || !("clarification" in state) || !!job;
     el("rtHandsMode").hidden = !state.hands_free || !!job;
+    preference.hidden = !!job || !state.mandarin_relisten || !state.stream_notes ||
+      !(auto.checked && "clarification" in state || hands.checked && state.hands_free);
+    if (preference.hidden) preferOnce = false;
+    prefer.checked = preferOnce;
     panel.dataset.auto = String(!!job?.auto);
     el("rtLedger").hidden = !job?.notes;
     if (!job?.notes) return;
@@ -205,13 +241,28 @@ function setupRealtime({token, request, render, write, poll}) {
 
   async function submitNotes(job) {
     if (!job?.notes || !valid(job) || organize.disabled) return;
-    const notes = selected(job), text = notes.join("\n");
+    const notes = selected(job), action = draftAction(job);
     const row = job.displayed?.box.checked ? job.displayed : null;
     if (job.auto && (job.displayed !== row || job.displayRevision != null)) comparison(job, row);
-    const pending = job.submitting = {revision:state.revision, count:job.notes.length, text, row,
+    const candidate = job.relisten;
+    job.relisten = null;
+    let second = "";
+    if (candidate && row && job.notes.length === 1) {
+      if (!sameSelection(job, candidate)) {
+        job.notes.pop().label.remove();
+        comparison(job);
+        reply.textContent = "方案或文件已变化，本句未记入，请再说一次。";
+        render();
+        return;
+      }
+      second = candidate.text;
+      notes[0] = second;
+      comparison(job, row, "", "", second);
+    }
+    const pending = job.submitting = {revision:state.revision, count:job.notes.length, text:notes.join("\n"), row, second,
       before:state.spec};
     job.held = false;
-    pending.accepted = await write(draftAction(job), {notes});
+    pending.accepted = await write(action, {notes});
     if (!valid(job) || job.submitting !== pending) return;
     if (!pending.accepted) {
       job.held = true;
@@ -676,7 +727,7 @@ function setupRealtime({token, request, render, write, poll}) {
   async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
-    const take = {pcm, when, partial, revision:job.revision, version:job.version, start:job.start,
+    const take = {pcm, when, partial, revision:job.revision, files:job.files, version:job.version, start:job.start,
       number:job.stream?.finish() ?? ++job.sequence, overlaps:job.overlaps};
     if (job.notes && job.turn) {
       // Serialize final recognition without interrupting the next live caption.
@@ -711,10 +762,14 @@ function setupRealtime({token, request, render, write, poll}) {
         "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
       turn.sent = true;
       turn.authorized = !partial && pcm.byteLength <= 8*32000 && !!eligible(job, turn);
+      const usePreferred = job.preferASR && !partial && pcm.byteLength <= 12*32000 &&
+        !job.notes.length && !job.submitting && !job.challenge && !job.pending && !job.listening &&
+        allowed("clarify") && sameSelection(job, turn);
       const result = await fetch("/realtime/turn", {
         method:"POST", redirect:"error", signal:turn.abort.signal, body,
         headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
           ...(partial ? {"X-Lab-Partial":"1"} : job.notes ? {"X-Lab-Notes":"1"} : {}),
+          ...(usePreferred ? {"X-Lab-Prefer-ASR":"1"} : {}),
           ...(turn.authorized ? {"X-Lab-Voice":"1"} : {}),
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
@@ -797,6 +852,12 @@ function setupRealtime({token, request, render, write, poll}) {
             if (!data.done || !turn.transcribed) throw Error();
             complete = true;
             turn.note = heard.textContent;
+            if (job.auto && data.relisten != null) {
+              const {text, decision} = data.relisten;
+              if (typeof text !== "string" || !text.trim() || Array.from(text).length > 500 ||
+                  !["use","repeat"].includes(decision)) throw Error();
+              turn.relisten = data.relisten;
+            }
           } else if (typeof data.delta === "string") {
             if (!first) {
               first = Math.round(performance.now()-when);
@@ -819,7 +880,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (job.notes) {
         if (turn.note) {
           if (turn.possibleEcho || (!job.auto && turn.overlaps)) reply.textContent = "疑似回声，未记入需求。";
-          else record(job, turn.note);
+          else record(job, turn);
         }
         return;
       }
@@ -839,6 +900,7 @@ function setupRealtime({token, request, render, write, poll}) {
         if (session === job) {
           if (job.hands) finishApproval(job, turn, receipt);
           if (!job.stream) clearCaption();
+          if (turn.repeat) respond(job, turn.repeat);
           render();
           if (job.challenge) el("rtApproval").scrollIntoView({block:"nearest"});
           if (job.pending) {
@@ -868,6 +930,7 @@ function setupRealtime({token, request, render, write, poll}) {
       deadline:performance.now()+300000, last:0, sequence:0, opening:true};
     job.hands = !!(state.hands_free && state.stream_notes && hands.checked && button === mic);
     job.auto = job.hands || !!(state.stream_notes && auto.checked && button === mic && "clarification" in state);
+    job.preferASR = job.auto && preferOnce && prefer.checked && state.mandarin_relisten;
     if (state.stream_notes && (collect.checked || job.auto) && button === mic) job.notes = [];
     read.checked = job.auto || !job.notes;
     message = "";
@@ -971,6 +1034,7 @@ function setupRealtime({token, request, render, write, poll}) {
           job.listening = true;
           job.over = false;
           job.revision = state.revision;
+          if (job.auto) job.files = state.selected.join("\n");
           job.version = state.iteration;
           job.note = "";
           latency.textContent = scope.textContent = "";

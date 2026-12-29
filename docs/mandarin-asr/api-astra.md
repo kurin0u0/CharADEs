@@ -15,3 +15,7 @@
 ## 第二轮 · 可选普通口述证据
 
 启用 `--mandarin-relisten` 时，沿用请求和原始 `heard`，仅普通 `done` 可附加 `relisten`。结构和降级见[流式协议](../03-specs/api/stream-notes-api-astra.md)。现有控制、回执、权限及存储协议不变。自动澄清实际采用的文本仍按 `notes` 提交，`transcript` 与提交值一致，原话和复听的对照仅保留在当前临时界面。
+
+### 首选模式增量
+
+仅已启用本机复听时 `GET /state` 增加 `mandarin_relisten: true`。用户可显式选用流式协议中的单次 `X-Lab-Prefer-ASR`。既有事件结构、状态码和权限不变。
