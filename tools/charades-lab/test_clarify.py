@@ -146,7 +146,7 @@ class Intent(unittest.TestCase):
 
     def test_numbers_are_not_invented_or_left_in_unrelated_fields(self):
         q, text = self.patch("给任务加个长度限制", 行为="限制为20字", 验收="20字", 限制="20字")
-        self.assertEqual(text, ASK_LIMIT)
+        self.assertEqual(text, "任务" + ASK_LIMIT)
         self.assertNotIn("20", str(q))
         self.assertIn(ASK_LIMIT, json.loads(dialogue_payload(["十个字符"], q))["messages"][-1]["content"])
         first, _ = self.patch("十个字符", q)
@@ -456,6 +456,25 @@ class Intent(unittest.TestCase):
             for key in ("behavior", "acceptance"):
                 self.assertIn("右下角", new[key])
                 self.assertIn("剩余数", new[key])
+
+    def test_initial_bound_and_named_change_keep_the_subject(self):
+        question, _ = self.patch("给任务名称加个长度限制")
+        self.assertEqual(question["question"], "任务名称" + ASK_LIMIT)
+        first, _ = self.patch("十个字符", question)
+        self.assertEqual(first["behavior"], "任务名称最多十个字符")
+        last, _ = self.patch("任务名称改成十二个", first)
+        self.assertFalse(last["question"])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("任务名称最多十二个字符", last[key])
+            self.assertNotIn("十个字符", last[key])
+
+    def test_copy_answer_replaces_only_the_old_display_value(self):
+        old = dict(CARD, goal="任务页", behavior="标题显示任务；新增任务后显示剩余数",
+                   acceptance="标题为任务；剩余数加一", question="标题要改成什么？")
+        updated, _ = self.patch("工作台", old, 行为="标题显示工作台", 验收="标题为工作台")
+        self.assertEqual(updated["behavior"], "标题显示工作台；新增任务后显示剩余数")
+        self.assertEqual(updated["acceptance"], "标题为工作台；剩余数加一")
+        self.assertFalse(updated["question"])
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))

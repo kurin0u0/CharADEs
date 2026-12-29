@@ -66,8 +66,6 @@ FIELD_CHANGE = re.compile(
 
 
 def limit_question(raw, old):
-    if not old["goal"]:
-        return ASK_LIMIT  # the initial goal already records the subject
     name = re.fullmatch(
         rf"(?:请|再|另外|同时|也|帮我)*(?:给|为|把|限制)?({FIELD}?)(?:的|也)?(?:增加|加上|加个|加一个|设置|设个|加)?"
         r"(?:长度限制|字数上限|最大长度|字符上限|长度)",
@@ -309,10 +307,21 @@ def revise_clauses(raw, old, delta):
                 return dict(old)
             i = indices[0]
             extra = delta[key].rstrip("。")
-            if location and not re.search("角|边|侧|方|面|顶部|底部|中间|中央|居中|内|外|旁|左|右|上|下", raw):
+            if not location:
+                # A value answer replaces the identified property. Appending
+                # it could leave two conflicting labels on an approvable card.
+                pieces = re.split(r"([，,])", parts[i])
+                hits = [j for j, value in enumerate(pieces) if named[1] in value]
+                if len(hits) != 1 or not extra:
+                    return dict(old)
+                pieces[hits[0]] = extra
+                parts[i] = "".join(pieces)
+                spec[key] = "".join(parts)
+                continue
+            if not re.search("角|边|侧|方|面|顶部|底部|中间|中央|居中|内|外|旁|左|右|上|下", raw):
                 return dict(old)
             positions = POSITION.findall(parts[i])
-            if location and positions:
+            if positions:
                 proposed = POSITION.findall(extra)
                 if len(positions) != 1 or len(proposed) != 1 or proposed[0] not in raw:
                     return dict(old)
@@ -326,7 +335,7 @@ def revise_clauses(raw, old, delta):
                 if new_place not in raw:
                     return dict(old)
                 parts[i] = parts[i].replace(phrase(parts[i], positions[0]), new_place, 1)
-            elif location and re.search("位于|放在|置于|坐标|位置|在", parts[i]):
+            elif re.search("位于|放在|置于|坐标|位置|在", parts[i]):
                 return dict(old)
             elif parts[i] in extra:
                 parts[i] = extra
