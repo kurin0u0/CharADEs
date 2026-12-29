@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 下一步，听懂「刚才那个」（Astra）
+
+如果红字在说完前消失，AI 还能认出是哪条提示吗？[本机对照](docs/02-design/backend/voice-video-observations-astra.md)记录了现有模型能读对什么、何时会错过。[下一步建议](docs/02-design/backend/voice-video-plan-astra.md)把自动选帧、减少语音误拦和增量 Spec 分开验收。本次只更新文档。
+
 ## 2026-12-30 · 长句复听和局部补答（Astra）
 
 在本机勾「边聊边改 Spec」和 FireRedASR2，没选文件也能直接聊。说完一段话，模型按停顿分段复听，拼好后再理解。听成「十秒」和「十分钟」时，只要补一句「分钟」。选齐文件后，补全的整句才会进入澄清。[试用方法](tools/charades-lab/README.md) · [本机验证与限制](docs/mandarin-asr/continuity-results-astra.md)
