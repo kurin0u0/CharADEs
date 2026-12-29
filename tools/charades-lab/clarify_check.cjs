@@ -17,8 +17,8 @@ try:
     f.query.side_effect = AssertionError("Unexpected Codex call")
     f.lab = ProjectLab(f.project, realtime="local")
     f.addCleanup(f.lab.close)
-    f.act("select", file=APP)
-    phrases = iter(["十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
+    phrases = iter(["十个字福", "今天晴天", "请再看看", "很长的输入", "回滚", "十五个字符",
+                    "十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个字福", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
                     "改成二十个", "改成十八个", "标题改成十二个字", "十五个字符", "再提个建议",
@@ -29,7 +29,7 @@ try:
         current = next(phrases)
         return current
     def relisten(pcm):
-        return {"十个字福":"十个字符", "十五个字符":"五十个字符",
+        return {"请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
                 "给页首加个帮助链结":"给页首加个帮助链接",
                 "改成十六个字福":"改成十六个字符"}.get(current, current)
     def model(*args, **kwargs):
@@ -86,7 +86,7 @@ finally:
 `;
 
 async function test(p, url) {
-  const actions = [], turns = [], preferred = [], errors = [];
+  const actions = [], turns = [], preferred = [], checks = [], errors = [];
   p.setDefaultTimeout(12000);
   p.on("pageerror", error => errors.push(error.message));
   let release, queued;
@@ -106,10 +106,13 @@ async function test(p, url) {
     }
     if (req.url() === url+"realtime/turn") {
       const h = req.headers();
+      checks.push(h["x-lab-asr-check"]);
+      if (h["x-lab-asr-check"]) assert(!h["x-lab-voice"] && !preference);
       turns.push([h["x-lab-notes"], h["x-lab-width"], h["x-lab-height"]]);
     }
     if (req.url() === url+"action") {
       actions.push(req.postDataJSON());
+      if (actions.at(-1).action === "select" && actions.length === 1) return route.continue();
       if (actions.at(-1).action !== "clarify") return route.abort();
       if (actions.length === 5) {
         queued();
@@ -157,10 +160,12 @@ async function test(p, url) {
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
-  const say = async (end = false) => {
+  const say = async (end = false, frames = 17) => {
     const before = actions.length;
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*17).fill(.18)}));
     await see("rtCaption","批准执行");
+    if (frames > 17)
+      await p.evaluate(n => window.input.onmessage({data:new Float32Array(320*n).fill(.18)}),frames-17);
     assert.equal(actions.length,before);
     assert.equal(await p.locator("#approve:enabled:visible").count(),0);
     // Push the selected pause in PCM time. No manual submit or organize command.
@@ -170,8 +175,53 @@ async function test(p, url) {
   };
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
-  // Manual collection must preserve the first transcript, even with a suggestion.
   const prefer = field("rtPreferASR");
+  // The same two switches on an empty project start a display-only comparison.
+  const beforeCheck = await state();
+  assert.deepEqual(beforeCheck.selected,[]);
+  await field("rtAuto").check();
+  await prefer.check();
+  assert.match(await field("rtASRStatus").innerText({timeout:1500}),/仅试用/);
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await see("rtRetry","丢弃重说");
+  assert(!await field("rtProgress").isVisible());
+  assert(!await field("rtApproval").isVisible());
+  await see("rtASRStatus","仅试用");
+  await say();
+  await see("rtRelisten","十个字符");
+  await pair("十个字福","两份转写有差异");
+  assert(!await field("rtLedger").isVisible());
+  await say();
+  await pair("今天晴天","两份转写一致");
+  assert(!await field("rtSecond").isVisible());
+  await say();
+  await pair("请再看看","本句仅有原始转写");
+  await say(false,650);
+  await pair("很长的输入","超过 12 秒，未复听");
+  await say();
+  await see("rtReply","试用");
+  assert(!await field("rtUndoPanel").isVisible());
+  await field("rtRetry").click();
+  await see("rtReply","已丢弃");
+  await say();
+  await pair("十五个字符","两份转写有差异");
+  await see("rtRelisten","五十个字符");
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  assert.equal(await field("rtRelisten").textContent(),"");
+  assert(!await prefer.isChecked());
+  assert.equal((await state()).revision,beforeCheck.revision);
+  assert.equal(await field("rtNotes").textContent(),"");
+  assert.deepEqual(actions,[]);
+  assert.deepEqual(preferred,[]);
+  assert.deepEqual(checks,Array(6).fill("1"));
+  assert.equal(turns.splice(0).length,6);
+  await field("file").selectOption("src/App.jsx");
+  await see("selection","src/App.jsx");
+  assert.equal(actions.shift().action,"select");
+  assert(!await prefer.isChecked());
+  // Manual collection must preserve the first transcript, even with a suggestion.
   await field("rtAuto").check();
   await prefer.waitFor();
   assert(!await prefer.isChecked());
@@ -392,12 +442,14 @@ async function test(p, url) {
     await see("rtReply","链接指向哪里");
     const raw = "给页首加个帮助链结", better = "给页首加个帮助链接";
     await pair(raw,"未更新");
+    if (take) await see("rtASRStatus","两份转写有差异");
     assert.equal(await field("rtRelisten").textContent(),take ? better : "");
     assert.deepEqual(actions.at(-1).notes,[take ? better : raw]);
     await field("rtEnd").click();
     await field("rtMic:enabled").waitFor();
   }
   assert.deepEqual(preferred,["1"]);
+  assert(checks.slice(6).every(header => header === undefined));
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
 }

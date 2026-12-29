@@ -72,6 +72,11 @@
 #rtMode, #rtAutoMode, #rtHandsMode { display: inline-flex; margin: 6px 0 6px 12px; gap: 6px; align-items: center; flex-wrap: wrap }
 #rtLedger { padding: 9px 0; border-top: 1px solid #c4d6cb; margin-top: 5px }
 #rtLedger small { display: block; margin-top: 6px; line-height: 1.45 }
+#rtASRStatus {
+  margin: 7px 0; padding: 8px 12px; border-left: 3px solid var(--accent);
+  background: white; line-height: 1.5; overflow-wrap: anywhere;
+}
+#rtPanel #rtRetry { color: var(--red) }
 #rtNotes { max-height: min(18vh, 9rem); overflow-y: auto; margin-bottom: 4px }
 #rtNotes label { display: flex; gap: 8px; align-items: baseline; padding: 5px; line-height: 1.5; overflow-wrap: anywhere }
 #rtPreferMode { display: flex; gap: 6px; align-items: center; margin: 5px 0; line-height: 1.55; cursor: pointer }
@@ -79,7 +84,7 @@
 #rtLedger .rt-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
 #rtCount { margin-right: auto }
 #rtPanel #rtOrganize { color: white; background: var(--accent) }
-#rtPanel:has(#rtLedger:not([hidden])) { position: static }
+#rtPanel:has(#rtLedger:not([hidden]), #rtASRStatus:not([hidden])) { position: static }
 #heard { white-space: pre-wrap }
 
 #rtAutoMode, #rtHandsMode { font-weight: 600; cursor: pointer }

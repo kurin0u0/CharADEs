@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 先试中文复听（Astra）
+
+空闲且未选文件时，勾选「边聊边改 Spec」和「本次普通口述优先用 FireRedASR2」，点「只开麦 · 试用复听」。停顿或点「说完了」后自动对照，试用不改项目。要更新 Spec，请先结束试用，选齐文件后再开麦。[操作说明](tools/charades-lab/README.md) · [试用范围](docs/adr/0022-asr-check-astra.md)
+
 ## 2026-12-29 · 本机中文短句复听（Astra）
 
 可以在开麦前选择 FireRedASR2 处理普通需求，对照原始转写和复听结果，再由本机 Qwen 理解。数值冲突时会请你重说。授权、文件定位与确认口令沿用原路径。[安装与操作](tools/charades-lab/README.md) · [实际改善和重说成本](docs/mandarin-asr/acoustic-evaluation-astra.md)
