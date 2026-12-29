@@ -367,6 +367,12 @@ async function check(p, url, decoder) {
     assert.deepEqual(confirmations,[]);
     assert.equal((await state()).revision,pending.revision);
   }
+  await see("rtVoiceAction","请先回答追问");
+  await ignored("核对");
+  await see("rtReply","追问");
+  await ignored("确认编码");
+  await see("rtReply","追问");
+  assert.equal((await state()).revision,pending.revision);
   await say("十二个字符");
   await see("spec","最多十二个字符");
   await p.waitForFunction(() => window.reading);
@@ -407,9 +413,16 @@ async function check(p, url, decoder) {
     await el("rtSpeaker").check();
     await el("rtRead").uncheck();
   }
+  await see("rtVoiceAction","确认编码");
+  for (const word of ["核对了","确认确认"]) {
+    await ignored(word);
+    await see("rtReply","确认编码");
+    assert.equal((await state()).revision,pending.revision+2);
+  }
   const code = await challenge("approve","确认编码");
   const wrong = await ignored("确认编码" + ((Number(code[0])+1)%10) + code.slice(1));
   assert.equal(wrong["x-lab-voice"],"1");
+  assert.doesNotMatch(await el("rtReply").innerText(),/复述/);
   await ignored("确认编码" + code); // A wrong response has already spent this challenge.
   assert.deepEqual(confirmations,[]);
   const before = await state();

@@ -6,6 +6,7 @@ import re
 from local_spec import card_payload, validate_notes
 from project_model import FIELDS, _card
 from provider import Cancelled
+from realtime import review_only
 from serve import unique_fields
 
 LABELS = ("类型", "目标", "行为", "限制", "验收", "回答")
@@ -43,7 +44,8 @@ LIMIT = re.compile(
 N = r"(?:[1-9][0-9]{0,4}|[一二三四五六七八九十百千两][零一二三四五六七八九十百千两]{0,6})"
 COUNT = re.compile(rf"{N}\s*个?字(?:符)?")
 UPPER = re.compile(
-    rf"(?:不对[，, ]*)?(?:改成|改为|换成|调整为|先?限制为)?(?:最多允许|最多是?|不超过|上限[为是]?)?"
+    rf"(?:不对[，, ]*)?(?:改成|改为|换成|调整为|先?限制为)?"
+    rf"(?:最多允许|最多是?|不超过|上限[为是]?|(?:长度限制|最大长度|字数上限|字符上限)[为是]?[，,]?)?"
     rf"\s*(?P<limit>{N})\s*(?:个(?:字符?)?|字符?)?(?P<tail>[，,；。 ]*(?:超[过出限长]|多[了于]).+)?"
 )
 ASK_LIMIT = "最多允许多少个字符？"
@@ -141,7 +143,8 @@ def upper_bound(raw, old):
     target = question.removesuffix(ASK_LIMIT) if pending else ""
     if re.search(r"别|不要|不想|不用|不需要|不是|取消|去掉", raw):
         return None
-    named = FIELD_CHANGE.fullmatch(raw)
+    # “长度限制为…” is a bare answer, not a field named “长度”.
+    named = None if UPPER.fullmatch(raw) else FIELD_CHANGE.fullmatch(raw)
     if named and named["name"] not in ("不对", "先", "还是"):
         if COUNT.search(named["name"]):
             return None
@@ -430,6 +433,8 @@ def resolve(content, turns, previous, scope):
     }
     (utterance,) = turns
     raw = utterance.strip().rstrip("。")
+    if review_only(raw):
+        return None, old["question"] or "方案不变，请查看屏幕上的下一步提示。"
     revoke = REVOKE.match(raw)
     if revoke:
         # A constraint may be removed only by naming one whole clause.
@@ -483,7 +488,10 @@ def resolve(content, turns, previous, scope):
         waiting = dict(old, question=join_limits(question, queue), scope=scope)
         _card(waiting, scope)
         return waiting, waiting["question"]
-    corrected = upper_bound(raw, old) or color_patch(raw, old)
+    bound = upper_bound(raw, old)
+    if bound == old and not old["question"] and UPPER.fullmatch(raw):
+        return None, "这个上限已经记下，请查看屏幕上的下一步提示。"
+    corrected = bound or color_patch(raw, old)
     if (
         re.fullmatch(ASK_COLOR, old["question"])
         and re.fullmatch("取消改色|颜色不改了?|不改颜色了?", raw)
@@ -591,7 +599,7 @@ def resolve(content, turns, previous, scope):
         ask = "方案没有变化，请再说一次需要改动的地方。"
     spec.update(question=ask, scope=scope)
     _card(spec, scope)
-    return spec, ask or "草稿已更新。" + spec["behavior"][:80] + "。请核对。"
+    return spec, ask or "草稿已更新。" + spec["behavior"][:80] + "。请查看屏幕上的方案和下一步提示。"
 
 
 def clarify(stream, turns, previous, scope, turn):
@@ -633,7 +641,7 @@ def clarify(stream, turns, previous, scope, turn):
                 last_limit = change["name"] + ASK_LIMIT
             updated = spec
         elif updated:
-            answer = updated["question"] or "本批草稿已更新。" + updated["behavior"][:80] + "。请核对。"
+            answer = updated["question"] or "本批草稿已更新。" + updated["behavior"][:80] + "。请查看屏幕上的方案和下一步提示。"
         if usage is not None and turn.usage is not None:
             for key in usage:
                 usage[key] += turn.usage[key]

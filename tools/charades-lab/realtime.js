@@ -381,19 +381,28 @@ function setupRealtime({token, request, render, write, poll}) {
     challenge.textContent = "";
   }
 
-  function voiceInstruction(job) {
+  function questionHint(question) {
+    // Keep model text in the card. Only fixed instructions belong in the approval panel.
+    if (/最多允许多少个字符|最多几个字符/.test(question))
+      return "请先回答追问，直接说最多允许几个字符。";
+    if (/怎样验证|怎么验证|如何验证|怎样判断/.test(question))
+      return "请先回答追问，说出你要试的操作和预期结果，例如哪些输入应成功、哪些应被拒绝。";
+    return "请先回答卡片上的追问。回答后再查看更新的方案。";
+  }
+
+  function voiceInstruction(job, turn) {
     if (job.challenge && job.protected) return "请等收音恢复，再复述屏幕上的口令。";
     if (job.challenge) return "30 秒内，下一句复述完整口令，数字逐位读。";
     if (job.echo) return "疑似回声，语音确认已暂停。请戴耳机后重新勾选朗读回答。";
     if (job.protected || tts.recent) return "请等朗读结束并显示确认提示后再说口令。";
     if (job.notes.length && allowed("run")) return "有未处理记录，请先清空或拒绝候选。";
     if (job.notes.length || job.submitting) return "还有待处理的口述，暂不接受确认。";
-    if (state.spec?.question) return "请先回答追问。";
+    if (state.spec?.question) return questionHint(state.spec.question);
     if (!state.selected.length) return state.location?.candidates?.length ?
       "核对下方候选，可说“选第一个”或“取消选择”。" : "直接说需求，本机自动定位文件并追问。";
-    switch (readyAction(job)) {
+    switch (readyAction(job, turn)) {
       case "approve":
-        return "核对 Spec 和全部文件，允许发送源码至 Codex 订阅" + (state.api_entry ? "" : "并运行项目") + "后说“确认编码”。";
+        return "查看 Spec 和全部文件。若允许发送源码至 Codex 订阅" + (state.api_entry ? "" : "并运行项目") + "，请单独说“确认编码”。";
       case "run": return "核对本轮 Diff 和完整 API，允许本机执行后说“确认运行”。";
       case "commit": return "核对预览和累计 Diff，满意后说“确认提交”，仅写入本地任务分支。";
       default: return "等待任务就绪或语音结束。";
@@ -582,7 +591,10 @@ function setupRealtime({token, request, render, write, poll}) {
     switch (data.control) {
       case "ignored":
         if (!turn.transcribed) heard.textContent = "";
-        reply.textContent = job.hands ? "口令不匹配或当前不能确认。请核对状态，重新说出动作。" :
+        // This turn spent the previous challenge, even if it was just an
+        // acknowledgement. Don't ask the user to repeat an obsolete code.
+        if (job.hands) clearChallenge(job);
+        reply.textContent = job.hands ? "未执行，方案不变。" + voiceInstruction(job, turn) :
           state.hands_free ? "当前对话不能语音确认，未执行。" +
             (job.notes?.length ? "请先处理未整理的口述。" : enableVoice) :
           "控制口令不记入需求，请在页面核对后操作。";

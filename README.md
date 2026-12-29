@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 说清上限后怎样进入编码（Astra）
+
+上限追问可以直接回答“长度限制九个字符”。说“核对了”会保留原卡片。请阅读 Spec 和文件列表，没有待答问题且愿意交给 Codex 时，单说“确认编码”，再按屏幕提示复述。详见[语音验收 SOP](docs/05-delivery/m1-runbook-astra.md)。
+
 ## 2026-12-29 · 从预览到提交（Astra）
 
 React/Vite 预览准备好后，点页面底部的「查看第 1 版」就能到交互区。提交成功后这里会显示本地分支、短 SHA 和「查看累计 Diff」。如果断线，先保留工作区，点「重新核对」只查结果。详见[试用步骤](docs/05-delivery/m1-runbook-astra.md)与[验收记录](docs/05-delivery/completion-feedback-astra.md)。
