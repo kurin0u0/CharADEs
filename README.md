@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 对话式需求澄清契约（Astra）
+
+[新节点](docs/spec-conversation/spec-astra.md)约定了如何在交谈中补齐目标和验收条件，如何根据短答修订卡片，以及何时可以把方案交给 Codex。[验收标准](docs/spec-conversation/ac-astra.md)分别检查本机模型、候选运行和最终提交。本单只定义契约。
+
 ## 2026-12-29 · 说几轮，再整理 Spec（Astra）
 
 在[本机语音模式](tools/charades-lab/README.md)勾选「连续记录」，分几轮说需求，也可以中途改口。逐句核对后说“整理一下方案”，对照原话检查目标、行为、范围和验收条件。需要订正时再说一轮。整理使用本机 Qwen3-VL，批准编码是独立操作。[验收记录](docs/stream-notes/tdd-astra.md)
