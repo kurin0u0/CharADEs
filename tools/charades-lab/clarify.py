@@ -72,15 +72,35 @@ def limit_question(raw, old):
     return ASK_FIELD if BOUND.search(old["behavior"]) else ASK_LIMIT
 
 
+WAITING = "随后确认"
+
+
+def split_limits(question):
+    first, _, others = question.partition(WAITING)
+    queue = others.removesuffix("的上限。").split("、") if others else []
+    if not first.endswith(ASK_LIMIT) or not all(re.fullmatch(FIELD, item) for item in queue):
+        return question, []
+    return first, queue
+
+
+def join_limits(question, queue):
+    return question + (WAITING + "、".join(queue) + "的上限。" if queue else "")
+
+
 def upper_bound(raw, old):
     # A new question names its field. A correction must identify one
     # existing bound. Repeated numbers on different fields are independent.
-    question = old["question"]
+    question, queue = split_limits(old["question"])
     pending = question.endswith(ASK_LIMIT)
     if question and not pending and question != ASK_FIELD:
         return None
-    if not pending and not question and not BOUND.search(old["behavior"]):
+    bounds = list(BOUND.finditer(old["behavior"]))
+    if not pending and not bounds:
         return None
+
+    def subject(match):
+        return re.split(r"[，。；,;]", old["behavior"][:match.start()])[-1]
+
     target = question.removesuffix(ASK_LIMIT) if pending else ""
     if re.search(r"别|不要|不想|不用|不需要|不是|取消|去掉", raw):
         return None
@@ -92,17 +112,16 @@ def upper_bound(raw, old):
             return dict(old)
         target, raw = named["name"], named["edit"]
     elif question == ASK_FIELD:
-        if re.fullmatch(FIELD, raw) and raw in old["behavior"] and not COUNT.search(raw):
+        if re.fullmatch(FIELD, raw) and sum(subject(m) == raw for m in bounds) == 1:
             return dict(old, question=raw + ASK_LIMIT)
         return dict(old)
-    bounds = list(BOUND.finditer(old["behavior"]))
     if not target and not pending and len(bounds) == 1:
         # Capture the explicit field, if any, even for a bare “改成十二个”.
-        prefix = re.split(r"[，。；,;]", old["behavior"][:bounds[0].start()])[-1]
+        prefix = subject(bounds[0])
         if re.fullmatch(FIELD, prefix):
             target = prefix
     if target:
-        matches = [m for m in bounds if re.split(r"[，。；,;]", old["behavior"][:m.start()])[-1] == target]
+        matches = [m for m in bounds if subject(m) == target]
     else:
         matches = bounds
     current = matches[0] if len(matches) == 1 else None
@@ -124,7 +143,8 @@ def upper_bound(raw, old):
         return None
 
     rule = target + "最多" + value + "个字符" + (tail or "")
-    spec = dict(old, question="")
+    next_question = join_limits(queue[0] + ASK_LIMIT, queue[1:]) if queue else ""
+    spec = dict(old, question=next_question)
     if not current:
         spec["behavior"] = "；".join(filter(None, (old["behavior"], rule)))
         spec["acceptance"] = "；".join(filter(None, (old["acceptance"], "检查输入上限，" + rule)))
@@ -138,11 +158,15 @@ def upper_bound(raw, old):
             return dict(old, question="验收或目标中有重复的上限，具体要改哪一处？")
         if before in field:
             spec[key] = field.replace(before, rule, 1)
-        elif not target and len(bounds) == 1 and len(COUNT.findall(field)) == 1:
-            spec[key] = COUNT.sub(
-                lambda m: m[0].replace(current[1], value, 1)
-                if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0]) else m[0], field
-            )
+        elif current[1] != value:
+            previous = [m for m in COUNT.finditer(field)
+                        if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0])]
+            if not previous:
+                continue
+            if len(bounds) != 1 or len(previous) != 1:
+                return dict(old, question="旧验收中的字数对应哪一项？请明确新的验收条件。")
+            at = previous[0].start()
+            spec[key] = field[:at] + value + field[at + len(current[1]):]
     if rule not in spec["acceptance"]:
         spec["acceptance"] = append(spec["acceptance"], "检查输入上限，" + rule)
     return spec
@@ -236,6 +260,40 @@ def append(before, extra):
     return before + "；" + extra
 
 
+def revise_clauses(raw, old, delta):
+    """Replace only clauses unambiguously named by the speaker.
+
+    A model delta is not a complete Spec. In a multi-part card, prefer
+    asking for the subject to silently dropping a different requirement.
+    """
+    subject = re.fullmatch(
+        rf"(?:不对[，, ]*)?(?:把|将)?({FIELD}?)(?:改为|换成|改成|调整为|设为|改成了).+", raw
+    )
+    target = subject[1] if subject else ""
+    fields = ("behavior", "acceptance")
+    if not any(re.search(r"[；;。]", old[k].rstrip("。")) for k in fields):
+        return None
+    ask = dict(old, question="具体要把哪一项改成什么？")
+    if not target or not all(delta[k] for k in fields):
+        return ask
+    spec = dict(old, question="")
+    for key in fields:
+        parts = re.split(r"([；;。])", old[key])
+        indices = [i for i, part in enumerate(parts) if target in part]
+        if len(indices) != 1 or target not in delta[key]:
+            return ask
+        parts[indices[0]] = delta[key].rstrip("。")
+        spec[key] = "".join(parts)
+    if target in old["goal"] and target in delta["goal"]:
+        # Keep independent objectives that share the goal field.
+        parts = re.split(r"([；;。])", old["goal"])
+        indices = [i for i, part in enumerate(parts) if target in part]
+        if len(indices) == 1 and len(parts) > 1:
+            parts[indices[0]] = delta["goal"].rstrip("。")
+            spec["goal"] = "".join(parts)
+    return spec
+
+
 def resolve(content, turns, previous, scope):
     result = json.loads(content, object_pairs_hook=unique_fields)
     if (
@@ -254,6 +312,24 @@ def resolve(content, turns, previous, scope):
         k: result[label].strip() for k, label in zip(FIELDS, LABELS[1:], strict=True)
     }
     raw = "。".join(turns).strip().rstrip("。")
+    question, queue = split_limits(old["question"])
+    missing_limit = (
+        LIMIT.search(raw) and not COUNT.search(raw)
+        and not re.search(r"下限|至少|最小|不要|去掉|取消", raw)
+    )
+    if missing_limit and question:
+        # Never persist a generated number for a second, unanswered request.
+        new_question = limit_question(raw, old)
+        if not question.endswith(ASK_LIMIT) or not new_question.endswith(ASK_LIMIT):
+            return None, "新限制尚未记入，请先回答：" + question
+        name = new_question.removesuffix(ASK_LIMIT)
+        if not name:
+            return None, "请先明确字段。当前问题是：" + question
+        if name not in queue and new_question != question:
+            queue.append(name)
+        waiting = dict(old, question=join_limits(question, queue), scope=scope)
+        _card(waiting, scope)
+        return waiting, waiting["question"]
     corrected = upper_bound(raw, old) or color_patch(raw, old)
     if (
         re.fullmatch(ASK_COLOR, old["question"])
@@ -301,27 +377,24 @@ def resolve(content, turns, previous, scope):
     elif re.fullmatch(ASK_COLOR, old["question"]):
         spec = dict(old)
         ask = old["question"]
-    elif (
-        LIMIT.search(raw)
-        and not COUNT.search(raw)
-        and not re.search(r"下限|至少|最小|不要|去掉|取消", raw)
-    ):
+    elif missing_limit:
         spec = dict(old, goal=old["goal"] or raw)
         ask = limit_question(raw, old)
-    elif old["question"].endswith(ASK_LIMIT) and not re.search(r"取消|去掉", raw):
+    elif question.endswith(ASK_LIMIT) and not re.search(r"取消|去掉", raw):
         spec = dict(old)
         ask = old["question"]
     elif (
         old["question"]
         and "标题" in old["goal"]
         and not old["behavior"]
+        and not (delta["behavior"] and delta["acceptance"])
         and re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff]{2,16}", raw)
         and not re.search(
             r"怎么|可以|不要|不改|不对|什么|换|吗|呢|保留|取消|算了|等等|再想|不确定|以后",
             raw,
         )
     ):
-        title = re.sub("^(?:就叫|叫做|改成|改为|叫)", "", raw)
+        title = re.sub("^(?:把?标题)?(?:就叫|叫做|改成|改为|叫|设为|写成|是)", "", raw)
         if title:
             spec = dict(
                 old, behavior="标题改为" + title, acceptance="显示标题“" + title + "”"
@@ -335,6 +408,11 @@ def resolve(content, turns, previous, scope):
         and not ask
     ):
         ask = "改完后，怎样验证这个效果？"
+    if (previous and not corrected and not addition and not ask
+            and kind in ("订正", "修改") and old["behavior"] and delta["behavior"]):
+        revision = revise_clauses(raw, old, delta)
+        if revision:
+            spec, ask = revision, revision["question"]
     spec["non_goals"] = spec["non_goals"] or DEFAULT
     if not ask and not all(spec[k] for k in FIELDS[:4]):
         ask = "想改成什么样，怎样判断改好了？"

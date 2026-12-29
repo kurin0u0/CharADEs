@@ -225,6 +225,34 @@ class Intent(unittest.TestCase):
             self.assertIn("备注最多十五个字符", revised[key])
             self.assertNotIn("备注最多十个字符", revised[key])
 
+    def test_partial_field_name_never_creates_an_extra_bound(self):
+        rules = "任务名称最多十个字符；备注最多二十个字符"
+        old = dict(CARD, behavior=rules, acceptance=rules)
+        ask, _ = self.patch("改成十五个字符", old)
+        for text in ("名称", "十五个字符", "名称改成十个字符"):
+            ask, _ = self.patch(text, ask, 行为="猜测", 验收="猜测")
+            self.assertTrue(ask["question"])
+            self.assertEqual(ask["behavior"], rules)
+        focus, _ = self.patch("任务名称", ask)
+        changed, _ = self.patch("十五个字符", focus)
+        self.assertEqual(changed["behavior"], "任务名称最多十五个字符；备注最多二十个字符")
+        self.assertFalse(changed["question"])
+
+    def test_second_missing_bound_cannot_smuggle_a_guess(self):
+        old = dict(CARD, behavior="任务名称最多十个字符", acceptance="核对任务名称最多十个字符")
+        first, _ = self.patch("再给备注加个长度限制", old)
+        next_card, _ = self.patch("再给标题加个长度限制", first, "补充", 行为="标题最多九十个字符", 验收="检查九十个字符")
+        self.assertIn("备注", next_card["question"])
+        self.assertNotIn("九十", str(next_card))
+        partial, _ = self.patch("二十个字符", next_card)
+        self.assertIn("标题", partial["question"])
+        self.assertIn("备注最多二十个字符", partial["behavior"])
+        final, _ = self.patch("八个字符", partial)
+        self.assertFalse(final["question"])
+        for key in ("behavior", "acceptance"):
+            for item in ("任务名称最多十个字符", "备注最多二十个字符", "标题最多八个字符"):
+                self.assertIn(item, final[key])
+
     def test_shared_colour_and_followup_do_not_clear_approval_gate(self):
         for behavior in ("按钮蓝色；标题蓝色", "按钮蓝色；标题红色", "按钮和标题都是蓝色"):
             old = dict(CARD, goal="样式", behavior=behavior, acceptance=behavior)
@@ -247,6 +275,39 @@ class Intent(unittest.TestCase):
             extra, _ = self.patch("再显示字数", generic, kind, 行为="显示字数", 验收="能看到字数")
             self.assertEqual(extra["question"], generic["question"])
             self.assertIn(generic["behavior"], extra["behavior"])
+
+    def test_named_corrections_preserve_unrelated_behavior(self):
+        for subject, before, after in (("按钮", "蓝色", "绿色"), ("排序", "升序", "降序")):
+            card = dict(CARD, goal="任务页", behavior=subject + before + "；新增任务后显示剩余数",
+                        acceptance=subject + "显示" + before + "；剩余数加一")
+            fixed, _ = self.patch("不对，" + subject + "改为" + after, card, "订正",
+                                  行为=subject + "改为" + after, 验收=subject + "显示" + after)
+            self.assertIn("新增任务后显示剩余数", fixed["behavior"])
+            self.assertIn("剩余数加一", fixed["acceptance"])
+            self.assertIn(after, fixed["behavior"])
+            self.assertNotIn(before, str(fixed))
+            self.assertFalse(fixed["question"])
+        unchanged, _ = self.patch("改成绿色", dict(card, behavior="甲排序升序；乙排序降序"), "订正",
+                                  行为="显示绿色", 验收="绿色可见")
+        self.assertTrue(unchanged["question"])
+
+    def test_named_bound_updates_implicit_acceptance_or_asks(self):
+        card = dict(CARD, behavior="任务名称最多十个字符", acceptance="超过十个字符时返回422")
+        fixed, _ = self.patch("改成十二个", card)
+        self.assertIn("超过十二个字符时返回422", fixed["acceptance"])
+        self.assertNotIn("十个字符", str(fixed))
+        ambiguous = dict(card, behavior=card["behavior"] + "；备注最多十个字符")
+        result, _ = self.patch("备注改为十二个", ambiguous)
+        self.assertTrue(result["question"])
+
+    def test_title_answer_is_a_value_not_an_instruction(self):
+        title, _ = self.patch("修改标题", kind="追问", 目标="修改标题", 回答="想改为什么？")
+        for raw in ("标题叫工作台", "标题就叫工作台", "把标题改成工作台", "工作台"):
+            parsed, _ = self.patch(raw, title, 行为="标题改为工作台", 验收="看到工作台")
+            self.assertEqual(parsed["behavior"], "标题改为工作台")
+            self.assertEqual(parsed["acceptance"], "看到工作台")
+            guessed, _ = self.patch(raw, title, kind="追问")
+            self.assertEqual(guessed["behavior"], "标题改为工作台")
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
