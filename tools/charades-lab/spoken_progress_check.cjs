@@ -15,7 +15,7 @@ from test_vite_flow import APP, CARD, ViteFlowTests
 
 f = ViteFlowTests()
 words = iter(["把按钮改成完成", "还有什么建议", "先停下", "本轮验证失败",
-              "测试开关", "开", "现在什么进度", "", "现在什么进度"])
+              "测试开关", "开", "现在什么进度", "", "先停下", "现在什么进度"])
 
 def model(turn, *, text, phase, iteration, history, image, audio):
     assert image is None and any(audio) and not iteration
@@ -61,6 +61,13 @@ function synthetic() {
   f.mode = "play";
   f.screens = f.peak = 0;
   f.spoken = [];
+  // Feed a minute of synthetic samples without spending a minute of CI time.
+  window.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(...args) {
+      super(...args);
+      f.input = this.port;
+    }
+  };
   f.cancelled = [];
   navigator.mediaDevices.enumerateDevices = async () => [
     {kind:"audioinput", deviceId:"local-only", label:"USB Mic"},
@@ -270,11 +277,20 @@ async function check(page,url) {
   await play();
   await field("rtReply").filter({hasText:"没有听清"}).waitFor();
   assert(!await page.evaluate(() => fixture.spoken.some(s => s.includes("没有听清"))));
+  const spoken = await page.evaluate(() => fixture.spoken.length);
+  await page.evaluate(() => {
+    fixture.input.onmessage({data:new Float32Array(320*3001).fill(0.2)});
+    fixture.input.onmessage({data:new Float32Array(320*26)});
+  });
+  await field("rtReply").filter({hasText:"仅保留前 60 秒"}).waitFor();
+  assert.equal(await field("rtHeard").innerText(),"先停下");
+  assert(!await field("rtNote").isVisible());
+  assert.equal(await page.evaluate(() => fixture.spoken.length),spoken);
   await play();
   await field("rtHeard").filter({hasText:"现在什么进度"}).waitFor();
   await click("rtEnd");
   await field("rtMic:enabled").waitFor();
-  assert.deepEqual(posts.slice(count),["open","turn","turn","turn","turn","turn","close"]);
+  assert.deepEqual(posts.slice(count),["open","turn","turn","turn","turn","turn","turn","close"]);
   assert.deepEqual(errors,[]);
   console.log("PASS microphone-only before preview, meter, gated note, spoken progress, barge-in, stop and track loss");
 }

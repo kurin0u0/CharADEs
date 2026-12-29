@@ -222,7 +222,7 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function normalized(text) { return text.replace(/[\p{P}\s]/gu,""); }
 
-  async function speak(job, pcm, when) {
+  async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
     const turn = job.turn = {
@@ -235,19 +235,20 @@ function setupRealtime({token, request, render, write, poll}) {
     render();
     let first, complete = false, unclear = false;
     try {
-      const frame = job.video?.visible() ? await job.video.capture() : null;
+      const frame = !partial && job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
-      if (!job.audioOnly && state.iteration !== turn.version) {
+      if (!partial && !job.audioOnly && state.iteration !== turn.version) {
         reply.textContent = "后台版本已变化，请再说一次。";
         return;
       }
       const body = frame ? new Blob([pcm,rgb()]) : pcm;
-      scope.textContent = job.audioOnly ? "只开麦 · 未共享画面" :
+      scope.textContent = partial ? "超长 · 仅本机转写" : job.audioOnly ? "只开麦 · 未共享画面" :
         "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
       turn.sent = true;
       const result = await fetch("/realtime/turn", {
         method:"POST", redirect:"error", signal:turn.abort.signal, body,
         headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
+          ...(partial ? {"X-Lab-Partial":"1"} : {}),
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
       });
@@ -268,6 +269,15 @@ function setupRealtime({token, request, render, write, poll}) {
           const data = JSON.parse(lines.slice(0,split));
           lines = lines.slice(split+1);
           if (data.error || complete) throw Error();
+          if (partial) {
+            if (typeof data.partial !== "string") throw Error();
+            complete = true;
+            heard.textContent = data.partial;
+            reply.textContent = data.partial ?
+              "仅保留前 " + LOCAL_TURN_SECONDS + " 秒的转写，尾部未识别。本句未执行操作，可继续说。" :
+              "未能恢复超长语句，请分段说。";
+            continue;
+          }
           if (data.heard) {
             turn.transcribed = true;
             if (job.provider === "local") {
@@ -314,7 +324,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (!complete || lines) throw Error();
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
-      if (unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
+      if (partial || unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
       else progress.answer(reply.textContent, ok => {
         if (!ok && session === job && job.last === turn.number) scope.textContent += " · 语音起播失败，仅文字";
       });
@@ -367,9 +377,11 @@ function setupRealtime({token, request, render, write, poll}) {
       el("rtStatus").textContent = "正在连接麦克风，请允许浏览器使用";
       hint.textContent = "正在等待第一帧音频…";
       let low = 0;
+      const local = job.provider === "local";
+      const seconds = local ? LOCAL_TURN_SECONDS : 8;
       job.audio = openDialogueMic({
-        onLost, adaptive:job.provider === "local", probe:job.probe,
-        device:job.provider === "local" ? device.value : "",
+        onLost, adaptive:local, probe:job.probe,
+        device:local ? device.value : "",
         onLevel(rms, duration, quietMs, rearming) {
           if (!valid(job)) return;
           const value = Math.round(20*Math.log10(rms));
@@ -382,8 +394,11 @@ function setupRealtime({token, request, render, write, poll}) {
           } else if (rearming) {
             hint.textContent = "请先停顿。若一直无法继续，请点「重新听」。";
           } else if (job.listening && duration) {
-            hint.textContent = job.over ? "超出 8 秒，停顿后请重说。" :
-              (duration/1000).toFixed(1) + " 秒 · " + (quietMs ? "正在判断停顿…" : "停顿约半秒自动转写");
+            const elapsed = Math.min(duration/1000,seconds);
+            hint.textContent = job.over ? "请先停顿，下一句将单独识别。" :
+              (elapsed.toFixed(1) + " / " + seconds + " 秒 · ") +
+              (quietMs ? "正在判断停顿…" : local && elapsed >= seconds-10 ?
+                "接近上限，请停顿或点「说完了」" : "停顿约半秒自动转写");
           } else if (job.last) {
             hint.textContent = "麦克风正在听 · 可随时插话";
           } else if (low >= 30) {
@@ -397,7 +412,8 @@ function setupRealtime({token, request, render, write, poll}) {
           if (!valid(job)) return;
           job.over = true;
           submit.hidden = true;
-          reply.textContent = "本句已超过 8 秒，请先停顿，再分句说。";
+          reply.textContent = local ? "已超过 " + seconds + " 秒，停顿后仅转写前段。" :
+            "本句已超过 8 秒，请先停顿，再分句说。";
         },
         onCandidate() {
           if (!valid(job)) return false;
@@ -422,8 +438,12 @@ function setupRealtime({token, request, render, write, poll}) {
           render();
         },
         onTurn:(pcm, when) => speak(job,pcm,when),
-        onLong() {
+        onLong(prefix) {
           if (!valid(job)) return;
+          if (local && prefix) {
+            job.over = false;
+            return speak(job,prefix,performance.now(),true);
+          }
           job.listening = false;
           reply.textContent = "每句最多 8 秒，请分开说。";
           render();
@@ -524,7 +544,7 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtConsent").textContent = cloud ?
       "发送至 OpenAI，按 API 用量计费。包含本句音频、本句转写、可见时的一张预览帧、最近三轮问答文字、阶段和版号。共享当前标签并授权麦克风，最多 5 分钟，编码时继续采集。请取得相关人员同意，避免展示隐私或密钥。" :
       "检测只在页面内测 5 秒音量，自动关麦。只开麦不共享画面。" + (vision ? "看图对话另需共享当前标签，每句只取一张可见预览帧。" : "") +
-      "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机，每句最多 8 秒。请取得相关人员同意。";
+      "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机，每句最多 " + LOCAL_TURN_SECONDS + " 秒，超长仅转写前段。请取得相关人员同意。";
     if (local && !next.iteration && allowed("select")) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
     }

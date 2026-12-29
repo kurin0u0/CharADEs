@@ -3,7 +3,7 @@
 仅在 --realtime 开启时提供。/state 暴露 provider 名称及可用操作，不包含凭证、历史或音视频。POST 沿用唯一 Host、Origin、X-Lab-Token、媒体类型、长度校验，拒绝分块和压缩。仅绑定本机随机端口。
 
 - /realtime/open 按当前 revision 开启与任务绑定、最多 300 秒的会话。返回随机会话标识，仅存当前页面内存。
-- /realtime/turn 绑定会话、递增轮次和 revision，接收单声道 PCM16LE 16 kHz 和可选的 RGB 预览帧。每句最多 256000 字节音频，图片最长边 640。按行返回 JSON，区分本机转写、控制意图、文字增量、完成和失败。停止类意图仅源自本机转写，不执行模型指令。
+- /realtime/turn 绑定会话、递增轮次和 revision，接收单声道 PCM16LE 16 kHz 和可选的 RGB 预览帧。云端每句最多 256000 字节音频，本机长句与残句见[本机契约](spoken-progress-api-astra.md)，图片最长边 640。按行返回 JSON，区分本机转写、控制意图、文字增量、完成和失败。停止类意图仅源自本机转写，不执行模型指令。
 - /realtime/cancel 取消指定轮次，/realtime/close 关闭指定会话。重复取消不能影响新轮次。丢回执不重试。
 - /action 仍独占项目操作，校验 revision、允许的阶段和字段。用户可显式带回文字，也可在稳定预览确认恢复上一版。没有自动批准、自动提交或自动丢弃。
 
