@@ -88,6 +88,23 @@ class Decisions(unittest.TestCase):
                 (acoustic.decide(first, second) or {}).get("decision"), "use"
             )
 
+    def test_negated_states_and_exclusions_require_a_repeat_in_both_modes(self):
+        for original, changed in (
+            ("显示未完成的任务", "显示已完成的任务"),
+            ("隐藏未付款订单", "隐藏已付款订单"),
+            ("显示非会员", "显示会员"),
+            ("排除过期订单", "列出过期订单"),
+            ("甭改标题", "改标题"),
+            ("拒绝访问", "允许访问"),
+        ):
+            for a, b in ((original, changed), (changed, original)):
+                for prefer in (False, True):
+                    with self.subTest(first=a, second=b, prefer=prefer):
+                        self.assertEqual(
+                            acoustic.decide(a, b, prefer=prefer),
+                            {"text": b, "decision": "repeat"},
+                        )
+
     def test_preferred_model_only_for_unprotected_ordinary_speech(self):
         first, other = "给页首加个帮助链结", "给页首加个帮助链接"
         self.assertIsNone(acoustic.decide(first, other))

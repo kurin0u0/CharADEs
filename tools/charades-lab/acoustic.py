@@ -20,7 +20,10 @@ COUNT = re.compile(
 )
 LIMIT = re.compile(rf"(?:请)?(?:给|为){FIELD}加(?:个)?(?:字数|长度)限制吧?")
 NUMBER = re.compile(r"[零〇一二两兩三四五六七八九十百千万萬亿億\d]")
-PROTECTED = re.compile(r"不|别|別|没|沒|无|無|勿|禁|取消|算了|撤|停|否|吗|嗎|或|[?？]")
+# Negation can be part of a filter (未完成), not just a command prefix.
+PROTECTED = re.compile(
+    r"[不别別没沒无無未非甭莫勿毋免禁撤停否吗嗎或?？]|取消|算了|拒[绝絕]|排除|作[废廢]"
+)
 DIRECTION = re.compile(
     "左|右|上|下|前|后|後|顶部|底部|中间|中間|正面|背面|东|西|南|北|内|外"
 )
