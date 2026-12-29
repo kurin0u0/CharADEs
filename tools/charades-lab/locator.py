@@ -129,6 +129,27 @@ def match(path, text, query, words, pairs):
     return None
 
 
+def route_hints(project, target, words):
+    """Use names and paths already in the local map, never user-supplied filenames."""
+    routes = getattr(project, "discovery", {}).get("routes", ())
+    paths = set(re.findall(r"/[a-z0-9_:/-]+", target))
+    named = re.search(r"接口|路由|请求|页面|\bapi\b", target)
+    methods = words & {"get", "post", "patch", "delete"}
+    hints = {}
+    for route in routes:
+        if methods and route["method"].lower() not in methods:
+            continue
+        path = route["path"].lower()
+        parts = set(path.split("/")[2:]) - {"api"}
+        hit = path in paths or ((named or methods) and parts & words)
+        for caller in route["callers"]:
+            if hit:
+                hints[caller["file"]] = "调用 " + route["method"] + " " + route["path"]
+            elif caller["page"].lower() in paths:
+                hints[caller["file"]] = "页面路由 " + caller["page"] + " 的调用方"
+    return hints
+
+
 def locate(project, api, pending, notes, cancel):
     """Return (new location, clarification input, question). No authority to write."""
     first = re.sub(r"[\s。！,.，!]", "", notes[0])
@@ -150,6 +171,7 @@ def locate(project, api, pending, notes, cancel):
     # A proposed new label is not evidence of the existing target.
     target = re.split("改成|换成|改为|替换为|设为|调整为", query, maxsplit=1)[0]
     words = set(re.findall(r"[a-z0-9_-][a-z0-9_.-]+", target))
+    hints = route_hints(project, target, words)
     pairs = set(PAIRS.findall(target))
     files = dict(sources(project, api, cancel))
     hits, graph, allowed = [], {}, set(files)
@@ -160,6 +182,8 @@ def locate(project, api, pending, notes, cancel):
         if picked and name != picked[0]:
             continue
         result = match(name, text, target, words, pairs)
+        if name in hints and (not result or result[0] <= 3):
+            result = 3, hints[name]
         if result:
             hits.append((result[0], name, result[1]))
     if not hits:
@@ -179,6 +203,12 @@ def locate(project, api, pending, notes, cancel):
         if sheet:
             reasons.append(sheet)
     if api:
-        reasons.append((api, "项目启动时指定的联调 API 入口"))
+        reason = "项目启动时指定的联调 API 入口"
+        if discovery := getattr(project, "discovery", None):
+            reason = "从项目启动声明识别的后端入口"
+            related = [r for r in discovery["routes"] if any(c["file"] == name for c in r["callers"])]
+            if related:
+                reason += f"，与此文件关联 {len(related)} 条路由"
+        reasons.append((api, reason))
     validate_selection([path for path, _ in reasons], project.files)
     return Location(reasons=tuple(reasons)), notes, ""

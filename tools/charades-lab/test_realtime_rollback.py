@@ -61,7 +61,7 @@ class RealtimeTests(unittest.TestCase):
         state = f.action("select", files=before["selected"])
         self.assertNotEqual(state["voice_scope"], before["voice_scope"])
         with self.assertRaises(LabError):
-            f.lab.action(dict(action="note", revision=before["revision"], text="旧话"))
+            f.lab.action({"action": "note", "revision": before["revision"], "text": "旧话"})
         note = f.action("note", text="批准执行")
         self.assertEqual(note["phase"], "TRANSCRIBED")
         self.assertNotIn("note", note["actions"])

@@ -255,6 +255,9 @@ class ProjectLab:
                 live.update(vite=self.vite, dev_url=url, dev_pending=pending)
                 if self.stack:
                     live["stack"] = True
+                    if discovery := getattr(self.project, "discovery", None):
+                        observed = self.runtime.observer.snapshot() if url else []
+                        live["discovery"] = {**discovery, "observed": observed}
                 if self.api_entry:
                     live["api_entry"] = self.api_entry
                     if self.phase == "AWAITING_RUN" and self.proposal:

@@ -20,6 +20,7 @@ from provider import (
     signal_group,
     stop_process,
 )
+from route_observer import RouteObserver
 
 RUNNER = Path(__file__).resolve().parent / "vite" / "runner.mjs"
 MAX_BYTES = 8 * 1024 * 1024
@@ -47,7 +48,7 @@ def check_runtime(*, stack=False):
 
 
 @checked
-def configure(project, directory, *, stack=False, api_entry=""):
+def configure(project, directory, *, stack=False, api_entry="", discovered=False):
     """Narrow the existing Git allowlist before exposing any choices to the UI."""
     require(
         isinstance(directory, str)
@@ -84,7 +85,7 @@ def configure(project, directory, *, stack=False, api_entry=""):
     if stack:
         from project_stack import configure_stack
 
-        configure_stack(project, api_entry=api_entry)
+        configure_stack(project, api_entry=api_entry, discovered=discovered)
         if api_entry:
             project.files.append(api_entry)
 
@@ -165,6 +166,7 @@ class Vite:
         self.published = False
         self.stack = getattr(task.project, "stack", None)
         self.api_entry = getattr(self.stack, "api_entry", "")
+        self.observer = RouteObserver(getattr(task.project, "discovery", {}).get("routes", []))
         self.staged = False
         self.options = None
         self.uncertain = False
@@ -288,16 +290,18 @@ class Vite:
     def _start(self, args, payload, cancel):
         self.home = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
         try:
-            proc = self.proc = subprocess.Popen(
-                [*args, "serve"],
-                cwd=self.root,
-                env=environment(self.home),
-                start_new_session=True,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                bufsize=0,
-            )
+            with self.observer.channel(payload) as fds:
+                proc = self.proc = subprocess.Popen(
+                    [*args, "serve"],
+                    cwd=self.root,
+                    env=environment(self.home),
+                    start_new_session=True,
+                    pass_fds=fds,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0,
+                )
             os.set_blocking(proc.stdin.fileno(), False)
             os.set_blocking(proc.stdout.fileno(), False)
             line = _exchange(proc, payload, START_TIMEOUT, cancel)
@@ -328,6 +332,7 @@ class Vite:
             require(reply == b"ok\n" and self.running, "Vite 发布未确认。")
             self.staged = False
             self.published = True
+            self.observer.published()
             self.pending = None
         except Exception:
             self.task.can_discard = False
@@ -336,6 +341,7 @@ class Vite:
 
     @checked
     def close(self):
+        self.observer.close()
         self.staged = False
         self.pending = None
         self.address = ""

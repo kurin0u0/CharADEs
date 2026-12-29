@@ -6,24 +6,77 @@ const {once} = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require("playwright-core");
+const discover = process.argv.includes("--discover");
 
 const fixture = String.raw`
 import signal
 import threading
-import json, os, shutil, sys
+import json, os, shutil, sys, tempfile
 from pathlib import Path
 
 import project_model
 from project import ProjectLab
+from project_git import Project, git
 from project_server import ProjectServer
 from test_project_stack import StackTests
 
 os.defpath = str(Path(shutil.which("node")).parent) + ":" + os.defpath
+discovery = "--discover" in sys.argv
+
+def setup_root(f):
+    # One root package with a real npm lock layout. Never run its dev script.
+    root = Path(f.enterContext(tempfile.TemporaryDirectory())).resolve()
+    f.repo = f.app = root / "shop"
+    f.tasks = root / "tasks"
+    f.src, f.api = "src/view.jsx", "api/index.mjs"
+    for folder in ("src", "api", "node_modules/hono"):
+        (f.app / folder).mkdir(parents=True)
+    (f.app / ".gitignore").write_text("node_modules/\n")
+    (f.app / "index.html").write_text('<script type="module" src="/src/view.jsx"></script>')
+    (f.app / "dev.mjs").write_text("throw Error('do not run the project script')")
+    dependencies = {"hono": "5.0.6"}
+    f.manifest = {"name": "shop", "scripts": {"dev": "node dev.mjs"}, "dependencies": dependencies}
+    packages = {"": f.manifest, "node_modules/hono": {"version": dependencies["hono"]}}
+    f.lock = {"lockfileVersion": 3, "packages": packages}
+    locked = json.loads(Path("vite/package-lock.json").read_text())["packages"]
+    for name in ("react", "react-dom", "vite"):
+        key = "node_modules/" + name
+        packages[key] = locked[key]
+        dependencies[name] = locked[key]["version"]
+        shutil.copytree(Path("vite") / key, f.app / key)
+    # Minimal test double for Hono. The API still executes in the real worker.
+    module = f.app / "node_modules/hono"
+    (module / "package.json").write_text(json.dumps({
+        "name": "hono", "version": dependencies["hono"], "type": "module", "exports": "./index.js",
+    }))
+    (module / "index.js").write_text("""
+      export class Hono {
+        handlers = new Map()
+        get(path, handler) { this.handlers.set("GET " + path, handler) }
+        post(path, handler) { this.handlers.set("POST " + path, handler) }
+        fetch(request) {
+          const handler = this.handlers.get(request.method + " " + new URL(request.url).pathname)
+          return handler({json: data => Response.json(data)})
+        }
+      }
+    """)
+    (f.app / f.api).write_text("""
+      import {Hono} from "hono"
+      const app = new Hono()
+      app.get("/api/limit", c => c.json({limit:1}))
+      app.post("/api/limit", c => c.json({ok:true}))
+      export default app
+    """)
+    git(f.repo, "init", "--template=", "-b", "main")
+
 f = StackTests()
 try:
-    f.setUp()
+    if discovery:
+        setup_root(f)
+    else:
+        f.setUp()
+        (f.repo / f.api).write_text("export default () => Response.json({limit:1})")
     (f.app / "vite.config.mjs").write_text("export default {}")
-    (f.repo / f.api).write_text("export default () => Response.json({limit:1})")
     (f.app / "src/archive.jsx").write_text("export default function Archive(){return <p>归档</p>}")
     (f.repo / f.src).write_text("""
       import React, {useState} from "react"
@@ -39,7 +92,13 @@ try:
       createRoot(document.body).render(<Order />)
     """)
     f.seed()
-    lab = ProjectLab(f.project(joint=True), realtime="local")
+    if discovery:
+        from stack_discovery import discover
+        project = Project(f.repo, f.tasks, web=True, dynamic=True)
+        discover(project)
+    else:
+        project = f.project(joint=True)
+    lab = ProjectLab(project, realtime="local")
     f.addCleanup(lab.close)
     lab.hands_free = True
 
@@ -47,7 +106,11 @@ try:
         raise AssertionError("unexpected manual draft or dialogue")
 
     def clarify(notes, previous, scope, turn):
-        assert set(scope.splitlines()) == {f.src, f.api} and not f.tasks.exists()
+        assert set(scope.splitlines()) == {f.src, f.api}
+        if discovery and notes == ["改成十四个字符"]:
+            assert previous["behavior"] == "最多十二个字符" and lab.iteration == 1
+            return dict(previous, behavior="最多十四个字符"), "已订正上限。", None
+        assert not f.tasks.exists()
         question = "订单最多几个字符？"
         if not previous:
             assert notes == ["给创建订单加个长度限制"]
@@ -61,10 +124,16 @@ try:
         assert schema == project_model.CHANGES_SCHEMA
         data = json.loads(prompt.splitlines()[-1])
         assert set(data["source"]) == {f.src, f.api}
-        assert data["spec"]["behavior"] == "最多十二个字符" and not data["spec"]["question"]
+        assert not data["spec"]["question"]
+        if discovery and lab.iteration == 1:
+            assert data["spec"]["behavior"] == "最多十四个字符"
+            old, new = "12", "14"
+        else:
+            assert data["spec"]["behavior"] == "最多十二个字符"
+            old, new = "1", "12"
         return dict(changes=[
-            dict(file=f.src, edits=[dict(old="maxLength={1}", new="maxLength={12}")]),
-            dict(file=f.api, edits=[dict(old="limit:1", new="limit:12")]),
+            dict(file=f.src, edits=[dict(old="maxLength={" + old + "}", new="maxLength={" + new + "}")]),
+            dict(file=f.api, edits=[dict(old="limit:" + old, new="limit:" + new)]),
         ]), None
 
     model.draft = model
@@ -180,9 +249,10 @@ async function check(p, url, decoder) {
     assert(digits === events[0].code);
     return digits;
   };
-  async function authorize(action, text) {
+  async function authorize(action, text, duringChallenge) {
     const before = await state();
     const digits = await challenge(action, text);
+    if (duringChallenge) await duringChallenge();
     assert.equal((await state()).revision, before.revision);
     const [req,{headers,events}] = await Promise.all([
       p.waitForRequest(url + "realtime/confirm"),
@@ -212,6 +282,27 @@ async function check(p, url, decoder) {
   const start = await state();
   assert.equal(start.phase,"IDLE");
   assert.deepEqual(start.selected,[]);
+  const files = ["api/index.mjs","src/view.jsx"].map(file => discover ? file : "apps/shop/" + file);
+  const routeRow = method => p.locator("#routeList li").filter({hasText:method + " /api/limit"});
+  let getIndex;
+  if (discover) {
+    assert.equal(start.vite,".");
+    assert.equal(start.api_entry,files[0]);
+    await see("discovery","api/index.mjs");
+    const {routes,startup,observed} = start.discovery;
+    assert(startup.length);
+    assert.deepEqual(observed,[]);
+    assert.equal(routes.length,2);
+    getIndex = routes.findIndex(r => r.method === "GET" && r.path === "/api/limit");
+    assert(getIndex >= 0);
+    assert.deepEqual(routes[getIndex].callers,[{file:files[1],page:"/"}]);
+    assert.deepEqual(routes.find(r => r.method === "POST" && r.path === "/api/limit").callers,[]);
+    await routeRow("GET").filter({hasText:files[1]}).waitFor();
+    await routeRow("POST").filter({hasText:"未观测"}).waitFor();
+  } else {
+    assert(!("discovery" in start));
+    assert(!await el("discovery").isVisible());
+  }
   const git = (...args) => execFileSync("git", ["--no-optional-locks","-C",start.repo,...args], {encoding:"utf8"}).trim();
   await el("rtHandsFree").check();
   await el("rtMic").click();
@@ -220,7 +311,6 @@ async function check(p, url, decoder) {
   await see("question","订单最多几个字符");
   await see("location","view.jsx");
   const pending = await state();
-  const files = ["apps/shop/api/index.mjs","apps/shop/src/view.jsx"];
   assert.deepEqual(pending.selected.sort(),files);
   assert.equal(pending.voice_scope,start.voice_scope);
   assert(!pending.actions.includes("approve"));
@@ -251,14 +341,66 @@ async function check(p, url, decoder) {
   }
   await authorize("run","确认运行");
   const live = p.frameLocator("#live");
-  await live.getByRole("button",{name:"创建订单"}).click();
-  await live.locator("output").filter({hasText:"12"}).waitFor();
-  assert.equal(await live.getByRole("textbox").getAttribute("maxlength"),"12");
-  const running = await state();
-  assert.equal(running.dev_url,preview);
-  assert.equal(running.phase,"PREVIEW_ALIGN");
+  async function interact(limit) {
+    await live.locator('input[maxlength="' + limit + '"]').waitFor();
+    const initial = await state();
+    assert.equal(initial.dev_url,preview);
+    assert.equal(initial.phase,"PREVIEW_ALIGN");
+    if (discover) {
+      assert.deepEqual(initial.discovery.observed,[]);
+      await routeRow("GET").filter({hasText:"未观测"}).waitFor();
+    }
+    const [response] = await Promise.all([
+      p.waitForResponse(preview + "api/limit"),
+      live.getByRole("button",{name:"创建订单"}).click(),
+    ]);
+    assert.equal(response.status(),200);
+    assert.equal(response.request().method(),"GET");
+    assert.deepEqual(await response.json(),{limit});
+    await live.locator("output").filter({hasText:String(limit)}).waitFor();
+    if (discover) {
+      await routeRow("GET").filter({hasText:"HTTP 200"}).waitFor();
+      await routeRow("POST").filter({hasText:"未观测"}).waitFor();
+      const result = await state();
+      assert.deepEqual(result.discovery.observed,[{route:getIndex,status:200}]);
+      assert.equal(result.revision,initial.revision);
+    }
+    return initial;
+  }
+  let running = await interact(12);
+  if (discover) {
+    await say("改成十四个字符");
+    await see("spec","最多十四个字符");
+    assert(!(await state()).actions.includes("commit"));
+    await authorize("approve","确认编码");
+    await see("apiSource","limit:14");
+    await see("candidateDiff","maxLength={14}");
+    const waiting = await state();
+    assert.equal(waiting.phase,"AWAITING_RUN");
+    assert.equal(await live.getByRole("textbox").getAttribute("maxlength"),"12");
+    await authorize("run","确认运行");
+    const updated = await interact(14);
+    assert.equal(updated.iteration,2);
+    assert.equal(updated.worktree,running.worktree);
+    assert.equal(updated.branch,running.branch);
+    running = updated;
+  }
   assert.equal(git("rev-parse",running.branch),start.base);
-  await authorize("commit","确认提交");
+  async function rootFetch() {
+    // A root-relative request must stay inside the preview prefix. It must
+    // neither leak its query into discovery nor invalidate a pending challenge.
+    const before = (await state()).discovery;
+    const resource = "/api/limit?unused=private";
+    const [response, body] = await Promise.all([
+      p.waitForResponse(preview + resource.slice(1)),
+      live.locator("body").evaluate(async (_, path) => (await fetch(path)).json(), resource),
+    ]);
+    assert.equal(response.request().method(),"GET");
+    assert.equal(response.status(),200);
+    assert.deepEqual(body,{limit:14});
+    assert.deepEqual((await state()).discovery,before);
+  }
+  await authorize("commit","确认提交", discover ? rootFetch : undefined);
   await el("sha").waitFor();
   const final = await state();
   assert.equal(final.phase,"COMMITTED");
@@ -268,14 +410,17 @@ async function check(p, url, decoder) {
   assert.equal(git("diff",start.base,final.commit),running.diff.trimEnd());
   assert.equal(git("rev-parse","HEAD"),start.base);
   assert.equal(git("status","--porcelain"),"");
-  assert.deepEqual(actions,["locate","clarify"]);
-  assert.deepEqual(confirmations,["approve","run","commit"]);
+  if (discover) assert.deepEqual(final.discovery.observed,[]);
+  assert.deepEqual(actions,discover ? ["locate","clarify","clarify"] : ["locate","clarify"]);
+  assert.deepEqual(confirmations,discover ? ["approve","run","approve","run","commit"] : ["approve","run","commit"]);
   assert.deepEqual(errors,[]);
   assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
 }
 
 (async () => {
-  const server = spawn("python3",["-B","-c",fixture],{cwd:__dirname,stdio:["pipe","pipe","inherit"]});
+  const args = ["-B","-c",fixture];
+  if (discover) args.push("--discover");
+  const server = spawn("python3",args,{cwd:__dirname,stdio:["pipe","pipe","inherit"]});
   const exited = once(server,"exit");
   let browser;
   try {
@@ -284,6 +429,7 @@ async function check(p, url, decoder) {
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
     browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
     await check(await browser.newPage(),url,server.stdin);
+    if (discover) console.log("PASS discovered project, GET/POST evidence, voice revision and observation reset");
     console.log("PASS hands-free location, clarification, echo and wrong-code rejection, candidate, API and lost commit receipt");
   } finally {
     server.stdin.end();

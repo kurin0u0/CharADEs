@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import react from "@vitejs/plugin-react";
 import { build, createServer } from "vite";
 import { dialogueBridge } from "./dialogue.mjs";
+import { observe } from "./route_observer.mjs";
 
 const root = process.cwd();
 const deps = join(import.meta.dirname, "node_modules");
@@ -176,14 +177,45 @@ function routes(origin, getFiles, api) {
   };
 }
 
-async function serve(files, origin, dialogue) {
+// Existing apps often use fetch("/api/items") with a Vite proxy. Keep those
+// calls inside the random preview path. Never expose /api directly on the port.
+function installApiBase(prefix) {
+  const send = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    if (typeof input === "string" && input.startsWith("/api/")) {
+      const path = input.split(/[?#]/, 1)[0];
+      if (/^\/api\/[\w./-]+$/.test(path) && new URL(input, location.origin).pathname === path) {
+        input = prefix + input.slice(1);
+      }
+    }
+    return send(input, init);
+  };
+}
+
+function apiBase() {
+  return {
+    name: "charades-local-api",
+    transformIndexHtml() {
+      return [{tag:"script", attrs:{nonce}, injectTo:"head-prepend",
+        children:"(" + installApiBase.toString() + ")(" + JSON.stringify(base) + ");"}];
+    }
+  };
+}
+
+async function serve(files, origin, dialogue, sink) {
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
   const current = () => files;
   let api;
-  const routeApi = stack ? {handle: (...args) => api.handle(...args)} : null;
+  let version = 0;
+  const routeApi = stack ? {async handle(req, res, route, host) {
+    const atStart = version;
+    const status = await api.handle(req, res, route, host);
+    if (sink && atStart && atStart === version) observe(sink, version, req.method, route, status);
+  }} : null;
   const server = await createServer({
     ...common, cacheDir, base, html: { cspNonce: nonce },
     plugins: [routes(origin, current, routeApi), snapshots(current), react(),
+      sink && apiBase(),
       dialogue && dialogueBridge(origin, nonce)],
     optimizeDeps: { noDiscovery: true, include: packages.concat(stack?.include ?? []) },
     server: {
@@ -217,6 +249,7 @@ async function serve(files, origin, dialogue) {
       check(publishApi === undefined || (publishApi === true && stack?.edit));
       const next = overlay(files, changes, true);
       if (stack?.edit) await api.publish(publishApi === true);
+      version++;
       files = next;
       for (const name of Object.keys(changes)) server.watcher.emit("change", source(name));
       send("ok");
@@ -240,7 +273,7 @@ try {
   check(initial.has(join(root, "index.html")));
   validateResources(initial);
   if (process.argv[2] === "check") await compile(initial, changes);
-  else if (process.argv[2] === "serve") await serve(initial, origin, payload.dialogue === true);
+  else if (process.argv[2] === "serve") await serve(initial, origin, payload.dialogue === true, payload.observe);
   else check(false);
 } catch {
   process.exitCode = 1;

@@ -19,6 +19,7 @@
 
 - 节点文档：[stack-discovery](docs/stack-discovery/spec-astra.md)
 - 新增：启动发现、路由关联、预览请求观测和真人口述验收契约（#42）。
+- 新增：从可信 npm 仓库发现启动入口、前端页面到 Hono 的调用关系与按预览版本隔离的 HTTP 状态（#43）。
 
 ## 2026-12-29 · 口述定位与语音审批 · Astra
 

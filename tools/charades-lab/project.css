@@ -156,3 +156,14 @@ body:has(#visualDialog[open]) { overflow: hidden }
 @media (min-width: 801px) {
   #outcome #speech:has(#capture:not([hidden])) .row button { min-width: 100px }
 }
+
+#discovery { border-block: 1px solid var(--line); padding: 13px 0; margin: 0 0 20px; overflow-wrap: anywhere }
+#discovery p { margin: 4px 0; color: var(--muted); font-size: .88rem }
+#discovery summary { margin-top: 12px; cursor: pointer; font-weight: 650 }
+#routeCount { margin-left: 6px; color: #1a5640; font-size: .85rem }
+#routeList { list-style: none; padding: 0; margin: 8px 0 0; max-height: 17rem; overflow-y: auto }
+#routeList li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; border-top: 1px solid var(--line); padding: 9px 2px; align-items: baseline }
+#routeList small { grid-column: 1 / -1; white-space: pre-line }
+#routeList small, #routeList span { color: var(--muted); font-size: .82rem }
+#routeList span.received { color: #166047; font-weight: 700 }
+#routeList span.rejected { color: #a13614; font-weight: 700 }
