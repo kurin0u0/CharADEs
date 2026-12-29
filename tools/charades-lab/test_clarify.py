@@ -704,6 +704,45 @@ class Intent(unittest.TestCase):
         fake, _ = self.patch("按钮别改成绿色，标题改成首页", old, 行为="按钮改成绿色", 验收="看到绿色")
         self.assertEqual((fake or old)["behavior"], old["behavior"])
 
+    def test_constraints_obligations_and_same_value_on_different_elements(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("禁止添加按钮", "布局不要调整"):
+            restricted, _ = self.patch(text, old, "限制", 限制=text)
+            self.assertEqual(restricted["behavior"], old["behavior"])
+            self.assertIn(text, restricted["non_goals"])
+            self.assertIn(old["non_goals"], restricted["non_goals"])
+        for text in ("不能不把按钮改成绿色", "不得不把按钮改成绿色，字号别动"):
+            changed, _ = self.patch(text, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertIn("绿色", changed["behavior"])
+            self.assertNotIn("绿色", changed["non_goals"])
+            if "字号" in text:
+                self.assertIn("字号别动", changed["non_goals"])
+        for denial in ("标题不要改成绿色", "不要把标题改成绿色"):
+            raw = "把按钮改成绿色，" + denial
+            changed, _ = self.patch(raw, old, 目标="把标题改成绿色", 行为="按钮改成绿色", 验收="按钮显示绿色", 限制=denial)
+            self.assertNotIn("标题", changed["goal"])
+            self.assertIn("绿色", changed["behavior"])
+            self.assertIn(denial, changed["non_goals"])
+            wrong, _ = self.patch(raw, old, 行为="按钮和标题改成绿色", 验收="按钮和标题都显示绿色")
+            self.assertEqual((wrong or old)["behavior"], old["behavior"])
+
+    def test_extra_model_edits_are_not_authorized_by_an_unrelated_clause(self):
+        question, _ = self.patch("给备注加个长度限制")
+        ready, _ = self.patch("十个字", question)
+        for old in (question, ready):
+            for refusal in ("暂不调整", "我先别动", "无需调整", "我暂时不改了", "我不改", "先不要动"):
+                raw = "改成十五个，" + refusal + "，布局不变"
+                with self.subTest(raw=raw):
+                    changed, _ = self.patch(raw, old, 行为="备注最多十五个字符", 验收="十五个字符")
+                    self.assertEqual((changed or old)["behavior"], old["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("按钮别改成绿色了，标题改成首页", "别改成绿色吧，标题改成首页",
+                    "别改成绿也别改成蓝，标题改成首页", "按钮不改成绿色，布局不调整",
+                    "布局不要调整，标题改成首页"):
+            with self.subTest(raw=raw):
+                changed, _ = self.patch(raw, old, 行为="按钮绿色、标题首页、调整布局", 验收="标题首页")
+                self.assertEqual((changed or old)["behavior"], old["behavior"])
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

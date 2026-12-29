@@ -62,8 +62,9 @@ ASK_CONSTRAINT = "具体要取消哪条限制？请说出完整的保留项。"
 REVOKE = re.compile(
     r"^(?:请)?(?:取消|撤销|去掉|解除)[“「]?([^，。；,;”」]*?)[”」]?(?:这条|的)?限制(?:[，。；,; ]+|$)"
 )
+NEGATOR = r"别|不要|不用|不想|不能|暂不|禁止|不许|不得|无需|不必|勿|不"
 WITHDRAW = re.compile(
-    r"(?:我?还是|就)?(?:算了|(?:算了)?(?:暂时|现在)?先?(?:别|不|不要|不用|不想|不能)"
+    rf"(?:我|还是|就|请|先|暂时|现在|那)*(?:算了|(?:算了)?先?(?:{NEGATOR})"
     r"再?(?:改动?|修改|动|调整|更改)了?)[吧啊]?"
 )
 
@@ -161,7 +162,13 @@ SHORT_LIMIT = re.compile(
     rf"(?:以内)?(?:就行了?|就可以了?|就好|就够了?|走|好了)?[吧啊呀]?"
 )
 EDIT = r"改成|改为|换成|变成|调整为?|增加|新增|添加|设为"
-DENIED_EDIT = re.compile(rf"(?:别|不要|不用|不想|不能|暂不|禁止|不许|不得|无需)[^，,。；;]*(?:{EDIT})")
+DENIED_EDIT = re.compile(rf"(?:{NEGATOR})[^，,。；;]*(?:{EDIT})")
+# Only detach a named, independent UI constraint from a numeric answer.
+OTHER_PROPERTY = r"(?:字号|字体|颜色|布局|样式|接口|输入|按钮颜色|背景色)"
+SEPARATE = re.compile(
+    rf"(?:保留|保持|别动|别改|不改|不要动|不要改){OTHER_PROPERTY}|"
+    rf"{OTHER_PROPERTY}(?:别动|不变|保持不变|不要动|别改)"
+)
 KEEP_END = re.compile(r"[\w ]{1,32}(?:别动|不变|不要动|保持不变|别改)")
 UNCLEAR = re.compile(r"还没|或者|不确定|左右|大概|也许|差不多|至少|下限|吗|[？?]|保留收入")
 # Prevent a concatenation or an approximation (十一二、十二三) being
@@ -178,29 +185,47 @@ def bound_subject(old, match):
     return re.split(r"[，。；,;]", old["behavior"][:match.start()])[-1]
 
 
+def statement(text):
+    # An explicit obligation is not a ban. Never apply this to controls.
+    return re.sub(r"^(?:不得不|不能不|不对)[，, ]*", "", text.strip())
+
+
 def keep_clause(text):
-    return BOUNDARY.match(text) or KEEP_END.fullmatch(text.strip()) or DENIED_EDIT.search(text)
+    line = statement(text)
+    return BOUNDARY.match(line) or KEEP_END.fullmatch(line) or DENIED_EDIT.search(line)
 
 
-def supported_edit(raw, delta):
-    """In a mixed instruction require positive evidence for the proposed change."""
-    clauses = re.split(r"[，,。；;]", raw)
+def ground_mixed_edit(raw, delta):
+    """For mixed edits, match the entire proposal to a single affirmative clause."""
+    clauses = [statement(c) for c in re.split(r"[，,。；;]", raw) if c.strip()]
     denied = [c for c in clauses if DENIED_EDIT.search(c)]
     if not denied:
         return True
-    proposed = delta["behavior"] + delta["acceptance"]
-    for clause in denied:
-        value = re.split(EDIT, clause)[-1].strip()
-        if value and value in proposed:
-            return False
-    for clause in clauses:
-        if keep_clause(clause) or re.search("不|别|没|禁止|或", clause):
-            continue
-        change = re.fullmatch(rf"(?:把|将)?({FIELD}?)?(?:{EDIT})(.+)", clause.strip())
-        if (change and (not change[1] or change[1] in delta["behavior"])
-                and change[2] in delta["behavior"] and change[2] in delta["acceptance"]):
-            return True
-    return False
+    changes = [c for c in clauses if not keep_clause(c)]
+    if len(changes) != 1 or re.search("不|别|没|禁止|或", changes[0]):
+        return False
+    change = re.fullmatch(rf"(?:把|将)?({FIELD}?)(?:{EDIT})({FIELD})", changes[0])
+    if not change:
+        return False
+    subject, value = change.groups()
+    # A title and a button can share a colour. Same-subject conflicts,
+    # missing objects and claims beyond the spoken change need a question.
+    if any(subject in c or not re.search(rf"{FIELD}?(?:{NEGATOR})|(?:{NEGATOR})(?:把|将){FIELD}", c)
+           for c in denied):
+        return False
+    behavior = re.fullmatch(rf"(?:把|将)?{subject}(?:{EDIT})?{value}[。]?", delta["behavior"])
+    check = re.fullmatch(
+        rf"(?:看到|检查|确认)?(?:{subject})?(?:显示|为|变成|是|{EDIT})?{value}(?:的?{subject})?[。]?",
+        delta["acceptance"],
+    )
+    if not (behavior and check):
+        return False
+    # Only the accepted change may supply a new goal. The original
+    # constraint clauses are collected verbatim below.
+    if delta["goal"]:
+        delta["goal"] = changes[0]
+    delta["non_goals"] = ""
+    return True
 
 
 def spoken_limit(raw, old):
@@ -216,9 +241,8 @@ def spoken_limit(raw, old):
     # Only strip independent restrictions. A withdrawal or a constraint
     # about this same bound must never disappear during normalization.
     parts = re.split("[，,；;。]", raw)
-    while len(parts) > 1 and keep_clause(parts[-1]):
-        if (re.search(N, parts[-1]) or re.search("上限|字数|长度|限制|数值|这个|它", parts[-1])
-                or (target and target in parts[-1])):
+    while len(parts) > 1 and SEPARATE.fullmatch(parts[-1].strip()):
+        if target and target in parts[-1]:
             return raw
         parts.pop()
     line = conversational("，".join(parts))
@@ -659,8 +683,12 @@ def resolve(content, turns, previous, scope):
     if re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        if not supported_edit(raw, delta):
-            return (dict(old), old["question"]) if question else (None, "保持原方案。")
+        restriction = kind == "限制" and not delta["behavior"] and not delta["acceptance"]
+        if not restriction and not ground_mixed_edit(raw, delta):
+            if question:
+                return dict(old), old["question"]
+            ask = "请分别说明要修改的对象和需要保留的内容。"
+            return dict(old, question=ask, scope=scope), ask
         # A guessed delta must not leak into an unfinished numeric card,
         # even if the model calls it an addition or a correction.
         if question.endswith(ASK_LIMIT) and (not keep_clause(raw) or re.search(N, raw)):
