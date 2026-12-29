@@ -266,6 +266,14 @@ def append(before, extra):
     return before + "；" + extra
 
 
+WHERE = re.compile("哪里|什么位置|哪边|哪儿")
+POSITION = re.compile(r"[左右][上下]角|[左右前后上下][方侧边面]|顶部|底部|中间|中央|居中")
+SUBJECT = re.compile(
+    rf"^(?:请问[，, ]*)?(?:你希望|你想|您想)?(?:把|将)?({FIELD}?)"
+    r"(?:要|应该|需要|希望|想|放在|显示在|放到|放置|摆在|位于|改成|改为|在哪里|是什么|叫什么)"
+)
+
+
 def revise_clauses(raw, old, delta):
     """Replace only clauses unambiguously named by the speaker.
 
@@ -277,30 +285,50 @@ def revise_clauses(raw, old, delta):
     )
     target = subject[1] if subject else ""
     fields = ("behavior", "acceptance")
-    if not any(re.search(r"[；;。]", old[k].rstrip("。")) for k in fields):
+    question = old["question"]
+    named = SUBJECT.match(question)
+    location = bool(WHERE.search(question))
+    multiple = any(re.search(r"[；;。]", old[k].rstrip("。")) for k in fields)
+    if not multiple and not (location and named):
+        if question and target and named and target != named[1]:
+            return dict(old)
         return None
-    ask = dict(old, question="具体要把哪一项改成什么？")
+    ask = dict(old, question=question or "具体要把哪一项改成什么？")
     if not all(delta[k] for k in fields):
         return ask
-    if not target and old["question"]:
-        # A short answer can omit the noun the question just introduced.
-        # Require common wording to identify exactly one clause in BOTH
-        # fields. The answer adds detail, it does not replace that clause.
-        question = old["question"]
-        anchors = {
-            question[i:i + 2] for i in range(len(question) - 1)
-            if question[i:i + 2].isalnum()
-            and all(question[i:i + 2] in delta[k] for k in fields)
-        }
+    if question and (not target or (location and named and named[1] == target)):
+        # Only the named subject at the start of the question is eligible.
+        # A shared verb such as 显示 can also occur in a different clause.
+        if not named or not all(named[1] in delta[k] for k in fields):
+            return dict(old)
         spec = dict(old, question="")
         for key in fields:
             parts = re.split(r"([；;。])", old[key])
-            indices = [i for i, part in enumerate(parts) if any(a in part for a in anchors)]
+            indices = [i for i, part in enumerate(parts) if named[1] in part]
             if len(indices) != 1:
                 return dict(old)
             i = indices[0]
             extra = delta[key].rstrip("。")
-            if parts[i] in extra:
+            if location and not re.search("角|边|侧|方|面|顶部|底部|中间|中央|居中|内|外|旁|左|右|上|下", raw):
+                return dict(old)
+            positions = POSITION.findall(parts[i])
+            if location and positions:
+                proposed = POSITION.findall(extra)
+                if len(positions) != 1 or len(proposed) != 1 or proposed[0] not in raw:
+                    return dict(old)
+                # Keep reference elements (e.g. 列表 in 列表下方).
+                def phrase(line, direction):
+                    prefix = line[:line.index(direction)]
+                    marker = re.search(r"(?:在|于|到)([a-zA-Z0-9_\u4e00-\u9fff]{0,12})$", prefix)
+                    return (marker[1] if marker else "") + direction
+
+                new_place = phrase(extra, proposed[0])
+                if new_place not in raw:
+                    return dict(old)
+                parts[i] = parts[i].replace(phrase(parts[i], positions[0]), new_place, 1)
+            elif location and re.search("位于|放在|置于|坐标|位置|在", parts[i]):
+                return dict(old)
+            elif parts[i] in extra:
                 parts[i] = extra
             elif extra not in parts[i]:
                 parts[i] += "，" + extra
@@ -308,7 +336,8 @@ def revise_clauses(raw, old, delta):
         return spec
     if not target:
         return ask
-    spec = dict(old, question="")
+    answered = named and named[1] == target
+    spec = dict(old, question="" if answered else question)
     for key in fields:
         parts = re.split(r"([；;。])", old[key])
         indices = [i for i, part in enumerate(parts) if target in part]
@@ -471,12 +500,12 @@ def resolve(content, turns, previous, scope):
     ):
         ask = "改完后，怎样验证这个效果？"
     if (previous and not corrected and kind == "补充" and old["question"]
-            and re.search("哪里|什么位置|哪边|哪儿", old["question"])
+            and WHERE.search(old["question"])
             and re.fullmatch(r"(?:就)?(?:放在?)?\w{0,12}(?:角|边|侧|方|面|顶部|底部|中间|中央)", raw)
             and not re.match("再|另外|同时|还有|顺便", raw)):
         focused = revise_clauses(raw, old, delta)
-        if focused and not focused["question"]:
-            spec, ask = focused, ""
+        if focused:
+            spec, ask = focused, focused["question"]
     if (previous and not corrected and not addition and not ask
             and kind in ("订正", "修改") and old["behavior"] and delta["behavior"]):
         revision = revise_clauses(raw, old, delta)

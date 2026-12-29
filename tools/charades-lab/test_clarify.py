@@ -428,6 +428,34 @@ class Intent(unittest.TestCase):
         unsure, _ = self.patch("右下角", both, 行为="按钮置于右下角", 验收="按钮在右下角")
         self.assertTrue(unsure["question"])
         self.assertEqual(unsure["behavior"], both["behavior"])
+        more, _ = self.patch("列表下方", both, "补充", 行为="按钮放在列表下方", 验收="按钮位于列表下方")
+        self.assertEqual(more, both)
+        verbs = dict(old, behavior="按钮蓝色；页面显示字数", acceptance="按钮蓝色；页面显示字数",
+                     question="按钮要显示在哪里？")
+        for kind in ("修改", "补充"):
+            unclear, _ = self.patch("右下角", verbs, kind, 行为="显示在右下角", 验收="显示在右下角")
+            self.assertEqual(unclear, verbs)
+            named, _ = self.patch("右下角", verbs, kind, 行为="按钮显示在右下角", 验收="按钮显示在右下角")
+            self.assertFalse(named["question"])
+            self.assertEqual(named["behavior"], "按钮蓝色，按钮显示在右下角；页面显示字数")
+
+    def test_different_subject_keeps_question_and_position_answer_replaces(self):
+        title = dict(CARD, goal="任务页", behavior="按钮蓝色；标题显示任务",
+                     acceptance="按钮显示蓝色；看到任务标题", question="标题要改成什么？")
+        rev, _ = self.patch("按钮改为绿色", title, 行为="按钮改为绿色", 验收="按钮显示绿色")
+        self.assertEqual(rev["behavior"], "按钮改为绿色；标题显示任务")
+        self.assertEqual(rev["question"], title["question"])
+        pos = dict(title, behavior="按钮在左上角；新增任务后显示剩余数",
+                   acceptance="按钮位于左上角；剩余数加一", question="按钮要放在哪里？")
+        relative, _ = self.patch("列表下方", pos, 行为="按钮放在列表下方", 验收="按钮在列表下方")
+        self.assertEqual(relative["behavior"], "按钮在列表下方；新增任务后显示剩余数")
+        for kind in ("修改", "补充"):
+            new, _ = self.patch("右下角", pos, kind, 行为="按钮置于右下角", 验收="按钮在右下角")
+            self.assertFalse(new["question"])
+            self.assertNotIn("左上角", str(new))
+            for key in ("behavior", "acceptance"):
+                self.assertIn("右下角", new[key])
+                self.assertIn("剩余数", new[key])
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
