@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-30 · 持续中文口述 · Astra
+
+- 新增[长句、无文件对话和局部补答契约](docs/adr/0023-continuous-mandarin-astra.md)及 A7–A9 验收（#67，节点 `mandarin-asr`）
+
 ## 2026-12-30 · 试用本机复听 · Astra
 
 - 修复未选文件时的复听入口。增加[只读对照](docs/adr/0022-asr-check-astra.md)，提示一致、不同、超长和缺失结果。将「重新听」改为「丢弃重说」（#65，节点 `mandarin-asr`）

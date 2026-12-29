@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 长句复听与局部追问设计（Astra）
+
+[#67](https://github.com/kurin0u0/CharADEs/issues/67) 确定下一步的[交互和验收](docs/mandarin-asr/ac-astra.md)。一段口述分段复听后再理解，没有文件时也能聊天，数值或单位不清楚时只补那一处。实现与本机验证另行记录。
+
 ## 2026-12-30 · 先试中文复听（Astra）
 
 空闲且未选文件时，勾选「边聊边改 Spec」和「本次普通口述优先用 FireRedASR2」，点「只开麦 · 试用复听」。停顿或点「说完了」后自动对照，试用不改项目。要更新 Spec，请先结束试用，选齐文件后再开麦。[操作说明](tools/charades-lab/README.md) · [试用范围](docs/adr/0022-asr-check-astra.md)
