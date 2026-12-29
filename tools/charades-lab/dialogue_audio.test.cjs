@@ -135,11 +135,42 @@ test("manual finish only submits an active complete turn once, never silence, ov
   frames(15,0.15); // Late syllables must not form an independent command.
   frames(26,0);
   assert.equal(calls.length,2);
-  frames(401,0.1); mic.submit();
+  frames(3001,0.1); mic.submit();
   frames(20,0.1); frames(26,0);
   assert.deepEqual(calls.slice(2),["voice","long"]);
   frames(10,0.1); mic.close(); mic.submit();
   assert.deepEqual(calls.slice(4),["voice","closed"]);
+});
+
+test("local long turns keep the prefix and tail in one turn, including manual finish after 8s", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  frames(90,0); frames(12,0.0015); frames(30,0);
+  frames(3000,0.1); frames(26,0);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].bytes.length,(60+3000+8)*640);
+  assert.equal(calls[1].bytes.readInt16LE(18*640),49);
+  assert.equal(calls[1].bytes.readInt16LE(3059*640),3276);
+  frames(777,0.1); mic.submit(); mic.submit();
+  assert.equal(calls.length,4);
+  assert.equal(calls[3].bytes.length,777*640);
+  mic.close();
+});
+
+test("local overrun offers only a bounded prefix after silence and never dispatches the tail", async () => {
+  let prefix, warnings = 0;
+  const {mic, frames, calls} = rig({adaptive:true, onLimit:() => warnings++, onLong:pcm => { prefix = pcm; }});
+  await mic.ready;
+  frames(3000,0.1); frames(1,-0.5); mic.submit(); frames(20,0); frames(20,-0.5);
+  assert.equal(warnings,1);
+  assert.equal(prefix,undefined);
+  frames(26,0);
+  assert.deepEqual(calls,["voice"]);
+  assert.equal(prefix.byteLength,3000*640);
+  assert.equal(Buffer.from(prefix).readInt16LE(prefix.byteLength-2),3276);
+  frames(28,0.2); frames(26,0);
+  assert.equal(calls.length,3);
+  mic.close();
 });
 
 test("a click followed by thirteen quiet bursts cannot start thirteen additional turns", async () => {

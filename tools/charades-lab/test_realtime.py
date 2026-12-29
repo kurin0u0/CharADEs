@@ -96,7 +96,8 @@ class Conversation(ProjectHTTPFixture):
             {"X-Lab-Session": "invalid"},
         ]:
             self.speak(status=400, **field)
-        for body in (b"rgb", b"xrgb", b"x" * 256005):
+        self.speak(body=b"", status=400, **{"Content-Length": str(1963520 + 5)})
+        for body in (b"rgb", b"xrgb"):
             self.speak(body=body, status=400)
         self.speak(status=409, **{"X-Lab-Revision": "11"})
         self.speak(status=409, **{"X-Lab-Session": "0" * 48})
@@ -112,6 +113,22 @@ class Conversation(ProjectHTTPFixture):
         self.request(
             "/realtime/open", self.open_data.replace(b"local", b"openai"), status=409
         )
+
+    def test_local_maximum_with_frame_and_cloud_boundary(self):
+        pcm = bytes(1963520)
+        self.speak(body=pcm + b"rgb")
+        self.decode.assert_called_once_with(pcm)
+        self.assertIsNotNone(self.model.call_args.kwargs["image"])
+        self.speak(2, status=400, **{"X-Lab-Partial": "1"})
+        self.post("close")
+        self.lab.realtime = "openai"
+        data = self.open_data.replace(b"local", b"openai")
+        self.sid = json.loads(self.request("/realtime/open", data)[1])["session"]
+        self.speak(body=b"", status=400, **{"Content-Length": "256005"})
+        fields = {"X-Lab-Width": "0", "X-Lab-Height": "0", "X-Lab-Partial": "1"}
+        self.speak(body=b"00", status=400, **fields)
+        self.speak(body=bytes(256000) + b"rgb")
+        self.assertEqual(self.decode.call_count, 2)
 
     def test_only_local_control_words_can_stop(self):
         self.lab.phase = "EXECUTING"

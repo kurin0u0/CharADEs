@@ -49,7 +49,7 @@ class VoiceSessions(ProjectHTTPFixture):
         )
         return json.loads(body).get("session")
 
-    def turn(self, sid, number=1, *, frame=False, status=200, **headers):
+    def turn(self, sid, number=1, *, frame=False, status=200, audio=b"00", **headers):
         fields = {
             "Content-Type": "application/octet-stream",
             "X-Lab-Session": sid,
@@ -59,7 +59,7 @@ class VoiceSessions(ProjectHTTPFixture):
         }
         _, out = self.request(
             "/realtime/turn",
-            b"00rgb" if frame else b"00",
+            audio + (b"rgb" if frame else b""),
             status=status,
             **(fields | headers),
         )
@@ -95,6 +95,26 @@ class VoiceSessions(ProjectHTTPFixture):
             self.turn(sid)[-1], {"control": "status", "status": "等待口述"}
         )
         self.model.assert_not_called()
+
+    def test_long_turn_never_acts_on_a_fragment(self):
+        sid = self.grant()
+        pcm = bytes(1963520)
+        self.turn(sid, status=400, **{"X-Lab-Partial": "0"})
+        self.turn(sid, status=400, audio=b"", **{"Content-Length": "1963522"})
+        self.decode.assert_not_called()
+        self.decode.return_value = "先停下"
+        result = self.turn(sid, audio=pcm, **{"X-Lab-Partial": "1"})
+        self.assertEqual(result, [{"partial": "先停下"}])
+        self.assertEqual(self.turn(sid, 2, audio=pcm), [{"control": "unclear"}])
+        self.assertFalse(self.room.history)
+        self.model.assert_not_called()
+        self.decode.return_value = "请保留开头和结尾，不要停止任务"
+        self.assertTrue(self.turn(sid, 3, audio=pcm)[-1]["done"])
+        self.model.assert_called_once()
+        self.assertEqual(self.model.call_args.kwargs["audio"], pcm)
+        self.decode.return_value = "先停下"
+        self.assertEqual(self.turn(sid, 4)[-1]["control"], "stop")
+        self.assertEqual(self.decode.call_count, 4)
 
     def test_selection_survives_worktree_but_never_upgrades(self):
         sid = self.grant()

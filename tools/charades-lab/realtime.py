@@ -10,6 +10,10 @@ from provider import Cancelled, LabError
 from serve import unique_fields
 from visual import encode_png
 
+SHORT_PCM = 8 * 16000 * 2
+# 60 s of local speech plus 60 pre-roll and 8 tail windows of 20 ms.
+LOCAL_PCM = (60 * 50 + 60 + 8) * 640
+
 PHASES = {
     "IDLE": "等待口述",
     "PREVIEW_ALIGN": "正在预览",
@@ -201,7 +205,7 @@ class Room:
             ):
                 raise Cancelled()
 
-    def stream(self, context, pcm, frame, send):
+    def stream(self, context, pcm, frame, send, *, partial=False):
         turn, phase, version, history = context
         limit = threading.Timer(25, turn.cancel)
         limit.daemon = True
@@ -210,10 +214,18 @@ class Room:
             self.check(turn)
             text = self.decode(pcm).strip()
             self.check(turn)
+            if partial:
+                # An incomplete utterance never reaches commands, history or the model.
+                send({"partial": text if len(text) <= 500 and text.isprintable() else ""})
+                return
             if not text or len(text) > 500 or not text.isprintable():
                 send({"control": "unclear"})
                 return
             control = command(text)
+            if control and len(pcm) > SHORT_PCM:
+                # ASR may collapse a long sentence to a single command.
+                send({"control": "unclear"})
+                return
             send({"heard": text, "phase": phase, "iteration": version})
             if control:
                 send({"control": control, "status": PHASES[phase]})
@@ -285,7 +297,11 @@ def handle(handler):
             ):
                 raise ValueError
             size = width * height * 3
-            body = handler.body(256000 + size)
+            local = room.lab.realtime == "local"
+            flags = handler.headers.get_all("X-Lab-Partial", [])
+            if flags and (not local or size or flags != ["1"]):
+                raise ValueError
+            body = handler.body((LOCAL_PCM if local else SHORT_PCM) + size)
             n = len(body) - size
             if n <= 0 or n % 2:
                 raise ValueError
@@ -335,7 +351,7 @@ def handle(handler):
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        room.stream(context, body[:n], frame, send)
+        room.stream(context, body[:n], frame, send, partial=bool(flags))
     except Exception:  # noqa: BLE001 - do not expose provider errors to the browser
         # Never pass through transport status bodies, local paths or model diagnostics.
         room.cancel(sid, number)

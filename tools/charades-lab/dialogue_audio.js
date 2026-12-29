@@ -1,9 +1,12 @@
 "use strict";
 
+const LOCAL_TURN_SECONDS = 60;
+
 // Mono, 16 kHz. Split variable AudioWorklet messages into 20 ms RMS windows.
 // Keep a longer local pre-roll for quiet prefixes such as "不要" before a control.
 function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, adaptive = false}) {
-  const size = 320, pre = adaptive ? 60 : 10, onset = 3, limit = 400, tail = 8;
+  const size = 320, pre = adaptive ? 60 : 10, onset = 3, tail = 8;
+  const limit = adaptive ? LOCAL_TURN_SECONDS * 50 : 400;
   const pcm = new Uint8Array((pre + limit + tail) * size * 2);
   const view = new DataView(pcm.buffer);
   let pos = 0, energy = 0, loud = 0, quiet = 0, first = -1, last = 0, lastMs = 0, stopped = false;
@@ -77,25 +80,29 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, ad
         onVoice(overlap);
         if (stopped) return;
       }
-      // Warn while speaking, but wait for silence before discarding the entire turn.
+      // Never start a separate turn mid-sentence, even when the buffer fills.
       if (last - first <= limit && frame - first > limit) onLimit?.();
       last = frame;
       lastMs = time;
       quiet = 0;
     } else if (++quiet === 26) {
       if (!confirmed) return reset();
-      // Never send a truncated command or start a new one inside an overlong utterance.
+      // Only local ASR may recover a prefix, through a separate display-only path.
       if (last - first > limit) {
+        const prefix = adaptive ? pcm.slice(0,(first + limit) * size * 2).buffer : null;
         reset();
-        return onLong();
+        return onLong(prefix);
       }
       submit();
     }
   }
   function submit(manual = false) {
     if (stopped || !confirmed || last <= first || last - first > limit) return;
-    const end = Math.min(Math.floor(pos / size), last + tail, first + limit);
-    const audio = pcm.slice(Math.max(0, end - limit) * size * 2, end * size * 2).buffer;
+    // Local PCM budgets include pre-roll and tail separately. Never crop a
+    // quiet negation at the start to make room for trailing silence.
+    const end = Math.min(Math.floor(pos / size), last + tail, adaptive ? Infinity : first + limit);
+    const start = adaptive ? 0 : Math.max(0, end - limit);
+    const audio = pcm.slice(start * size * 2, end * size * 2).buffer;
     const when = lastMs;
     if (manual && quiet < 5) rearm = release;
     reset();
