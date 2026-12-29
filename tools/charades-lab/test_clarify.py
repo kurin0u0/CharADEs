@@ -772,6 +772,26 @@ class Intent(unittest.TestCase):
                                 验收="按钮绿色", 限制="不改布局；删除搜索")
         self.assertEqual(changed, dict(old, non_goals="不改布局；禁止添加按钮"))
 
+    def test_mixed_changes_need_an_explicit_subject_and_independent_protection(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("改成绿色，按钮别改", "按钮别动，改成绿色", "改成绿色，标题别改",
+                     "按钮改成绿色，但是别改", "按钮改成绿色，这个别动",
+                     "按钮改成绿色，不要改绿色", "按钮改成绿色，原样别动",
+                     "按钮改成绿色，颜色别动"):
+            for kind in ("修改", "限制"):
+                with self.subTest(text=text, kind=kind):
+                    result, _ = self.patch(text, old, kind, 行为="按钮改成绿色" if "按钮改成" in text else "改成绿色",
+                                           验收="显示绿色")
+                    self.assertEqual(result["behavior"], old["behavior"])
+                    self.assertTrue(result["question"])
+        for text in ("不能不把按钮改成绿色", "把按钮改成绿色，标题不要改成绿色"):
+            changed, _ = self.patch(text, old, "限制", 行为="按钮改成绿色", 验收="显示绿色")
+            self.assertEqual(changed["behavior"], "按钮改成绿色")
+            self.assertNotIn("按钮改成绿色", changed["non_goals"])
+        unclear, _ = self.patch("把按钮改成绿色，字号别动", old, "限制", 限制="字号别动")
+        self.assertEqual(unclear["behavior"], old["behavior"])
+        self.assertTrue(unclear["question"])
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))
