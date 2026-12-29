@@ -156,8 +156,22 @@ def upper_bound(raw, old):
     before = target + current[0]
     start = current.start() - len(target)
     spec["behavior"] = old["behavior"][:start] + rule + old["behavior"][current.end():]
+    old_effect = (current[2] or "").lstrip("，,；。 ")
+    new_effect = (tail or "").lstrip("，,；。 ")
     for key in ("goal", "acceptance"):
         field = old[key]
+        if old_effect and old_effect != new_effect:
+            # Acceptance may repeat just the overflow effect, without the
+            # subject and numeric bound. Never append a competing outcome.
+            hits = field.count(old_effect)
+            if hits > 1 or (before not in field and (
+                (hits == 1 and len(bounds) != 1) or
+                (hits == 0 and (key == "acceptance" or re.search(r"超[过出限长]|返回|HTTP", field)))
+            )):
+                return dict(old, question="超限处理对应哪条验收？请明确新的验收条件。")
+            if hits == 1 and before not in field:
+                field = field.replace(old_effect, new_effect, 1)
+                spec[key] = field
         if field.count(before) > 1:
             return dict(old, question="验收或目标中有重复的上限，具体要改哪一处？")
         if before in field:

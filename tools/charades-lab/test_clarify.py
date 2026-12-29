@@ -476,6 +476,21 @@ class Intent(unittest.TestCase):
         self.assertEqual(updated["acceptance"], "标题为工作台；剩余数加一")
         self.assertFalse(updated["question"])
 
+    def test_overflow_response_updates_the_independent_check(self):
+        rule = "任务名称最多十个字符，超过上限时返回422"
+        old = dict(CARD, behavior=rule, acceptance="超过上限时返回422；剩余数不变")
+        changed, _ = self.patch("超过上限时返回400", old, "订正", 行为="超过上限时返回400", 验收="返回400")
+        self.assertFalse(changed["question"])
+        self.assertIn("剩余数不变", changed["acceptance"])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("返回400", changed[key])
+            self.assertNotIn("422", changed[key])
+        for check in ("超过上限时返回422；超过上限时返回422", "超长时返回422", "收到 HTTP 422"):
+            prior = dict(old, acceptance=check)
+            unclear, _ = self.patch("超过上限时返回400", prior)
+            self.assertTrue(unclear["question"])
+            self.assertEqual(unclear["acceptance"], check)
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))
