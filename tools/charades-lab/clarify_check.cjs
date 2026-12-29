@@ -20,7 +20,7 @@ try:
     f.act("select", file=APP)
     phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个",
-                    "再看看", "先停下", "再看看", "结束对话"])
+                    "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议"])
     question = "任务名称最多几个字符？"
     def model(*args, **kwargs):
         raise AssertionError("Unexpected dialogue or manual draft")
@@ -32,7 +32,7 @@ try:
             card = dict(scope=scope, goal=text, behavior="", non_goals="不改布局",
                         acceptance="", question=question)
             return card, question, None
-        if text == "再看看":
+        if text in ("再看看", "再提个建议"):
             return None, "可以先试试现在的效果。", None
         if text == "你觉得呢":
             assert previous["behavior"] == "最多10个字符"
@@ -106,6 +106,7 @@ async function test(p, url) {
       speak(line) {
         window.spoken.push(line.text);
         current = line;
+        window.line = line;
         line.onstart();
         // Keep the first question audible until the user interrupts it.
         if (window.spoken.length > 1 && !line.text.includes("先试试")) { current = null; line.onend(); }
@@ -143,6 +144,17 @@ async function test(p, url) {
   await see("question","任务名称最多几个字符");
   await p.waitForFunction(() => window.spoken.some(text => text.includes("最多几个字符")));
   assert(!(await state()).actions.includes("approve"));
+  // A speaker transient crosses the onset threshold but is not a new turn.
+  await p.evaluate(() => {
+    // Real worklet packets can straddle a 20 ms boundary (one extra window).
+    for (const frames of [3,8,9]) {
+      window.input.onmessage({data:new Float32Array(320*frames).fill(.03)});
+      window.input.onmessage({data:new Float32Array(320*27)});
+    }
+  });
+  assert.deepEqual(await p.evaluate(() => window.stopped),[]);
+  assert.equal(turns.length,1);
+  assert.equal(actions.length,1);
   await say();
   await see("spec","最多10个字符");
   await field("approve:enabled").waitFor();
@@ -216,6 +228,49 @@ async function test(p, url) {
   assert.deepEqual(actions.slice(-2).map(a => a.notes), [["再看看"], ["再看看"]]);
   assert.equal(actions.length,9);
   assert.equal(await p.evaluate(() => window.stopped.filter(t => t.includes("先试试")).length),2);
+  // Speaker mode is opt-in. Replay should not make a second request, open
+  // a new track, or allow old worklet packets to become a fresh turn.
+  await field("rtSpeaker").check();
+  await field("rtAuto").check();
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await p.evaluate(() => { window.oldInput = input.onmessage; });
+  await say();
+  await see("rtReplay","打断朗读");
+  assert.equal(await p.evaluate(() => fixture.track.enabled),false);
+  const count = turns.length;
+  const calls = await p.evaluate(() => fixture.calls);
+  const missed = () => p.evaluate(() => {
+    oldInput({data:new Float32Array(320*40).fill(.15)});
+    oldInput({data:new Float32Array(320*125)});
+  });
+  await missed();
+  await p.evaluate(() => line.onend());
+  assert.equal(await p.evaluate(() => fixture.track.enabled),false);
+  await p.waitForFunction(() => fixture.track.enabled);
+  await missed();
+  await see("rtReplay","完整重听");
+  await field("rtReplay").click();
+  assert.equal(await p.evaluate(() => fixture.track.enabled),false);
+  assert.equal(await p.evaluate(() => line.text),"可以先试试现在的效果。");
+  await field("rtReplay").click();
+  await p.waitForFunction(() => fixture.track.enabled);
+  await field("rtReplay").click();
+  await p.evaluate(() => line.onerror());
+  await see("rtVoice","朗读失败");
+  await p.waitForFunction(() => fixture.track.enabled);
+  assert.equal(turns.length,count);
+  assert.equal(actions.length,10);
+  assert.equal(await p.evaluate(() => fixture.calls),calls);
+  await say();
+  await see("rtReplay","打断朗读");
+  assert.equal(actions.length,11);
+  await p.evaluate(() => line.onend());
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  await p.evaluate(() => line.onend());
+  assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
+  assert(!await field("rtReplay").isVisible());
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
 }

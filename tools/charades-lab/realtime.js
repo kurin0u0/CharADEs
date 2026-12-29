@@ -11,6 +11,7 @@ function setupRealtime({token, request, render, write, poll}) {
   const hint = el("rtHint"), db = el("rtDb"), submit = el("rtSubmit"), test = el("rtTest");
   const probe = el("rtProbe"), devices = el("rtDevices"), device = el("rtDevice"), source = el("rtSource");
   const retry = el("rtRetry"), read = el("rtRead");
+  const external = el("rtSpeaker"), replay = el("rtReplay");
   const pace = el("rtPause"), live = el("rtLive"), caption = el("rtCaption");
   const collect = el("rtCollect"), rows = el("rtNotes"), organize = el("rtOrganize"), clear = el("rtClear");
   const selected = job => job.notes.filter(row => row.box.checked).map(row => row.text);
@@ -25,13 +26,67 @@ function setupRealtime({token, request, render, write, poll}) {
   };
   const draftAction = job => job.hands && !state.selected.length ? "locate" : job.auto ? "clarify" : "local_spec";
 
+  // Protected playback uses the existing track. Discard the old worklet and
+  // pre-roll, then wait out the speaker tail before accepting any new input.
+  function resumeAfterPlayback(job) {
+    if (job !== session || !job.protected || job.resumeTimer) return;
+    job.resumeTimer = setTimeout(() => {
+      if (!valid(job)) return;
+      job.resumeTimer = null;
+      job.protected = false;
+      job.audio.pause(false);
+      if (job === session) render();
+    }, 650);
+    hint.textContent = "朗读结束，即将恢复收音…";
+    replay.disabled = true;
+  }
+
+  function readAnswer(job, text, protect = external.checked) {
+    job.answer = {text, revision:state.revision};
+    job.speechError = false;
+    if (protect) {
+      clearChallenge(job);
+      job.start = null;
+      job.protected = true;
+      job.audio.pause(true);
+      level.value = 0;
+      db.textContent = "";
+      hint.textContent = "收音已暂停，可点「打断朗读」继续说。";
+    }
+    progress.answer(text, ok => {
+      if (session !== job) return;
+      job.speechError = !ok;
+      resumeAfterPlayback(job);
+      showVoice();
+      queueMicrotask(() => { if (session === job) render(); });
+    });
+  }
+
+  function canReplay(job) {
+    return job.answer && job.answer.revision === state.revision && !blocked() && !job.turn &&
+      !job.pending && !job.submitting && !job.challenge && !job.notes?.length &&
+      !job.locked && !job.probe && rollback === null;
+  }
+
+  replay.onclick = event => {
+    const job = session;
+    if (!event.isTrusted || replay.hidden || replay.disabled || !job || !valid(job)) return;
+    if (job.protected) {
+      progress.silenceAnswer();
+      resumeAfterPlayback(job);
+    } else if (canReplay(job) && !tts.active) {
+      readAnswer(job, job.answer.text, true);
+    }
+    render();
+  };
+
   function respond(job, text) {
     if (!valid(job) || job.listening || job.turn || job.pending || job.notes.length) return;
     reply.textContent = text;
     const unsafe = /先停下|停止|取消编码|结束对话|退出对话|回滚|回退|撤销|批准|确认|开干|提交|运行候选|整理[一以]下方案/.test(normalized(text));
     if (read.checked && !unsafe && !job.echo) {
       job.spoken = normalized(text);
-      progress.answer(text);
+      readAnswer(job, text);
     }
   }
 
@@ -233,6 +288,7 @@ function setupRealtime({token, request, render, write, poll}) {
   };
   function showVoice() {
     el("rtVoice").textContent = !tts.available ? "未检测到本机中文声音，仅显示文字" :
+      session?.speechError ? "朗读失败，可点「完整重听」。" :
       session?.echo ? "可能有回声，已暂停朗读回答。可继续说话。" :
       announce.checked ? "本机中文 · 只播任务阶段" : "本机中文可用";
   }
@@ -242,7 +298,7 @@ function setupRealtime({token, request, render, write, poll}) {
     session.overlaps = 0;
     session.heardAt = -Infinity;
     if (!read.checked) progress.silenceAnswer();
-    showVoice();
+    render();
   };
   window.speechSynthesis?.addEventListener?.("voiceschanged", showVoice);
   test.onclick = event => {
@@ -290,7 +346,7 @@ function setupRealtime({token, request, render, write, poll}) {
     headers:{"Content-Type":"application/json"}, body: JSON.stringify(data),
   });
   const allowed = action => state.actions.includes(action);
-  const blocked = () => !!(session?.opening || session?.listening || session?.probe);
+  const blocked = () => !!(session?.opening || session?.listening || session?.probe || session?.protected);
   const canTalk = s => !s.dev_pending &&
     !["LISTENING","COMMITTED","ROLLED_BACK"].includes(s.phase) &&
     !(s.phase === "FAILED" && !s.actions.includes("resume"));
@@ -385,6 +441,7 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function interrupt(job) {
     progress.interrupt();
+    resumeAfterPlayback(job);
     const turn = job.turn;
     if (!turn) return;
     job.turn = null;
@@ -417,6 +474,7 @@ function setupRealtime({token, request, render, write, poll}) {
     job.pending = job.notes = job.submitting = null;
     message = reason;
     clearInterval(job.timer);
+    clearTimeout(job.resumeTimer);
     clearTimeout(job.stopProbe);
     interrupt(job);
     job.stream?.discard();
@@ -647,6 +705,7 @@ function setupRealtime({token, request, render, write, poll}) {
       }
       if (!current()) return;
       if (!complete || lines) throw Error();
+      if (!turn.possibleEcho && !unclear) job.answer = null;
       if (job.notes) {
         if (turn.note) {
           if (turn.possibleEcho || (!job.auto && turn.overlaps)) reply.textContent = "疑似回声，未记入需求。";
@@ -657,6 +716,7 @@ function setupRealtime({token, request, render, write, poll}) {
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
       if (partial || unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
+      else if (job.provider === "local") readAnswer(job, reply.textContent);
       else progress.answer(reply.textContent, ok => {
         if (!ok && session === job && job.last === turn.number) scope.textContent += " · 语音起播失败，仅文字";
       });
@@ -782,16 +842,19 @@ function setupRealtime({token, request, render, write, poll}) {
             const action = readyAction(job);
             job.start = action ? {action, revision:state.revision, challenge:job.challenge} : null;
           }
-          if (tts.active) progress.interrupt();
           return recent;
         },
         onVoice(overlap) {
           if (!valid(job)) return;
+          // An answer can also start between the candidate and confirmed onset.
+          if (local) overlap ||= tts.recent;
+          job.speechError = false;
           const now = performance.now();
           job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
           if (overlap) job.lastOverlap = now;
           if (job.hands && (!job.start || overlap)) clearChallenge(job);
           if (!job.notes) interrupt(job);
+          else if (tts.active) progress.interrupt();
           clearFrame();
           if (streaming && !job.pending) job.stream = startCaption(job);
           job.listening = true;
@@ -893,6 +956,11 @@ function setupRealtime({token, request, render, write, poll}) {
     if (local) {
       el("rtCue").textContent = progress.sync(next, !!job?.notes || blocked() || !!job?.turn || offline);
       announce.disabled = offline || next.phase === "LISTENING";
+      el("rtSpeakerMode").hidden = !!job && (job.probe || !!job.notes && !job.auto);
+      read.disabled = external.disabled = !!job?.protected;
+      replay.hidden = !job || (!job.protected && !canReplay(job));
+      replay.textContent = job?.protected ? "打断朗读" : "完整重听";
+      replay.disabled = job?.protected ? !!job.resumeTimer : tts.active || offline || busy;
       showVoice();
     }
     const status = !job ? "off" : job.opening ? "opening" : job.probe ? "test" : job.listening ? "speaking" :
@@ -906,6 +974,10 @@ function setupRealtime({token, request, render, write, poll}) {
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
     el("rtReading").hidden = retry.hidden = !local || !job || job.probe || job.opening;
+    if (job?.protected) {
+      retry.hidden = true;
+      el("rtStatus").textContent = "外放保护 · 暂停收音";
+    }
     if (job?.notes) {
       el("rtReading").hidden = !job.auto || job.opening;
       announce.disabled = true;

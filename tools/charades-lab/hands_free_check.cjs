@@ -196,6 +196,7 @@ async function check(p, url, decoder) {
     Object.defineProperty(window, "speechSynthesis", {value:{
       getVoices: () => [{lang:"zh-CN",localService:true}],
       speak(line) {
+        window.readWithMicPaused = !fixture.track.enabled;
         line.onstart();
         // The completed card is still being read when the first command arrives.
         if (line.text === "上限已更新。") window.reading = true;
@@ -305,6 +306,7 @@ async function check(p, url, decoder) {
   }
   const git = (...args) => execFileSync("git", ["--no-optional-locks","-C",start.repo,...args], {encoding:"utf8"}).trim();
   await el("rtHandsFree").check();
+  if (discover) await el("rtSpeaker").check();
   await el("rtMic").click();
   await el("rtLevel").waitFor();
   await say("给创建订单加个长度限制");
@@ -314,9 +316,17 @@ async function check(p, url, decoder) {
   assert.deepEqual(pending.selected.sort(),files);
   assert.equal(pending.voice_scope,start.voice_scope);
   assert(!pending.actions.includes("approve"));
+  if (discover) {
+    assert.equal(await p.evaluate(() => window.readWithMicPaused),true);
+    await p.waitForFunction(() => fixture.track.enabled);
+    await el("rtSpeaker").uncheck();
+    assert.deepEqual(confirmations,[]);
+    assert.equal((await state()).revision,pending.revision);
+  }
   await say("十二个字符");
   await see("spec","最多十二个字符");
   await p.waitForFunction(() => window.reading);
+  assert.equal(await p.evaluate(() => window.readWithMicPaused),false);
   const overlap = await ignored("确认编码");
   assert.equal(overlap["x-lab-voice"], undefined);
   const code = await challenge("approve","确认编码");
