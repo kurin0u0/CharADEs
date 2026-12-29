@@ -794,7 +794,8 @@ class Intent(unittest.TestCase):
 
     def test_mixed_clause_separator_and_target_are_both_explicit(self):
         old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
-        for raw in ("不要改标题、把按钮改成绿色", "把按钮改成绿色、不要改标题"):
+        for raw in ("不要改标题、把按钮改成绿色", "把按钮改成绿色、不要改标题",
+                    "不要改标题、按钮改成绿色", "按钮改成绿色、不要改标题"):
             amended, _ = self.patch(raw, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
             self.assertEqual(amended["behavior"], "按钮改成绿色")
             self.assertIn("不要改标题", amended["non_goals"])
@@ -821,6 +822,42 @@ class Intent(unittest.TestCase):
         for raw in ("改成十五个、先别改", "先别动、改成十五个"):
             held, _ = self.patch(raw, old, 行为="十五个字", 验收="十五个字")
             self.assertEqual((held or old)["behavior"], old["behavior"])
+
+    def test_withdrawal_never_depends_on_where_the_edit_verb_was(self):
+        old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符")
+        for prefix in ("改成十五个字，超过就提示", "十五个字", "改成十五个，保留字号"):
+            for stop in ("算了", "先别改", "别动", "还是不改了"):
+                with self.subTest(prefix=prefix, stop=stop):
+                    result, _ = self.patch(prefix + "、" + stop, old, 行为="十五个字", 验收="十五个字")
+                    self.assertIsNone(result)
+        for stop in ("保留标题、算了", "先别动、算了", "算了、不改了"):
+            self.assertIsNone(self.patch(stop, old, "限制")[0])
+
+    def test_listed_objects_share_their_negation(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("不要把标题、按钮改成绿色", "不要将标题、按钮改成绿色", "禁止把标题、列表、按钮改成绿色"):
+            for kind in ("修改", "限制"):
+                with self.subTest(raw=raw, kind=kind):
+                    held, _ = self.patch(raw, old, kind, 行为="按钮改成绿色", 验收="按钮显示绿色")
+                    self.assertEqual(held["behavior"], old["behavior"])
+                    self.assertTrue(held["question"] or raw in held["non_goals"])
+
+    def test_constraint_identity_is_not_substring_matching(self):
+        for prior, keep in (("不要改按钮颜色", "不要改按钮"), ("不要改按钮", "不要改按钮颜色")):
+            old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符",
+                       non_goals=prior)
+            for count in ("10", "20"):
+                with self.subTest(count=count, prior=prior):
+                    raw = f"最多{count}个字符，{keep}"
+                    changed, _ = self.patch(raw, old, "限制")
+                    self.assertEqual(changed["non_goals"].split("；"), [prior, keep])
+                    self.assertIn(count + "个字符", changed["behavior"])
+                    self.assertIsNone(self.patch(raw, changed, "限制")[0])
+
+        both, _ = self.patch("不要改按钮颜色，不要改按钮", CARD, "限制")
+        self.assertEqual(both["non_goals"], "不改布局；不要改按钮颜色；不要改按钮")
+        kept, _ = self.patch("取消不要改按钮的限制", both, "限制")
+        self.assertEqual(kept["non_goals"], "不改布局；不要改按钮颜色")
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))

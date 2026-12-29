@@ -73,7 +73,13 @@ def spoken_clauses(raw):
     """Keep coordinated objects together unless there is an independent edit."""
     for clause in re.split(r"[，,。；;]", raw):
         parts = clause.split("、")
-        if len(parts) > 1 and any(
+        # A shared negation covers the whole list (不要把标题、按钮改成绿色).
+        # Only detach an edit from a negation with its own named object.
+        if len(parts) > 1 and DENIED_EDIT.search(clause) and not any(
+            keep_clause(p) and protected_subject(p.strip()) for p in parts
+        ):
+            yield clause
+        elif len(parts) > 1 and any(
             not keep_clause(part) and not WITHDRAW.fullmatch(part.strip()) and re.search(EDIT, part)
             for part in parts
         ):
@@ -83,8 +89,19 @@ def spoken_clauses(raw):
 
 
 def withdrawn(raw):
-    # Inspect every clause before normalization can strip a restriction.
-    return any(WITHDRAW.fullmatch(c.strip()) for c in spoken_clauses(raw))
+    # Check raw speech independently of edit detection. Even a trailing
+    # effect without a verb can contain a complete cancellation.
+    units = [p.strip() for p in re.split(r"[，,。；;]", raw) if p.strip()]
+    if any(WITHDRAW.fullmatch(p) for p in units):
+        return True
+    parts = [p.strip() for c in units for p in c.split("、") if p.strip()]
+    stops = [p for p in parts if WITHDRAW.fullmatch(p)]
+    if not stops:
+        return False
+    # A coordinated prohibition (标题别改、别动) can stand alone.
+    # Never make this exception for 算了 or alongside a requested change.
+    others = [p for p in parts if p not in stops]
+    return any("算了" in p for p in stops) or not others or not all(keep_clause(p) for p in others)
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -490,6 +507,12 @@ def dialogue_payload(turns, previous):
     return json.dumps(req).encode()
 
 
+def merge_constraints(*groups):
+    """Deduplicate whole restrictions. A shared prefix does not imply equal scope."""
+    clauses = (s.strip() for group in groups for s in group.split("；"))
+    return "；".join(dict.fromkeys(filter(None, clauses)))
+
+
 def append(before, extra):
     if not before or before in extra:
         return extra
@@ -710,7 +733,7 @@ def resolve(content, turns, previous, scope):
         return waiting, waiting["question"]
     bound = upper_bound(interpreted, old)
     if (bound == old and not old["question"] and UPPER.fullmatch(interpreted)
-            and not any(keep_clause(c) and c not in old["non_goals"] for c in spoken_clauses(raw))):
+            and not any(keep_clause(c) and c.strip() not in old["non_goals"].split("；") for c in spoken_clauses(raw))):
         return None, "这个上限已经记下，请查看屏幕上的下一步提示。"
     color = re.sub("^那(?=还是)", "", conversational(raw))
     corrected = bound or color_patch(color, old)
@@ -774,7 +797,7 @@ def resolve(content, turns, previous, scope):
     if kind == "限制" and not (revoke and delta["behavior"]):
         spec = dict(old)
         prior = "" if old["non_goals"] == DEFAULT else old["non_goals"]
-        spec["non_goals"] = append(prior, raw)
+        spec["non_goals"] = merge_constraints(prior, *spoken_clauses(raw))
         ask = old["question"]
     elif delta["non_goals"] and not re.search(
         "保持|保留|不改|不要|禁止|不动|别动|不变", raw
@@ -837,13 +860,11 @@ def resolve(content, turns, previous, scope):
     prior = old["non_goals"] if old["non_goals"] != DEFAULT else ""
     constraints = spec["non_goals"] if spec["non_goals"] != DEFAULT else ""
     if not corrected and delta["non_goals"] and re.search("保持|保留|不改|不要|禁止|不动|别动|不变", raw):
-        constraints = append(constraints, delta["non_goals"])
+        constraints = merge_constraints(constraints, delta["non_goals"])
     # Even if the model extracts just the new behavior, retain separately
     # spoken restrictions in the same turn.
-    for clause in spoken_clauses(raw):
-        if keep_clause(clause) and clause not in constraints:
-            constraints = append(constraints, clause)
-    spec["non_goals"] = append(prior, constraints) or DEFAULT
+    spoken = (c for c in spoken_clauses(raw) if keep_clause(c))
+    spec["non_goals"] = merge_constraints(prior, constraints, *spoken) or DEFAULT
     if not ask and not all(spec[k] for k in FIELDS[:4]):
         ask = "想改成什么样，怎样判断改好了？"
     if previous and not ask and all(old[k] == spec[k] for k in FIELDS[:4]):
