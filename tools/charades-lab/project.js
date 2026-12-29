@@ -478,6 +478,7 @@ $("listen").onclick = async () => {
   pendingMic = false;
   seconds = 8;
   recorder = recordSpeech({
+    device:realtime.inputDevice,
     onReady() { recording = true; render(); },
     onTick(n) { seconds = n; $("clock").textContent = "还剩 " + n + " 秒"; },
     onAudio(pcm) { recorder = null; recording = false; write("speech",pcm); },

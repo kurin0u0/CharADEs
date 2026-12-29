@@ -62,16 +62,28 @@
         <strong id="rtStatus" role="status">看图对话</strong>
         <span id="rtTime" class="mono"></span>
         <span id="rtModel"></span>
-        <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
+        <button id="rtProbe" aria-describedby="rtConsent" hidden>检测麦克风 · 5 秒</button>
         <button id="rtMic" aria-describedby="rtConsent" hidden>只开麦</button>
         <button id="rtStart" aria-describedby="rtConsent">开启看图对话</button>
         <button id="rtStop" hidden>停止后台任务</button>
         <button id="rtEnd" hidden>结束对话</button>
       </div>
+      <div id="rtDevices" hidden>
+        <label for="rtDevice">输入设备</label>
+        <select id="rtDevice" autocomplete="off"><option value="">浏览器默认</option></select>
+        <span id="rtSource"></span>
+      </div>
+      <div id="rtInput" hidden>
+        <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
+        <span id="rtDb" class="mono"></span>
+        <span id="rtHint"></span>
+        <button id="rtSubmit" hidden>说完了</button>
+      </div>
       <p id="rtConsent"></p>
       <div id="rtProgress" hidden>
         <label><input type="checkbox" id="voiceProgress" autocomplete="off"> 播报进度</label>
         <span id="rtVoice"></span>
+        <button id="rtTest" hidden>试听本机语音</button>
         <span id="rtCue" role="status"></span>
       </div>
       <div class="rt-body" hidden id="rtBody">

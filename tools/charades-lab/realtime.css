@@ -46,5 +46,14 @@
 #voiceProgress { width: 16px; height: 16px; accent-color: var(--accent) }
 #rtVoice { font-size: .8rem; color: #486459 }
 #rtCue { font-weight: 600; margin-left: auto }
-#rtLevel { width: 78px; height: 16px }
+#rtInput { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; min-height: 34px }
+#rtDevices { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 9px }
+#rtDevice { max-width: min(100%, 320px); color: inherit; background: white; padding: 5px; border: 1px solid #abbfb4; border-radius: 5px }
+#rtSource { overflow-wrap: anywhere; font-size: .84rem }
+#rtLevel { width: min(26vw, 180px); height: 24px }
+#rtDb { width: 9ch; font-variant-numeric: tabular-nums }
+#rtHint { flex: 1; min-width: 150px; line-height: 1.5 }
+#rtHeard:not(:empty)::before { content: "你说　"; font-weight: 600; color: var(--accent) }
+#rtPanel[data-status=speaking] #rtStatus::before { background: #078559; box-shadow: 0 0 0 4px #07855921 }
+#rtPanel #rtSubmit { color: white; background: var(--accent) }
 #rtPanel:has(#rtProgress:not([hidden])) ~ #workspace :is(#stage,#note,#card,#candidateTitle) { scroll-margin-top: 310px }

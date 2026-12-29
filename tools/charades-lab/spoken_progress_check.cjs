@@ -58,6 +58,15 @@ function synthetic() {
   f.screens = f.peak = 0;
   f.spoken = [];
   f.cancelled = [];
+  navigator.mediaDevices.enumerateDevices = async () => [
+    {kind:"audioinput", deviceId:"local-only", label:"USB Mic"},
+    {kind:"videoinput", deviceId:"never", label:"Camera"},
+  ];
+  const capture = navigator.mediaDevices.getUserMedia;
+  navigator.mediaDevices.getUserMedia = opts => {
+    f.device = opts.audio.deviceId?.exact;
+    return capture(opts);
+  };
   navigator.mediaDevices.getDisplayMedia = async () => {
     f.screens++;
     throw Error("Audio-only requested a screen");
@@ -126,10 +135,30 @@ async function check(page,url) {
   assert(!await field("rtStart").isVisible());
   assert(!await field("voiceProgress").isChecked());
   assert.equal(await page.evaluate(() => fixture.calls),0);
+  await click("rtProbe");
+  await field("rtSource").filter({hasText:"网站已获授权"}).waitFor();
+  assert(!await field("rtMic").isVisible());
+  await play();
+  await field("rtStatus").filter({hasText:"收到声音"}).waitFor();
+  assert.equal(await page.evaluate(() => fixture.track.readyState),"ended");
+  assert.equal(await field("rtDevice").locator("option").count(),2);
+  await field("rtDevice").selectOption("local-only");
+  await click("rtTest");
+  await said("这是本机语音。");
+  assert.deepEqual(posts,[]);
+  assert.equal(await page.evaluate(() => fixture.calls),1);
   await click("rtMic");
   await field("rtLevel").waitFor();
+  assert.equal(await page.evaluate(() => fixture.device),"local-only");
+  assert(!await field("rtTest").isVisible());
+  assert(await page.evaluate(() => fixture.cancelled.includes("这是本机语音。")));
+  await field("rtHint").filter({hasText:"输入全为零"}).waitFor();
+  assert.match(await field("rtDb").innerText(),/dBFS/);
+  assert(!await field("rtSubmit").isVisible());
   assert(!await field("listen").isVisible());
-  await play();
+  const speaking = play();
+  await click("rtSubmit");
+  await speaking;
   await said("可以先核对文案。");
   assert(await page.evaluate(() => fixture.peak > 0));
   assert.equal(await field("rtHeard").innerText(),"把按钮改成完成");
@@ -177,10 +206,12 @@ async function check(page,url) {
   assert(!await field("voiceProgress").isChecked());
   assert(!await field("rtLevel").isVisible());
   assert.equal(await field("rtLevel").evaluate(el => el.value),0);
+  assert.equal(await field("rtHint").textContent(),"");
+  assert.equal(await field("rtDb").textContent(),"");
   assert.equal(await field("rtHeard").textContent(),"");
   assert.equal(await field("rtReply").textContent(),"");
   assert.deepEqual(await page.evaluate(() => [fixture.track.readyState,fixture.calls,
-    fixture.screens,fixture.line]),["ended",1,0,null]);
+    fixture.screens,fixture.line]),["ended",2,0,null]);
   // Losing the first task closes the mic, not the independent progress preference.
   await click("discard");
   await click("reset");
@@ -202,6 +233,12 @@ async function check(page,url) {
   assert(!await page.evaluate(() => fixture.spoken.join("").includes("private-diagnostic")));
   await field("voiceProgress").uncheck();
   assert.equal(await page.evaluate(() => fixture.line),null);
+  await click("reset");
+  await page.evaluate(() => { fixture.mode = "deny"; });
+  await click("rtMic");
+  await field("rtStatus").filter({hasText:"未获授权"}).waitFor();
+  await field("rtMic:enabled").waitFor();
+  assert.deepEqual(posts.slice(-2),["open","close"]);
   assert.deepEqual(errors,[]);
   console.log("PASS microphone-only before preview, meter, gated note, spoken progress, barge-in, stop and track loss");
 }

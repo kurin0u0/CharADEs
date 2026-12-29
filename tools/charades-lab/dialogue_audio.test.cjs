@@ -102,6 +102,54 @@ test("discard an overlong turn through silence, never dispatch its tail", async 
   mic.close();
 });
 
+test("local soft speech keeps a quiet negative prefix and ends above a nonzero noise floor", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  frames(75,0.0005);
+  frames(12,0.0015); // An initial syllable too soft for onset.
+  frames(30,0.0005);
+  assert.deepEqual(calls,[]);
+  frames(10,0.004); frames(26,0.0005);
+  assert.equal(calls[0],"voice");
+  assert.equal(calls[1].bytes.readInt16LE(18*640),49);
+  assert.equal(calls[1].bytes.length,(60+10+8)*640);
+  frames(60,0.009);
+  assert.equal(calls.length,2);
+  frames(15,0.045); frames(26,0.009);
+  assert.equal(calls.length,4);
+  mic.close();
+  const other = rig();
+  await other.mic.ready;
+  other.frames(75,0.0005); other.frames(10,0.004); other.frames(26,0);
+  assert.deepEqual(other.calls,[]);
+  other.mic.close();
+});
+
+test("manual finish only submits an active complete turn once, never silence, overrun or a late turn", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  mic.submit();
+  frames(10,0.1);
+  mic.submit(); mic.submit();
+  assert.equal(calls[1].bytes.length,10*640);
+  frames(15,0.15); // Late syllables must not form an independent command.
+  frames(26,0);
+  assert.equal(calls.length,2);
+  frames(401,0.1); mic.submit();
+  frames(20,0.1); frames(26,0);
+  assert.deepEqual(calls.slice(2),["voice","long"]);
+  frames(10,0.1); mic.close(); mic.submit();
+  assert.deepEqual(calls.slice(4),["voice","closed"]);
+});
+
+test("permission and input failures give actionable messages without device details", async () => {
+  for (const [name,pattern] of [["NotAllowedError",/未获授权/],["NotFoundError",/找不到/],["NotReadableError",/无法读取/]]) {
+    const {mic, waitFor} = rig();
+    waitFor(Promise.reject(new DOMException("device-private-details",name)));
+    await assert.rejects(mic.ready, e => pattern.test(e.message) && !e.message.includes("private"));
+  }
+});
+
 test("pause drops held samples and delayed messages, track loss ends capture once", async () => {
   const {mic, frames, track, calls, port} = rig();
   await mic.ready;

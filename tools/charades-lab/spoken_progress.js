@@ -54,9 +54,9 @@ function makeSpokenProgress(speaker) {
     return text || "";
   }
 
-  function answer(text) {
+  function answer(text, onFinish) {
     if (progress) interrupt();
-    return speaker.speak(text, {onFinish:drain});
+    return speaker.speak(text, {onFinish(ok) { onFinish?.(ok); drain(); }});
   }
   return {enable, sync, interrupt, answer};
 }
