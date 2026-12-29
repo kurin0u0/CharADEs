@@ -34,6 +34,12 @@ _ALIAS = {
 }
 _UNITS = sorted(_FAMILY.keys() | _ALIAS.keys(), key=len, reverse=True)
 _UNIT = re.compile("|".join(_UNITS))
+# These are possible recognition errors, never valid answers. They can
+# locate a question only when the other reading supplies a real text unit.
+_UNCERTAIN = {"字服", "字福", "紫符", "个字服", "个字福", "个紫符"}
+_HEARD_UNIT = re.compile(
+    "|".join(sorted(_UNCERTAIN.union(_UNITS), key=len, reverse=True))
+)
 _NUM = re.compile(r"[零〇一二两兩三四五六七八九十百千万萬亿億\d]+")
 _FILLER = re.compile(
     r"一下(?!午)|(?<=[加增给设做有])一个(?:提醒|需求|问题|想法|功能|按钮|输入框"
@@ -106,7 +112,7 @@ def _quantity(text):
         return None
     number = spans[0]
     before, rest = text[: number.start()], text[number.end() :]
-    unit = _UNIT.match(rest.lstrip())
+    unit = _HEARD_UNIT.match(rest.lstrip())
     space = rest[: len(rest) - len(rest.lstrip())] if unit else ""
     after = rest[len(space) + unit.end() :] if unit else rest
     if not unit and after.strip(" 。") and not re.match(r"[，,。；; ]", after):
@@ -207,7 +213,11 @@ def _aligned(first, second):
         return None
     left, right = _unit(a.unit), _unit(b.unit)
     family = _FAMILY.get(left or right, ())
-    if left and right and right not in family:
+    if left in _UNCERTAIN or right in _UNCERTAIN:
+        if left not in _TEXT_UNITS and right not in _TEXT_UNITS:
+            return None
+        family = _TEXT_UNITS
+    elif left and right and right not in family:
         return None
     number, unit = _integer(a.number) != _integer(b.number), left != right
     return Gap(a, number, unit, family)

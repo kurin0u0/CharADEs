@@ -217,9 +217,12 @@ function setupRealtime({token, request, render, write, poll}) {
   }
 
   function askAgain(job, turn, data) {
+    // Even a discarded question is terminal. Never fall through to chat TTS.
+    turn.followup = true;
+    job.answer = null;
     // A new utterance already in flight cannot be an answer to an unseen question.
     if (job.pending || job.listening || turn.possibleEcho || turn.revision !== state.revision) {
-      if (data.asr_question) post("cancel",{session:job.sid, turn:turn.number}).catch(() => {});
+      if (data.asr_question) cancelTurn(job,turn.number);
       return;
     }
     showReading(job, data);
@@ -418,7 +421,7 @@ function setupRealtime({token, request, render, write, poll}) {
       discard() {
         stop();
         job.stream = null;
-        if (index) post("cancel",{session:job.sid, turn:number}).catch(() => {});
+        if (index) cancelTurn(job,number);
       },
     };
   }
@@ -491,7 +494,7 @@ function setupRealtime({token, request, render, write, poll}) {
     // messages. Never retry an HTTP request or cancel the background task.
     clearChallenge(job);
     interrupt(job);
-    if (job.gap) post("cancel",{session:job.sid, turn:job.gap.number}).catch(() => {});
+    if (job.gap) cancelTurn(job,job.gap.number);
     job.gap = job.pending = null;
     job.stream?.discard();
     clearCaption();
@@ -661,6 +664,12 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function clearFrame() { canvas.width = canvas.height = 0; }
 
+  function cancelTurn(job, number) {
+    // Only a later cancellation can supersede this barrier. The server
+    // cancels all turns up to the given number, including a pending question.
+    job.cancelling = post("cancel", {session:job.sid, turn:number}).then(() => true, () => false);
+  }
+
   function interrupt(job) {
     progress.interrupt();
     resumeAfterPlayback(job);
@@ -669,7 +678,7 @@ function setupRealtime({token, request, render, write, poll}) {
     job.turn = null;
     clearTimeout(turn.timer);
     turn.abort.abort();
-    if (turn.sent) post("cancel", {session:job.sid, turn:turn.number}).catch(() => {});
+    if (turn.sent) cancelTurn(job,turn.number);
   }
 
   async function release(job) {
@@ -822,6 +831,16 @@ function setupRealtime({token, request, render, write, poll}) {
     render();
     let first, complete = false, unclear = false, ignored = false, receipt;
     try {
+      if (job.cancelling) {
+        const barrier = job.cancelling;
+        const ok = await barrier;
+        if (!current()) return;
+        if (!ok || barrier !== job.cancelling) {
+          finish(job,"未确认上一句已丢弃，对话结束，本句未发送。");
+          return;
+        }
+        job.cancelling = null;
+      }
       const frame = !partial && job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
       if (!partial && !job.audioOnly && state.iteration !== turn.version) {
@@ -988,7 +1007,7 @@ function setupRealtime({token, request, render, write, poll}) {
         const box = reply.closest(".rt-text");
         box.scrollTop = box.scrollHeight;
       }
-      if (job.notes || turn.repeat) {
+      if (job.notes || turn.followup) {
         if (turn.note) {
           if (turn.possibleEcho || (!job.auto && turn.overlaps)) reply.textContent = "疑似回声，未记入需求。";
           else record(job, turn);

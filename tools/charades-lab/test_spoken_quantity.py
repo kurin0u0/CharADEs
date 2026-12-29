@@ -36,6 +36,23 @@ class SpokenQuantity(unittest.TestCase):
                     self.assertEqual(gap.question, "请只补充" + field + "。")
                     self.assertEqual(gap.complete(reply, reply), ("resolved", expected))
 
+    def test_misheard_unit_and_number_require_both_in_a_short_answer(self):
+        for a, b in (
+            ("十个字服", "五十个字符"),
+            ("十二个字符", "十五个字福"),
+            ("十二紫符", "十五个字符"),
+        ):
+            gap = dispute("标题最多" + a + "，超限标红", "标题最多" + b + "，超限标红")
+            self.assertEqual(gap.question, "请只补充数字和单位。")
+            for short in ("十六", "个字符", "十六个字服", "十六分钟"):
+                self.assertEqual(gap.complete(short, short), ("retry", ""))
+            self.assertEqual(
+                gap.complete("十六个字符", "16个字"),
+                ("resolved", "标题最多十六个字符，超限标红"),
+            )
+        self.assertIsNone(dispute("十个字服", "十五秒"))
+        self.assertIsNone(dispute("十个字服", "十五个字福"))
+
     def test_fillers_local_units_and_multiple_spellings(self):
         before = "帮我加一个提醒，设置一下延迟十秒，不要动标题。"
         gap = dispute(before, before.replace("十秒", "10分钟"))
