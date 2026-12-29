@@ -43,6 +43,16 @@ CONTROLS = {
 }
 
 
+def note_command(text):
+    phrase = re.sub(r"[\s，。！？,.!?]", "", text)
+    # SenseVoice can render the identical spoken syllables 一下 as 以下.
+    if phrase in {"整理一下方案", "整理以下方案"}:
+        return "organize"
+    if phrase.removeprefix("请") in {"批准", "批准执行", "批准修改", "提交", "提交代码", "确认提交", "运行候选"}:
+        return "ignored"
+    return command(text)
+
+
 def command(text):
     phrase = re.sub(r"[\s，。！？,.!?]", "", text).removeprefix("请")
     return next((key for key, words in CONTROLS.items() if phrase in words), "")
@@ -252,7 +262,7 @@ class Room:
             ):
                 raise Cancelled()
 
-    def stream(self, context, pcm, frame, send, *, partial=False):
+    def stream(self, context, pcm, frame, send, *, partial=False, notes=False):
         turn, phase, version, history = context
         limit = threading.Timer(25, turn.cancel)
         limit.daemon = True
@@ -272,7 +282,7 @@ class Room:
             if not text or len(text) > maximum or not text.isprintable():
                 send({"control": "unclear"})
                 return
-            control = command(text)
+            control = note_command(text) if notes else command(text)
             if control and len(pcm) > SHORT_PCM:
                 # ASR may collapse a long sentence to a single command.
                 send({"control": "unclear"})
@@ -280,6 +290,9 @@ class Room:
             send({"heard": text, "phase": phase, "iteration": version})
             if control:
                 send({"control": control, "status": PHASES[phase]})
+                return
+            if notes:
+                send({"done": True, "tokens": None})
                 return
             image = encode_png(frame) if frame else None
             self.check(turn)
@@ -362,6 +375,9 @@ def handle(handler):
             flags = handler.headers.get_all("X-Lab-Partial", [])
             if flags and (not local or size or flags != ["1"]):
                 raise ValueError
+            notes = handler.headers.get_all("X-Lab-Notes", [])
+            if notes and (not room.captions or not local or size or flags or notes != ["1"]):
+                raise ValueError
             limit = (MAX_PCM if room.captions else LOCAL_PCM) if local else SHORT_PCM
             body = handler.body(limit + size)
             n = len(body) - size
@@ -413,7 +429,7 @@ def handle(handler):
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        room.stream(context, body[:n], frame, send, partial=bool(flags))
+        room.stream(context, body[:n], frame, send, partial=bool(flags), notes=bool(notes))
     except Exception:  # noqa: BLE001 - do not expose provider errors to the browser
         # Never pass through transport status bodies, local paths or model diagnostics.
         room.cancel(sid, number)

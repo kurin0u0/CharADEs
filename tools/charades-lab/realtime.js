@@ -12,6 +12,70 @@ function setupRealtime({token, request, render, write, poll}) {
   const probe = el("rtProbe"), devices = el("rtDevices"), device = el("rtDevice"), source = el("rtSource");
   const retry = el("rtRetry"), read = el("rtRead");
   const pace = el("rtPause"), live = el("rtLive"), caption = el("rtCaption");
+  const collect = el("rtCollect"), rows = el("rtNotes"), organize = el("rtOrganize"), clear = el("rtClear");
+  const selected = job => job.notes.filter(row => row.box.checked).map(row => row.text);
+  const hasNotes = action => !!(session?.notes && (session.notes.length || session.turn || session.pending) &&
+    ["approve", "commit", "run"].includes(action));
+  collect.onchange = render;
+
+  function record(job, text) {
+    if (job.notes.length >= 12) {
+      reply.textContent = "已满 12 句，这句未加入。请先整理或清空。";
+      return;
+    }
+    const label = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    box.onchange = render;
+    label.append(box, text);
+    rows.append(label);
+    rows.scrollTop = rows.scrollHeight;
+    job.notes.push({text, box, label});
+    reply.textContent = "已记下，请继续说。";
+  }
+
+  function syncNotes(job, busy) {
+    el("rtMode").hidden = !state.stream_notes || !!job;
+    el("rtLedger").hidden = !job?.notes;
+    if (!job?.notes) return;
+    const pending = job.submitting;
+    if (pending && state.revision > pending.revision && !["SPEC_DRAFTING","STOPPING"].includes(state.phase)) {
+      if (state.phase === "AWAITING_APPROVAL" && !state.error && state.transcript === pending.text) {
+        for (const row of job.notes.splice(0, pending.count)) row.label.remove();
+        reply.textContent = "已整理，请核对 Spec。可继续口述订正。";
+      }
+      job.submitting = null;
+    }
+    const notes = selected(job), size = Array.from(notes.join("")).length;
+    const hold = busy || !!job.submitting;
+    for (const row of job.notes) row.box.disabled = hold;
+    clear.disabled = hold || !job.notes.length || !!job.turn || job.listening;
+    organize.disabled = hold || blocked() || !!job.turn || !!job.pending || !allowed("local_spec") ||
+      !notes.length || size > 2400;
+    el("rtCount").textContent = job.submitting ? "本机整理中…" : size > 2400 ? "超过 2400 字，请取消部分勾选" :
+      !allowed("local_spec") ? "请先选齐文件并等待任务结束" :
+      "已选 " + notes.length + " / " + job.notes.length + " 句 · " + size + " 字";
+  }
+
+  async function submitNotes(job) {
+    if (!job?.notes || !valid(job) || organize.disabled) return;
+    const notes = selected(job);
+    job.submitting = {revision:state.revision, count:job.notes.length, text:notes.join("\n")};
+    if (!await write("local_spec", {notes}) && valid(job)) {
+      job.submitting = null;
+      reply.textContent = "请核对记录和当前 Spec，未自动重试。";
+      render();
+    }
+  }
+  organize.onclick = event => { if (event.isTrusted) submitNotes(session); };
+  clear.onclick = event => {
+    if (!event.isTrusted || clear.disabled || !session?.notes) return;
+    rows.replaceChildren();
+    session.notes.length = 0;
+    heard.textContent = reply.textContent = "";
+    render();
+  };
+
   function clearCaption() {
     live.hidden = true;
     caption.textContent = "";
@@ -150,6 +214,7 @@ function setupRealtime({token, request, render, write, poll}) {
     // Keep this grant and track, discard the current utterance and late worklet
     // messages. Never retry an HTTP request or cancel the background task.
     interrupt(job);
+    job.pending = null;
     job.stream?.discard();
     clearCaption();
     job.audio.pause(true);
@@ -212,6 +277,9 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session;
     if (!job) return;
     session = null;
+    rows.replaceChildren();
+    el("rtCount").textContent = "";
+    job.pending = job.notes = job.submitting = null;
     message = reason;
     clearInterval(job.timer);
     clearTimeout(job.stopProbe);
@@ -274,6 +342,7 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function control(job, turn, data) {
     switch (data.control) {
+      case "ignored": reply.textContent = "控制口令不记入需求，请在页面核对后操作。"; break;
       case "end": return finish(job);
       case "status": reply.textContent = (turn.version ? "第 " + turn.version + " 版，" : "") + data.status + "。"; break;
       case "stop":
@@ -302,10 +371,22 @@ function setupRealtime({token, request, render, write, poll}) {
   async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
-    job.last = job.stream?.finish() ?? job.last+1;
-    const turn = job.turn = {
-      number:job.last, revision:job.revision, version:job.version, abort:new AbortController(),
-    };
+    const take = {pcm, when, partial, revision:job.revision, version:job.version,
+      number:job.stream?.finish() ?? ++job.sequence, overlaps:job.overlaps};
+    if (job.notes && job.turn) {
+      // Serialize final recognition without interrupting the next live caption.
+      if (!job.pending) job.pending = take;
+      else reply.textContent = "校对还没跟上，最后一句未记下，请稍后重说。";
+      render();
+      return;
+    }
+    return sendTurn(job, take);
+  }
+
+  async function sendTurn(job, {pcm, when, partial, ...identity}) {
+    if (!valid(job)) return;
+    job.last = identity.number;
+    const turn = job.turn = {...identity, abort:new AbortController()};
     const current = () => valid(job) && job.turn === turn;
     turn.timer = setTimeout(() => {
       if (current()) finish(job,"本轮超时，对话已结束。");
@@ -326,7 +407,7 @@ function setupRealtime({token, request, render, write, poll}) {
       const result = await fetch("/realtime/turn", {
         method:"POST", redirect:"error", signal:turn.abort.signal, body,
         headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
-          ...(partial ? {"X-Lab-Partial":"1"} : {}),
+          ...(partial ? {"X-Lab-Partial":"1"} : job.notes ? {"X-Lab-Notes":"1"} : {}),
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
       });
@@ -347,13 +428,13 @@ function setupRealtime({token, request, render, write, poll}) {
           const data = JSON.parse(lines.slice(0,split));
           lines = lines.slice(split+1);
           if (data.error || complete) throw Error();
-          if (!turn.transcribed) clearCaption();
+          if (!turn.transcribed && !job.stream) clearCaption();
           if (partial) {
             if (typeof data.partial !== "string") throw Error();
             complete = true;
             heard.textContent = data.partial;
             reply.textContent = data.partial ?
-              "仅保留前 " + LOCAL_TURN_SECONDS + " 秒的转写，尾部未识别。本句未执行操作，可继续说。" :
+              "仅保留前 " + (state.stream_notes ? STREAM_TURN_SECONDS : LOCAL_TURN_SECONDS) + " 秒的转写，尾部未识别。本句未执行操作，可继续说。" :
               "未能恢复超长语句，请分段说。";
             continue;
           }
@@ -364,7 +445,7 @@ function setupRealtime({token, request, render, write, poll}) {
               // the output→input cycle without silencing the user's mic.
               const now = performance.now();
               const phrase = normalized(data.heard);
-              const prefix = job.overlaps && phrase && normalized(reply.textContent).startsWith(phrase);
+              const prefix = turn.overlaps && phrase && normalized(reply.textContent).startsWith(phrase);
               turn.possibleEcho = !!prefix;
               if (read.checked && (job.overlaps >= 2 ||
                   prefix || (phrase && phrase === normalized(heard.textContent) && now - job.heardAt < 8000))) {
@@ -376,14 +457,22 @@ function setupRealtime({token, request, render, write, poll}) {
             }
             reply.textContent = "";
             heard.textContent = data.heard;
-            el("rtStatus").textContent = "正在回答…";
+            if (!job.notes) el("rtStatus").textContent = "正在回答…";
           }
           else if (data.control) {
             complete = true;
             unclear = data.control === "unclear";
             if (unclear) heard.textContent = "";
-            control(job, turn, data);
+            if (job.notes && (turn.possibleEcho || turn.overlaps)) {
+              reply.textContent = "疑似回声，未执行。";
+            } else if (job.notes && data.control === "organize") {
+              turn.organize = turn.transcribed && turn.revision === state.revision;
+            } else control(job, turn, data);
             if (!current()) return;
+          } else if (job.notes) {
+            if (!data.done || !turn.transcribed) throw Error();
+            complete = true;
+            turn.note = heard.textContent;
           } else if (typeof data.delta === "string") {
             if (!first) {
               first = Math.round(performance.now()-when);
@@ -401,6 +490,13 @@ function setupRealtime({token, request, render, write, poll}) {
       }
       if (!current()) return;
       if (!complete || lines) throw Error();
+      if (job.notes) {
+        if (turn.note) {
+          if (turn.possibleEcho || turn.overlaps) reply.textContent = "疑似回声，未记入需求。";
+          else record(job, turn.note);
+        }
+        return;
+      }
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
       if (partial || unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
@@ -413,7 +509,18 @@ function setupRealtime({token, request, render, write, poll}) {
       clearTimeout(turn.timer);
       if (job.turn === turn) {
         job.turn = null;
-        if (session === job) { clearCaption(); render(); }
+        if (session === job) {
+          if (!job.stream) clearCaption();
+          render();
+          if (job.pending) {
+            const next = job.pending;
+            job.pending = null;
+            sendTurn(job, next);
+          } else if (turn.organize && !job.listening && turn.revision === state.revision) {
+            if (organize.disabled) reply.textContent = "暂时无法整理，请核对勾选和任务状态。";
+            else submitNotes(job);
+          }
+        }
       }
     }
   }
@@ -430,7 +537,8 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, sequence:0, opening:true};
-    read.checked = true;
+    if (state.stream_notes && collect.checked && button === mic) job.notes = [];
+    read.checked = !job.notes;
     message = "";
     rollback = null;
     job.timer = setInterval(() => tick(job), 500);
@@ -485,6 +593,8 @@ function setupRealtime({token, request, render, write, poll}) {
                 streaming && quietMs && pauseMs ? "等待续说 · " +
                   Math.max(0,(pauseMs-quietMs)/1000).toFixed(1) + " 秒" :
                 !streaming && quietMs ? "正在判断停顿…" : timing);
+          } else if (job.notes) {
+            hint.textContent = "只记需求 · 说完可说“整理一下方案”";
           } else if (job.last) {
             hint.textContent = "麦克风正在听 · 可随时插话";
           } else if (low >= 30) {
@@ -512,9 +622,9 @@ function setupRealtime({token, request, render, write, poll}) {
           const now = performance.now();
           job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
           if (overlap) job.lastOverlap = now;
-          interrupt(job);
+          if (!job.notes) interrupt(job);
           clearFrame();
-          if (streaming) job.stream = startCaption(job);
+          if (streaming && !job.pending) job.stream = startCaption(job);
           job.listening = true;
           job.over = false;
           job.revision = state.revision;
@@ -607,9 +717,10 @@ function setupRealtime({token, request, render, write, poll}) {
     panel.hidden = !vision && !local;
     if (panel.hidden) return;
     el("rtPace").hidden = !next.stream_notes || !!job;
+    syncNotes(job, busy || offline || locked);
     el("rtProgress").hidden = !local;
     if (local) {
-      el("rtCue").textContent = progress.sync(next, blocked() || !!job?.turn || offline);
+      el("rtCue").textContent = progress.sync(next, !!job?.notes || blocked() || !!job?.turn || offline);
       announce.disabled = offline || next.phase === "LISTENING";
       showVoice();
     }
@@ -619,11 +730,15 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
       speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
-    start.hidden = !!job || !vision;
+    start.hidden = !!job || !vision || (next.stream_notes && collect.checked);
     probe.hidden = mic.hidden = !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
     el("rtReading").hidden = retry.hidden = !local || !job || job.probe || job.opening;
+    if (job?.notes) {
+      el("rtReading").hidden = true;
+      announce.disabled = true;
+    }
     submit.hidden = !local || !job?.listening || job.over;
     test.hidden = !!job || !local;
     test.disabled = offline || next.phase === "LISTENING" || announce.checked;
@@ -657,13 +772,13 @@ function setupRealtime({token, request, render, write, poll}) {
   }
 
   return {
-    sync, blocked,
+    sync, blocked, hasNotes,
     get active() { return !!session; },
     get inputDevice() { return state?.realtime === "local" ? device.value : ""; },
     beforeAction(action) {
       if (["listen","discard","reset","select"].includes(action)) quiet();
       if (!session) return true;
-      if (action !== "stop" && blocked()) return false;
+      if (hasNotes(action) || (action !== "stop" && blocked())) return false;
       if (["commit","discard","reset","listen","undo","select"].includes(action)) close("对话已结束");
       else if (action === "note") {
         progress.interrupt();

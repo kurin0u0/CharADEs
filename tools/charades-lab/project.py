@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 
 from dialogue_spec import respond
+from local_spec import DraftTurn, validate_notes
 from project_git import validate_selection
 from project_model import draft, edit, validate_spec
 from project_preview import render_preview
@@ -98,6 +99,7 @@ class ProjectLab:
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
         self.stream_notes = False
+        self.local_draft = None
         self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
         self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
@@ -156,6 +158,8 @@ class ProjectLab:
                 not self.api_entry or (self.api_entry in self.selected and len(self.selected) > 1)
             ):
                 allowed.append("listen")
+                if self.local_draft and self.phase != "TRANSCRIBED":
+                    allowed.append("local_spec")
                 if self.realtime == "local" and self.phase == "IDLE" and not self.iteration:
                     allowed.append("note")
             if self.phase == "TRANSCRIBED":
@@ -179,6 +183,8 @@ class ProjectLab:
                 allowed.extend(("listen", "commit"))
                 if self.realtime and self.runtime and self.runtime.url and self.task.can_discard:
                     allowed.append("note")
+                    if self.local_draft:
+                        allowed.append("local_spec")
                     if self.snapshot is not None:
                         allowed.append("undo")
             elif self.iteration and self.task.can_discard:
@@ -351,6 +357,8 @@ class ProjectLab:
                 fields.add("files" if "files" in data else "file")
             elif kind == "note":
                 fields.add("text")
+            elif kind == "local_spec":
+                fields.add("notes")
             if (
                 not isinstance(kind, str)
                 or kind not in self._actions()
@@ -387,6 +395,9 @@ class ProjectLab:
                 self.phase = "LISTENING"
             elif kind == "cancel":
                 self.phase = "IDLE"
+            elif kind == "local_spec":
+                validate_notes(data["notes"])
+                self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase))
             elif kind == "draft":
                 self._launch("SPEC_DRAFTING", image=image)
             elif kind == "approve":
@@ -459,7 +470,10 @@ class ProjectLab:
         self.started = time.monotonic()
         self.error = ""
         self.cancel = threading.Event()
-        if stage == "SPEC_DRAFTING":
+        if stage == "SPEC_DRAFTING" and proposal is not None:
+            self.cancel = DraftTurn(self.revision)
+            self._emit("正在本机整理选中的口述，不发送源码。")
+        elif stage == "SPEC_DRAFTING":
             self._emit("正在整理预览反馈。" if self.iteration else "正在整理口述需求。")
         elif undo is not None:
             self._emit(f"正在核对工作区，准备恢复第 {undo.iteration} 版。")
@@ -472,7 +486,7 @@ class ProjectLab:
             self.worker.start()
         except (RuntimeError, OSError):
             self.worker = self.started = None
-            self.phase = "FAILED"
+            self.phase = proposal[1] if isinstance(self.cancel, DraftTurn) else "FAILED"
             self.error = "后台服务未能启动。"
 
     def _checkpoint(self):
@@ -532,9 +546,14 @@ class ProjectLab:
 
     def _run(self, stage, proposal=None, image=None, undo=None):
         usage = None
+        local = stage == "SPEC_DRAFTING" and proposal is not None
         try:
             self._checkpoint()
-            if stage == "SPEC_DRAFTING":
+            if local:
+                notes, _ = proposal
+                previous = self.spec or self.applied or self.previous
+                spec, usage = self.local_draft(notes, copy.deepcopy(previous), self.scope, self.cancel)
+            elif stage == "SPEC_DRAFTING":
                 spec, usage = self._draft(image)
             elif undo is not None:
                 source = self._current()
@@ -572,6 +591,9 @@ class ProjectLab:
                 # Publish the whole round or accept stop before the first write.
                 self._checkpoint()
                 if stage == "SPEC_DRAFTING":
+                    if local:
+                        self.previous = previous
+                        self.transcript = "\n".join(notes)
                     self.spec = spec
                     self.phase = "AWAITING_APPROVAL"
                     self._emit("请补充需求。" if spec["question"] else "请核对 Spec。")
@@ -606,6 +628,14 @@ class ProjectLab:
                 self._complete(stage, usage)
         except Exception as exc:  # noqa: BLE001 - terminal state must reach the UI even after CLI failure
             with self.lock:
+                if local and not self.lost and not self._offline() and not self.keep:
+                    # No repository operation or preview was started. Preserve the last card.
+                    self.phase = proposal[1]
+                    self.error = ("已停止本机整理。" if self.cancel.is_set()
+                                  else "本机整理失败，请核对记录后重试。")
+                    self._emit(self.error)
+                    self._complete(stage, usage)
+                    return
                 if self.api_entry and self.runtime:
                     try:
                         self.runtime.abort_pending()

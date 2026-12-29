@@ -80,6 +80,18 @@
           <option value="0">只在点「说完了」时收尾</option>
         </select>
       </label>
+      <label id="rtMode" hidden><input type="checkbox" id="rtCollect" autocomplete="off">
+        连续记录 · 只开麦，不抢答，分轮整理 Spec
+      </label>
+      <section id="rtLedger" hidden aria-label="未整理的口述">
+        <div id="rtNotes"></div>
+        <div class="rt-tools">
+          <span id="rtCount" role="status"></span>
+          <button id="rtClear">清空记录</button>
+          <button id="rtOrganize">整理 Spec</button>
+        </div>
+        <small>核对勾选后可说“整理一下方案”。仅在本机起草，保留上一版 Spec 供订正。结束对话会清空未整理的口述。</small>
+      </section>
       <div id="rtInput" hidden>
         <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
         <span id="rtDb" class="mono"></span>
