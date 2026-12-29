@@ -47,8 +47,12 @@ CONTROLS = {
 def review_only(text):
     """An acknowledgement of reading the card is never approval or a new edit."""
     compact = re.sub(r"[\s，。！？,.!?]", "", text)
+    # SenseVoice can drop the first syllable of 核对了 or substitute a
+    # homophone. Only ignore complete utterances, never rewrite commands.
+    if compact in {"对了", "喝对了", "核对核对", "确认确认"}:
+        return True
     return bool(re.fullmatch(
-        r"(?:(?:我)?(?:已|已经)?核对(?:一下|完|好)?了?(?:这份方案|方案|spec)?|核对核对|确认确认)",
+        r"我?(?:已|已经)?核对(?:一下|完|好)?了?(?:这份方案|方案|spec)?",
         compact, re.IGNORECASE,
     ))
 

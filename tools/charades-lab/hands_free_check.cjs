@@ -414,7 +414,7 @@ async function check(p, url, decoder) {
     await el("rtRead").uncheck();
   }
   await see("rtVoiceAction","确认编码");
-  for (const word of ["核对了","确认确认"]) {
+  for (const word of ["核对了","确认确认","喝对了","对了"]) {
     await ignored(word);
     await see("rtReply","确认编码");
     assert.equal((await state()).revision,pending.revision+2);

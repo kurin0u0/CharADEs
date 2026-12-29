@@ -85,7 +85,7 @@ class SpokenGate(ProjectHTTPFixture):
         revision = self.lab.revision
         for question in ("需要补充哪些细节？", ""):
             self.lab.spec["question"] = question
-            for word in ("核对", "核对了。", "确认", "确认确认", "核对 Spec", "我核对完了"):
+            for word in ("核对", "核对了。", "确认", "确认确认", "核对 Spec", "我核对完了", "喝对了", "对了"):
                 self.assertEqual(self.say(word, voice=not question), [{"control": "ignored"}])
                 self.assertIsNone(self.room.approval)
                 self.assertEqual(self.lab.spec, dict(CARD, question=question))
@@ -94,6 +94,7 @@ class SpokenGate(ProjectHTTPFixture):
         self.assertEqual(self.say("确认编码" + code), [{"control": "ignored"}])
         self.assertEqual(self.lab.revision, revision)
         self.assertEqual(self.say("添加核对订单的功能")[0]["heard"], "添加核对订单的功能")
+        self.assertEqual(self.say("对了，再显示字数")[0]["heard"], "对了，再显示字数")
         self.launch.assert_not_called()
 
     def test_ignored_speech_and_wrong_code_burn_challenge(self):

@@ -164,7 +164,7 @@ class Intent(unittest.TestCase):
         pending, _ = self.patch("给订单加个长度限制")
         ready, _ = self.patch("九个字", pending)
         for prior in (pending, ready, dict(ready, question="怎样验证修改？")):
-            for word in ("核对", "我已核对。", "核对了", "确认，确认", "核对 Spec"):
+            for word in ("核对", "我已核对。", "核对了", "确认，确认", "核对 Spec", "喝对了", "对了"):
                 changed, reply = self.patch(word, prior, 行为="重新核对资料")
                 self.assertIsNone(changed)
                 self.assertIn(prior["question"] or "屏幕", reply)
