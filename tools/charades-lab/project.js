@@ -50,7 +50,7 @@ const visual = setupVisual({
   },
   send: crop => write("visual", crop),
 });
-const realtime = setupRealtime({token, request, render, write, poll});
+const realtime = setupRealtime({token, request, render:renderVoiceControls, write, poll});
 const dialogue = setupDialogue({
   request, render,
   acceptTurn(next) {
@@ -303,8 +303,6 @@ function render() {
   showResult(s);
   showCandidate(s);
   dialogue.sync(s, offline, busy);
-  realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
-  $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED");
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
     attention ? dialogue.active ? "直接口述补充信息，再核对修改后的卡片。" :
@@ -316,8 +314,20 @@ function render() {
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
-  visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
   $("draft").textContent = s.visual ? "仅用文字生成 Spec" : "生成 Spec";
+  renderVoiceControls();
+}
+
+// A voice turn only changes the panel and action gates. Leave project inputs,
+// the preview, the journal and the reviewed diff intact while speaking.
+function renderVoiceControls() {
+  const s = state;
+  if (!s) return;
+  const allowed = id => s.actions.includes(id);
+  const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
+  realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
+  $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED");
+  visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
   for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","undo","discard","reset"]) {
     const show = id === "finish" ? recording : allowed(id) &&
       (id !== "listen" || (!missingSide && !realtime.active)) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||

@@ -58,5 +58,8 @@ function makeSpokenProgress(speaker) {
     if (progress) interrupt();
     return speaker.speak(text, {onFinish(ok) { onFinish?.(ok); drain(); }});
   }
-  return {enable, sync, interrupt, answer};
+  function silenceAnswer() {
+    if (!progress && speaker.active) interrupt();
+  }
+  return {enable, sync, interrupt, answer, silenceAnswer};
 }

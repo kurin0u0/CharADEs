@@ -77,10 +77,12 @@
         <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
         <span id="rtDb" class="mono"></span>
         <span id="rtHint"></span>
+        <button id="rtRetry" type="button" hidden>重新听</button>
         <button id="rtSubmit" hidden>说完了</button>
       </div>
       <p id="rtConsent"></p>
       <div id="rtProgress" hidden>
+        <label id="rtReading" hidden><input type="checkbox" id="rtRead" autocomplete="off" checked> 朗读回答</label>
         <label><input type="checkbox" id="voiceProgress" autocomplete="off"> 播报进度</label>
         <span id="rtVoice"></span>
         <button id="rtTest" hidden>试听本机语音</button>
