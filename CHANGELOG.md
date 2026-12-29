@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-29 · 流式字幕与多轮需求 · Astra
+
+- 节点文档：[stream-notes](docs/stream-notes/spec-astra.md)
+- 新增：本机流式字幕、思考停顿、长句分段与多轮 Spec 契约（#35）。
+
 ## 2026-12-29 · 语音进度与真实后台编码 · Astra
 
 - 节点文档：[spoken-progress](docs/spoken-progress/spec-astra.md)
