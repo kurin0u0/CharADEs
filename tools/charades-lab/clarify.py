@@ -62,12 +62,15 @@ ASK_CONSTRAINT = "具体要取消哪条限制？请说出完整的保留项。"
 REVOKE = re.compile(
     r"^(?:请)?(?:取消|撤销|去掉|解除)[“「]?([^，。；,;”」]*?)[”」]?(?:这条|的)?限制(?:[，。；,; ]+|$)"
 )
-WITHDRAW = re.compile(r"(?:还是)?(?:算了|(?:算了)?先?(?:别|不|不要|不用|不想|不能)改了?)[吧啊]?")
+WITHDRAW = re.compile(
+    r"(?:我?还是|就)?(?:算了|(?:算了)?(?:暂时|现在)?先?(?:别|不|不要|不用|不想|不能)"
+    r"再?(?:改动?|修改|动|调整|更改)了?)[吧啊]?"
+)
 
 
 def withdrawn(raw):
-    # A retraction at the end applies before parsing any proposed value.
-    return WITHDRAW.fullmatch(re.split(r"[，,。；;]", raw)[-1].strip())
+    # Inspect every clause before normalization can strip a restriction.
+    return any(WITHDRAW.fullmatch(c.strip()) for c in re.split(r"[，,。；;]", raw))
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -157,7 +160,8 @@ SHORT_LIMIT = re.compile(
     rf"(?:不要超过|不超过)?\s*(?P<value>{N})\s*(?P<unit>个?\s*(?:字[符福服]?|紫符)?)"
     rf"(?:以内)?(?:就行了?|就可以了?|就好|就够了?|走|好了)?[吧啊呀]?"
 )
-DENIED_EDIT = re.compile(r"(?:别|不要|不用|不想|不能)(?:改成|改为|换成|变成)")
+EDIT = r"改成|改为|换成|变成|调整为?|增加|新增|添加|设为"
+DENIED_EDIT = re.compile(rf"(?:别|不要|不用|不想|不能|暂不|禁止|不许|不得|无需)[^，,。；;]*(?:{EDIT})")
 KEEP_END = re.compile(r"[\w ]{1,32}(?:别动|不变|不要动|保持不变|别改)")
 UNCLEAR = re.compile(r"还没|或者|不确定|左右|大概|也许|差不多|至少|下限|吗|[？?]|保留收入")
 # Prevent a concatenation or an approximation (十一二、十二三) being
@@ -178,6 +182,27 @@ def keep_clause(text):
     return BOUNDARY.match(text) or KEEP_END.fullmatch(text.strip()) or DENIED_EDIT.search(text)
 
 
+def supported_edit(raw, delta):
+    """In a mixed instruction require positive evidence for the proposed change."""
+    clauses = re.split(r"[，,。；;]", raw)
+    denied = [c for c in clauses if DENIED_EDIT.search(c)]
+    if not denied:
+        return True
+    proposed = delta["behavior"] + delta["acceptance"]
+    for clause in denied:
+        value = re.split(EDIT, clause)[-1].strip()
+        if value and value in proposed:
+            return False
+    for clause in clauses:
+        if keep_clause(clause) or re.search("不|别|没|禁止|或", clause):
+            continue
+        change = re.fullmatch(rf"(?:把|将)?({FIELD}?)?(?:{EDIT})(.+)", clause.strip())
+        if (change and (not change[1] or change[1] in delta["behavior"])
+                and change[2] in delta["behavior"] and change[2] in delta["acceptance"]):
+            return True
+    return False
+
+
 def spoken_limit(raw, old):
     """Return a form accepted by upper_bound, or leave the utterance alone."""
     question, _ = split_limits(old["question"])
@@ -190,8 +215,6 @@ def spoken_limit(raw, old):
         target = bound_subject(old, bounds[0])
     # Only strip independent restrictions. A withdrawal or a constraint
     # about this same bound must never disappear during normalization.
-    if withdrawn(raw):
-        return raw
     parts = re.split("[，,；;。]", raw)
     while len(parts) > 1 and keep_clause(parts[-1]):
         if (re.search(N, parts[-1]) or re.search("上限|字数|长度|限制|数值|这个|它", parts[-1])
@@ -581,6 +604,8 @@ def resolve(content, turns, previous, scope):
         if raw == "取消本次订正":
             return confirmed, "已取消本次订正，保留原超限处理。"
         return confirmed, confirmed["question"] or "已同步订正超限处理和验收，请核对。"
+    if withdrawn(raw):
+        return None, "我会等你继续，当前方案不变。"
     source = raw
     if not previous and (initial := INITIAL_LIMIT.fullmatch(conversational(raw))) and re.search(N, initial["answer"]):
         # Bind a complete first request exactly as if answering a follow-up.
@@ -631,14 +656,10 @@ def resolve(content, turns, previous, scope):
         raw,
     ):
         return None, "我先保留当前方案。"
-    if withdrawn(raw) or re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
+    if re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        # A separate edit can coexist with a denied change to another field.
-        clauses = re.split(r"[，,。；;]", raw)
-        if DENIED_EDIT.search(raw) and not any(
-            not keep_clause(c) and re.search(r"改成|改为|换成|调整|增加|新增|添加|设为", c) for c in clauses
-        ):
+        if not supported_edit(raw, delta):
             return (dict(old), old["question"]) if question else (None, "保持原方案。")
         # A guessed delta must not leak into an unfinished numeric card,
         # even if the model calls it an addition or a correction.

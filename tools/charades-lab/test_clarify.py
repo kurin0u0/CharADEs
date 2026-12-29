@@ -686,6 +686,24 @@ class Intent(unittest.TestCase):
             kept, _ = self.patch(raw, old, 行为="按钮在右上角", 验收="按钮在右上角")
             self.assertEqual(kept, old)
 
+    def test_every_clause_can_cancel_or_deny_a_change(self):
+        waiting, _ = self.patch("给备注加个长度限制")
+        ready, _ = self.patch("十个字", waiting)
+        for prior in (waiting, ready):
+            for rejection in ("先别改", "我还是不改了", "算了", "不要改", "先别改了吧", "先别动", "暂时不要动了", "就先别调整了"):
+                for raw in ("改成十五个，" + rejection + "，布局不变",
+                            rejection + "，改成十五个，布局不变"):
+                    with self.subTest(raw=raw):
+                        result, _ = self.patch(raw, prior, 行为="备注最多十五个字符", 验收="十五个字")
+                        self.assertEqual((result or prior)["behavior"], prior["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for denial in ("布局不要调整", "不用增加说明", "不要新增任务", "不能添加按钮",
+                       "暂时不要把标题设为首页", "现在不想调整", "先别把标题改成首页"):
+            blocked, _ = self.patch("按钮别改成绿色，" + denial, old, 行为="按钮绿色", 验收="按钮绿色")
+            self.assertEqual((blocked or old)["behavior"], old["behavior"])
+        fake, _ = self.patch("按钮别改成绿色，标题改成首页", old, 行为="按钮改成绿色", 验收="看到绿色")
+        self.assertEqual((fake or old)["behavior"], old["behavior"])
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))
