@@ -10,3 +10,5 @@
 ## 可选本机复听
 
 仅显式启用、已有文件选区的本机短句记录。普通结束事件可返回 `{"done":true,"tokens":null,"relisten":{"text":"十二个字","decision":"use"}}`。`text` 为可显示的本机复听整句，上限 500 字。`decision` 为 `use`（符合自动澄清条件）、`repeat`（分歧，请重说）。缺少该对象沿用原路径。原始 `heard` 不变。控制、截断和审批事件不携带此对象。客户端只在同轮单句自动澄清采用建议，不回传额外字段，不影响手动记录与定位。详见[节点说明](../../mandarin-asr/api-astra.md)。
+
+仅工具启用本机复听时 `GET /state` 返回 `mandarin_relisten: true`。显式选择优先复听的自动澄清可以随 `POST /realtime/turn` 的 `X-Lab-Notes: 1` 携带唯一 `X-Lab-Prefer-ASR: 1`。未启用、非记录、值非法或重复均返回 400。它只决定普通发言的识别偏好，不赋予任何权限。缺省按等价修复判断，结束事件形状不变。
