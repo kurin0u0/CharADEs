@@ -743,6 +743,35 @@ class Intent(unittest.TestCase):
                 changed, _ = self.patch(raw, old, 行为="按钮绿色、标题首页、调整布局", 验收="标题首页")
                 self.assertEqual((changed or old)["behavior"], old["behavior"])
 
+    def test_every_separate_restriction_blocks_a_spurious_change(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for lead in ("不能不把", "不得不把", "把"):
+            for keep in ("字号别动", "保留字号", "不要调整字号", "字号不变", "不要改字号"):
+                raw = lead + "按钮改成绿色，" + keep
+                with self.subTest(raw=raw):
+                    wrong, _ = self.patch(raw, old, 行为="按钮改成绿色，字号改成20", 验收="按钮显示绿色，字号为20")
+                    self.assertEqual((wrong or old)["behavior"], old["behavior"])
+                    true, _ = self.patch(raw, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+                    self.assertEqual(true["behavior"], "按钮改成绿色")
+                    self.assertIn(keep, true["non_goals"])
+
+    def test_unidentified_or_overlapping_denials_keep_the_old_behavior(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw, topic in (("按钮改成绿色，别改成绿色", "按钮"),
+                           ("按钮颜色改成绿色，按钮不要改成绿色", "按钮颜色"),
+                           ("按钮改成绿色，按钮颜色别改", "按钮"),
+                           ("按钮改成绿色，先不要改成绿色", "按钮"),
+                           ("不对按钮改成绿色", "按钮"), ("不对布局调整", "布局")):
+            with self.subTest(raw=raw):
+                result, _ = self.patch(raw, old, 行为=topic + "绿色", 验收="显示绿色")
+                self.assertEqual((result or old)["behavior"], old["behavior"])
+
+    def test_restriction_cannot_inject_an_unspoken_model_goal_or_constraint(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        changed, _ = self.patch("禁止添加按钮", old, "限制", 目标="连带修改", 行为="按钮改成绿色",
+                                验收="按钮绿色", 限制="不改布局；删除搜索")
+        self.assertEqual(changed, dict(old, non_goals="不改布局；禁止添加按钮"))
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

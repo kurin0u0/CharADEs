@@ -187,35 +187,59 @@ def bound_subject(old, match):
 
 def statement(text):
     # An explicit obligation is not a ban. Never apply this to controls.
-    return re.sub(r"^(?:不得不|不能不|不对)[，, ]*", "", text.strip())
+    return re.sub(r"^(?:(?:不得不|不能不) *|不对(?:[，, ]+|$))", "", text.strip())
 
 
 def keep_clause(text):
     line = statement(text)
+    if line.startswith("不对") and (UPPER.fullmatch(line) or re.fullmatch(rf"不对(?:改成|换成|改为){COLOR}吧?", line)):
+        return False
     return BOUNDARY.match(line) or KEEP_END.fullmatch(line) or DENIED_EDIT.search(line)
+
+
+def protected_subject(line):
+    """Require a named object. '别改成绿色' by itself supplies none."""
+    line = re.sub(r"^(?:我|请|先|就|再|暂时|现在|也|同时|另外|顺便|还是)*", "", line)
+    forms = (
+        rf"(?:{NEGATOR})(?:把|将)({FIELD}?)(?:{EDIT}|改|动).*",
+        rf"(?:保留|保持|别动|别改|不要动|不要改|不改|不要调整|禁止调整)(?!成|为)({FIELD})",
+        rf"({FIELD}?)(?:别动|不变|保持不变|不要动|别改)",
+        rf"({FIELD}?)(?:{NEGATOR})(?:再)?(?:{EDIT}).*",
+    )
+    for form in forms:
+        match = re.fullmatch(form, line)
+        if match:
+            return match[1]
+    return ""
 
 
 def ground_mixed_edit(raw, delta):
     """For mixed edits, match the entire proposal to a single affirmative clause."""
-    clauses = [statement(c) for c in re.split(r"[，,。；;]", raw) if c.strip()]
-    denied = [c for c in clauses if DENIED_EDIT.search(c)]
+    clauses = [line for c in re.split(r"[，,。；;]", raw) if (line := statement(c))]
+    denied = [c for c in clauses if keep_clause(c)]
     if not denied:
         return True
     changes = [c for c in clauses if not keep_clause(c)]
     if len(changes) != 1 or re.search("不|别|没|禁止|或", changes[0]):
         return False
-    change = re.fullmatch(rf"(?:把|将)?({FIELD}?)(?:{EDIT})({FIELD})", changes[0])
-    if not change:
+    change = re.fullmatch(rf"(?:把|将)?(?:那个|这个)?({FIELD}?)(?:{EDIT})({FIELD})", changes[0])
+    addition = re.fullmatch(rf"(?:再|另外|同时)?(?:加|增加|新增|添加)({FIELD})", changes[0])
+    if addition:
+        subject, value = "", addition[1]
+    elif change:
+        subject, value = change.groups()
+    else:
         return False
-    subject, value = change.groups()
     # A title and a button can share a colour. Same-subject conflicts,
     # missing objects and claims beyond the spoken change need a question.
-    if any(subject in c or not re.search(rf"{FIELD}?(?:{NEGATOR})|(?:{NEGATOR})(?:把|将){FIELD}", c)
-           for c in denied):
-        return False
-    behavior = re.fullmatch(rf"(?:把|将)?{subject}(?:{EDIT})?{value}[。]?", delta["behavior"])
+    for clause in denied:
+        protected = protected_subject(clause)
+        if not protected or protected in (subject or value) or (subject or value) in protected:
+            return False
+    verb = r"加|增加|新增|添加" if addition else r"改成|改为|换成|变成|调整为?|设为"
+    behavior = re.fullmatch(rf"(?:把|将)?{subject}(?:{verb})?{value}[。]?", delta["behavior"])
     check = re.fullmatch(
-        rf"(?:看到|检查|确认)?(?:{subject})?(?:显示|为|变成|是|{EDIT})?{value}(?:的?{subject})?[。]?",
+        rf"(?:看到|看见|检查|确认)?(?:{subject})?(?:显示|为|变成|是|{verb})?{value}(?:的?{subject})?[。]?",
         delta["acceptance"],
     )
     if not (behavior and check):
@@ -683,8 +707,13 @@ def resolve(content, turns, previous, scope):
     if re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        restriction = kind == "限制" and not delta["behavior"] and not delta["acceptance"]
-        if not restriction and not ground_mixed_edit(raw, delta):
+        restriction = kind == "限制" or (BOUNDARY.match(raw) and not re.search(r"[，。、,；]", raw))
+        if restriction:
+            # A pure restriction uses only the speaker's words. Ignore
+            # every suggested field, including an expanded negative goal.
+            delta = dict.fromkeys(FIELDS, "")
+            kind = "限制"
+        elif not ground_mixed_edit(raw, delta):
             if question:
                 return dict(old), old["question"]
             ask = "请分别说明要修改的对象和需要保留的内容。"
