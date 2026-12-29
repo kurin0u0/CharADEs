@@ -89,6 +89,9 @@
       <label id="rtHandsMode" hidden><input type="checkbox" id="rtHandsFree" autocomplete="off" aria-describedby="rtConsent">
         本次允许语音确认 · 自动定位文件并追问
       </label>
+      <label id="rtPreferMode" hidden><input type="checkbox" id="rtPreferASR" autocomplete="off">
+        本次普通口述优先用 FireRedASR2 · 不影响文件定位或批准，听错可直接改口
+      </label>
       <section id="rtLedger" hidden aria-label="未整理的口述">
         <div id="rtNotes"></div>
         <div class="rt-tools">
@@ -123,6 +126,7 @@
         <canvas id="rtFrame" width="0" height="0" aria-label="这一句使用的画面"></canvas>
         <div class="rt-text">
           <div><strong id="rtOriginal" hidden>原始转写</strong><span id="rtHeard" dir="auto"></span></div>
+          <div id="rtSecond" hidden><strong>本机复听</strong><span id="rtRelisten" dir="auto"></span></div>
           <div aria-live="polite"><strong id="rtResult"></strong><span id="rtDetail" dir="auto"></span><span id="rtReply" dir="auto"></span></div>
         </div>
         <button id="rtNote" hidden>用这句起草</button>

@@ -16,7 +16,7 @@
 
 ## #55 本机中文口述与上下文理解
 
-[Spec](mandarin-asr/spec-astra.md) · [AC](mandarin-asr/ac-astra.md) · [TDD](mandarin-asr/tdd-astra.md) · [HLD](mandarin-asr/hld-astra.md) · [LLD](mandarin-asr/lld-astra.md) · [API 影响](mandarin-asr/api-astra.md) · [ADR 0019](adr/0019-local-speech-context-astra.md) · [ADR 0020](adr/0020-local-acoustic-relisten-astra.md) · [交付计划](05-delivery/mandarin-asr-astra.md) · [合成配对结果](mandarin-asr/evaluation-astra.md)
+[Spec](mandarin-asr/spec-astra.md) · [AC](mandarin-asr/ac-astra.md) · [TDD](mandarin-asr/tdd-astra.md) · [HLD](mandarin-asr/hld-astra.md) · [LLD](mandarin-asr/lld-astra.md) · [API 影响](mandarin-asr/api-astra.md) · [ADR 0019](adr/0019-local-speech-context-astra.md) · [ADR 0020](adr/0020-local-acoustic-relisten-astra.md) · [ADR 0021](adr/0021-local-asr-preference-astra.md) · [独立复听评测](mandarin-asr/acoustic-evaluation-astra.md) · [交付计划](05-delivery/mandarin-asr-astra.md) · [合成配对结果](mandarin-asr/evaluation-astra.md)
 
 ## M2.1 预览入口与提交反馈
 

@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 本机中文短句复听（Astra）
+
+可以在开麦前选择 FireRedASR2 处理普通需求，对照原始转写和复听结果，再由本机 Qwen 理解。数值冲突时会请你重说。授权、文件定位与确认口令沿用原路径。[安装与操作](tools/charades-lab/README.md) · [实际改善和重说成本](docs/mandarin-asr/acoustic-evaluation-astra.md)
+
 ## 2026-12-29 · 中文复听的验收条件（Astra）
 
 本轮先定义[声学复听方案](docs/adr/0020-local-acoustic-relisten-astra.md)。同一段话分别比较漏字、数字和否定，用另两种中文音色单独验证。此设计单不改变现有识别与授权。

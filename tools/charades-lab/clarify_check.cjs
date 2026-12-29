@@ -18,16 +18,27 @@ try:
     f.lab = ProjectLab(f.project, realtime="local")
     f.addCleanup(f.lab.close)
     f.act("select", file=APP)
-    phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
-                    "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个",
+    phrases = iter(["十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
+                    "确认", "提交", "现在什么进度", "十四个字符", "改成十六个字福", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
-                    "改成二十个", "改成十八个", "标题改成十二个字"])
+                    "改成二十个", "改成十八个", "标题改成十二个字", "十五个字符", "再提个建议",
+                    "给页首加个帮助链结", "给页首加个帮助链结"])
     question = "任务名称最多几个字符？"
+    def decode(pcm):
+        global current
+        current = next(phrases)
+        return current
+    def relisten(pcm):
+        return {"十个字福":"十个字符", "十五个字符":"五十个字符",
+                "给页首加个帮助链结":"给页首加个帮助链接",
+                "改成十六个字福":"改成十六个字符"}.get(current, current)
     def model(*args, **kwargs):
         raise AssertionError("Unexpected dialogue or manual draft")
     def clarify(notes, previous, scope, turn):
         assert scope == APP and f.lab.task is None and not f.query.called
         text, = notes
+        if text.startswith("给页首"):
+            return None, "请说明链接指向哪里。", None
         if text == "标题改成十二个字":
             return dict(reversed(list(previous.items()))), "没有匹配的字段。", None
         if text == "改成二十个":
@@ -45,7 +56,7 @@ try:
         if text == "十四个字符":
             assert previous["behavior"] == "最多12个字符"
             limit = 14
-        elif text == "改成十六个":
+        elif text == "改成十六个字福":
             assert previous["behavior"] == "最多14个字符"
             limit = 16
         elif text == "改成十八个":
@@ -64,7 +75,7 @@ try:
                     question=""), "已订正。" if limit == 12 else behavior, None
     model.draft = model
     model.clarify = clarify
-    with ProjectServer(f.lab, lambda pcm: next(phrases), model,
+    with ProjectServer(f.lab, decode, model, relisten=relisten,
                        captions=lambda: lambda pcm: "批准执行") as server:
         print(server.origin + "/", flush=True)
         server.serve_forever()
@@ -75,7 +86,7 @@ finally:
 `;
 
 async function test(p, url) {
-  const actions = [], turns = [], errors = [];
+  const actions = [], turns = [], preferred = [], errors = [];
   p.setDefaultTimeout(12000);
   p.on("pageerror", error => errors.push(error.message));
   let release, queued;
@@ -86,6 +97,12 @@ async function test(p, url) {
     if (!req.url().startsWith(url)) {
       errors.push("unexpected origin");
       return route.abort();
+    }
+    const preference = req.headers()["x-lab-prefer-asr"];
+    if (preference !== undefined) {
+      assert.equal(req.url(),url+"realtime/turn");
+      assert.equal(req.headers()["x-lab-notes"],"1");
+      preferred.push(preference);
     }
     if (req.url() === url+"realtime/turn") {
       const h = req.headers();
@@ -153,6 +170,25 @@ async function test(p, url) {
   };
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
+  // Manual collection must preserve the first transcript, even with a suggestion.
+  const prefer = field("rtPreferASR");
+  await field("rtAuto").check();
+  await prefer.waitFor();
+  assert(!await prefer.isChecked());
+  await prefer.evaluate(box => box.click());
+  assert(!await prefer.isChecked());
+  await prefer.check();
+  await field("rtCollect").check();
+  assert(!await prefer.isVisible() && !await prefer.isChecked());
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await say();
+  await see("rtNotes","十个字福");
+  assert.equal(await field("rtRelisten").textContent(),"");
+  assert.equal(actions.length,0);
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  assert.deepEqual(turns.shift(),["1","0","0"]);
   await field("rtAuto").check();
   assert.equal(await field("rtCollect").isChecked(),false);
   await field("rtMic").click();
@@ -176,9 +212,10 @@ async function test(p, url) {
   assert.equal(turns.length,1);
   assert.equal(actions.length,1);
   await say();
+  await see("rtRelisten","十个字符");
   await see("spec","最多10个字符");
   await field("approve:enabled").waitFor();
-  await pair("十个字符","本机理解");
+  await pair("十个字福","本机理解");
   await see("rtReply","最多10个字符");
   assert(await p.evaluate(() => window.stopped.some(text => text.includes("最多几个字符"))));
   const first = await state();
@@ -186,6 +223,7 @@ async function test(p, url) {
   assert.equal(first.worktree,"");
   await say();
   await see("rtReply","建议标出输入上限");
+  assert.equal(await field("rtRelisten").textContent(),"");
   await pair("你觉得呢","未更新");
   assert.deepEqual((await state()).spec,first.spec);
   await say();
@@ -215,11 +253,12 @@ async function test(p, url) {
     await started;
     await pair("十四个字符","待处理");
     await say();
-    await pair("改成十六个","待处理");
+    await pair("改成十六个字福","待处理");
     assert.equal(actions.length, 5);
   } finally { release(); }
   await see("spec","最多16个字符");
-  await pair("改成十六个","本机理解");
+  await pair("改成十六个字福","本机理解");
+  assert.equal(await field("rtRelisten").textContent(),"");
   await see("rtReply","最多16个字符");
   assert.equal(actions.length, 6);
   await field("approve:enabled").waitFor();
@@ -239,7 +278,7 @@ async function test(p, url) {
   }
   assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
   assert.deepEqual(turns,Array(10).fill(["1","0","0"]));
-  const notes = ["限制新增任务名称的长度","十个字符","你觉得呢","改成十二个","十四个字符","改成十六个","改成十八个"];
+  const notes = ["限制新增任务名称的长度","十个字符","你觉得呢","改成十二个","十四个字符","改成十六个字福","改成十八个"];
   assert.equal(actions.length,notes.length);
   actions.forEach((data,i) => {
     assert(Number.isInteger(data.revision) && (!i || actions[i-1].revision < data.revision));
@@ -318,11 +357,47 @@ async function test(p, url) {
   await say();
   await see("rtReply","没有匹配的字段");
   await pair("标题改成十二个字","未更新");
+  await p.waitForFunction(() => fixture.track.enabled);
+  const beforeConflict = await state(), sent = actions.length;
+  await say();
+  await pair("十五个字符","待重说");
+  await see("rtRelisten","五十个字符");
+  await see("rtReply","请再说一次");
+  await p.waitForFunction(() => line.text.includes("请再说一次") && fixture.track.enabled);
+  assert.doesNotMatch(await p.evaluate(() => line.text),/十五|五十/);
+  assert.equal(actions.length,sent);
+  assert.equal((await state()).revision,beforeConflict.revision);
+  assert.equal(await field("rtNotes").textContent(),"");
+  await say();
+  await see("rtReply","先试试");
+  assert.equal(await field("rtRelisten").textContent(),"");
+  assert.deepEqual(actions.at(-1).notes,["再提个建议"]);
   await field("rtEnd").click();
   await field("rtMic:enabled").waitFor();
   await p.evaluate(() => line.onend());
   assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
   assert(!await field("rtReplay").isVisible());
+  assert.equal(await field("rtRelisten").textContent(),"");
+  assert.equal(actions.length,sent+1);
+  // Only an explicit choice for this grant may request the preferred recognizer.
+  assert.deepEqual(preferred,[]);
+  for (const take of [true,false]) {
+    await field("rtAuto").check();
+    assert(!await prefer.isChecked());
+    if (take) await prefer.check();
+    await field("rtMic:enabled").click();
+    await field("rtLevel").waitFor();
+    assert(!await prefer.isVisible());
+    await say();
+    await see("rtReply","链接指向哪里");
+    const raw = "给页首加个帮助链结", better = "给页首加个帮助链接";
+    await pair(raw,"未更新");
+    assert.equal(await field("rtRelisten").textContent(),take ? better : "");
+    assert.deepEqual(actions.at(-1).notes,[take ? better : raw]);
+    await field("rtEnd").click();
+    await field("rtMic:enabled").waitFor();
+  }
+  assert.deepEqual(preferred,["1"]);
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
 }

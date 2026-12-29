@@ -101,6 +101,7 @@ class ProjectLab:
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
         self.stream_notes = self.hands_free = False
+        self.mandarin_relisten = False
         self.local_draft = self.clarifier = None
         self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
@@ -243,6 +244,8 @@ class ProjectLab:
                 if self.realtime == "local":
                     if self.stream_notes:
                         live["stream_notes"] = True
+                        if self.mandarin_relisten:
+                            live["mandarin_relisten"] = True
                         if self.clarifier:
                             with self._reply_lock:
                                 live["clarification"] = self.clarification

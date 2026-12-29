@@ -6,6 +6,20 @@
 
 开麦前选停顿时长，默认 2.4 秒，可以改为 5 秒或手动结束。临时字幕会修改，停顿或点「说完了」后才校对整句。点「重新听」放弃这一句。单次连续发言最多 180 秒，超长请分轮。超过 8 秒的发言不执行语音控制。字幕中断仍可校对，若提示只显示部分文字，请重新说短一些。
 
+### 中文短句复听（可选）
+
+需先装好以上语音环境、字幕与本机 Qwen3-VL。额外使用 [FireRedASR2 AED](https://k2-fsa.github.io/sherpa/onnx/FireRedAsr/pretrained.html)。首次联网下载约 800 MiB 的固定归档，安装后约 1.2 GiB。可用 `--archive PATH` 指定同一发行包离线安装。安装器验证归档和三个文件，已有安装只校验。模型权重不进仓库。服务运行时只用本机。
+
+```bash
+python3.13 -B setup_acoustic.py
+./Project.command --repo /path/to/project --discover-stack --realtime local --stream-notes --hands-free --mandarin-relisten
+```
+
+1. 选择「边聊边改 Spec」或「本次允许语音确认」。只测试听写时不需要批准权限。先选文件，或用语音确认模式按原流程定位。
+2. 开麦前可勾选「本次普通口述优先用 FireRedASR2」。切换模式或结束后恢复关闭。未勾选时只采用受限等价修复。原始转写和有效的复听建议分别显示。
+3. 在已有选区内说普通需求，查看本机理解。数字和否定不一致时请重新说清数值和单位。两次听写可能一起听错，核对 Spec 后再决定是否批准。授权、定位及口令不使用第二份听写。
+4. 复听限 12 秒内完整短句。长句、忙或等候超过 2 秒回到原始定稿。取消启动参数 `--mandarin-relisten` 即可禁用。详细取舍及重说次数见[实测](../../docs/mandarin-asr/acoustic-evaluation-astra.md)。
+
 ### 自动发现全栈项目
 
 准备好本机语音模型和可信项目的依赖后，在本目录执行。升级时先刷新工具依赖，包含锁定的 TypeScript 解析器。

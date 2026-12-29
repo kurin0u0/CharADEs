@@ -170,10 +170,13 @@ def dialogue_input(data):
 
 
 class ProjectServer(LocalServer):
-    def __init__(self, lab, decode, model=None, *, captions=None):
+    def __init__(self, lab, decode, model=None, *, captions=None, relisten=None):
+        if relisten is not None and captions is None:
+            raise ValueError("本机复听需要流式字幕。")
         if captions is not None and lab.realtime != "local":
             raise ValueError("流式字幕仅支持本机模式。")
         lab.stream_notes = captions is not None
+        lab.mandarin_relisten = relisten is not None
         lab.local_draft = getattr(model, "draft", None) if lab.stream_notes else None
         lab.clarifier = getattr(model, "clarify", None) if lab.stream_notes else None
         if getattr(lab, "hands_free", False) and not (lab.vite and lab.stream_notes and callable(lab.clarifier)):
@@ -190,7 +193,7 @@ class ProjectServer(LocalServer):
                     return decode(pcm)
 
             self.decode = recognize
-            self.room = realtime.Room(lab, recognize, model, captions=captions)
+            self.room = realtime.Room(lab, recognize, model, captions=captions, relisten=relisten)
         lab.origin = self.origin
         # Periodic health checks must not extend an idle preview indefinitely.
         self.touch_on_state = not lab.vite
@@ -259,7 +262,10 @@ def main(argv=None):
     )
     parser.add_argument("--stream-notes", action="store_true", help="启用本机流式字幕与思考停顿")
     parser.add_argument("--hands-free", action="store_true", help="允许本机定位和逐步语音审批，需在页面另行授权")
+    parser.add_argument("--mandarin-relisten", action="store_true", help="本机中文短句复听，需先安装 FireRedASR2")
     args = parser.parse_args(argv)
+    if args.mandarin_relisten and not args.stream_notes:
+        parser.error("--mandarin-relisten 需要 --realtime local --stream-notes。")
     if args.discover_stack and args.realtime == "openai":
         parser.error("--discover-stack 仅支持本机对话。")
     if args.hands_free and not args.stream_notes:
@@ -314,7 +320,15 @@ def launch(args, directory, parser, model):
                 captions = load_captions()
             except (ImportError, OSError, ValueError, RuntimeError):
                 parser.error("字幕模型不可用，请先运行 python3.13 -B setup_captions.py。")
-        with ProjectServer(lab, decode, model, captions=captions) as server:
+        relisten = None
+        if args.mandarin_relisten:
+            from acoustic import load_relistener
+
+            try:
+                relisten = load_relistener()
+            except (ImportError, OSError, ValueError, RuntimeError):
+                parser.error("中文复听模型不可用，请先运行 python3.13 -B setup_acoustic.py。")
+        with ProjectServer(lab, decode, model, captions=captions, relisten=relisten) as server:
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
             if lab.stack:

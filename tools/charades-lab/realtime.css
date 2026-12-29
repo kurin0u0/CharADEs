@@ -54,7 +54,9 @@
 #rtDb { width: 9ch; font-variant-numeric: tabular-nums }
 #rtHint { flex: 1; min-width: 150px; line-height: 1.5 }
 #rtOriginal[hidden] + #rtHeard:not(:empty)::before { content: "你说　"; font-weight: 600; color: var(--accent) }
-#rtOriginal, #rtResult:not(:empty) { margin-right: .75em; color: var(--accent) }
+#rtOriginal, #rtSecond strong, #rtResult:not(:empty) { margin-right: .75em; color: var(--accent) }
+.rt-body:has(#rtSecond:not([hidden])) { height: auto; min-height: 83px }
+#rtSecond { margin: 3px 0 }
 #rtDetail:not(:empty) { margin-right: .6em; color: var(--ink); white-space: pre-wrap }
 #rtPanel[data-status=speaking] #rtStatus::before { background: #078559; box-shadow: 0 0 0 4px #07855921 }
 #rtPanel #rtSubmit { color: white; background: var(--accent) }
@@ -72,7 +74,8 @@
 #rtLedger small { display: block; margin-top: 6px; line-height: 1.45 }
 #rtNotes { max-height: min(18vh, 9rem); overflow-y: auto; margin-bottom: 4px }
 #rtNotes label { display: flex; gap: 8px; align-items: baseline; padding: 5px; line-height: 1.5; overflow-wrap: anywhere }
-#rtLedger input, #rtMode input, #rtAutoMode input, #rtHandsFree { accent-color: var(--accent) }
+#rtPreferMode { display: flex; gap: 6px; align-items: center; margin: 5px 0; line-height: 1.55; cursor: pointer }
+#rtLedger input, #rtMode input, #rtAutoMode input, #rtHandsFree, #rtPreferASR { accent-color: var(--accent) }
 #rtLedger .rt-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
 #rtCount { margin-right: auto }
 #rtPanel #rtOrganize { color: white; background: var(--accent) }
