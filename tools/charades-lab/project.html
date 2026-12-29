@@ -7,8 +7,12 @@
   <title>项目口述 · CharADEs</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/project.css">
+  <link rel="stylesheet" href="/dialogue.css">
   <script defer src="/recorder.js"></script>
   <script defer src="/visual.js"></script>
+  <script defer src="/dialogue_audio.js"></script>
+  <script defer src="/dialogue_frame.js"></script>
+  <script defer src="/dialogue.js"></script>
   <script defer src="/project.js"></script>
 </head>
 <body>
@@ -31,6 +35,25 @@
         <li>口述</li><li>核对 Spec</li><li>编码</li><li>预览</li><li>提交</li>
       </ol>
     </div>
+    <section id="dialogueBox" data-status="off" aria-label="实时对话" hidden>
+      <div class="talk-bar">
+        <strong id="dialogueStatus" role="status">实时对话</strong>
+        <span class="mono" id="dialogueTime"></span>
+        <button id="talkReview" hidden>核对卡片 ↓</button>
+        <button id="endDialogue" hidden>结束对话</button>
+        <button id="startDialogue" aria-describedby="dialogueConsent">开启实时对话</button>
+      </div>
+      <p id="dialogueConsent">选择当前标签页并允许麦克风。最多 5 分钟，自动断句，每句关联预览区域的一帧和当前 Diff。音频与画面仅在本机处理，批准编码时文字卡片可能含控件名称。请先取得相关人员同意，避免展示敏感信息。</p>
+      <div id="dialogueFeedback" hidden>
+        <canvas id="dialogueFrame" width="0" height="0" aria-label="本句关联的预览画面"></canvas>
+        <div>
+          <div id="talkWords" dir="auto"></div>
+          <p id="dialogueReply" aria-live="polite"></p>
+          <small id="talkContext"></small>
+          <small id="dialogueLatency" class="mono"></small>
+        </div>
+      </div>
+    </section>
     <div id="workspace" hidden>
       <section id="outcome" hidden aria-label="上次成功的结果">
         <div class="result-head">

@@ -153,11 +153,12 @@ def _exchange(proc, payload, timeout, cancel=None):
 
 
 class Vite:
-    def __init__(self, task, origin):
+    def __init__(self, task, origin, *, dialogue=False):
         match = re.fullmatch(LOOPBACK, origin.encode())
         require(match and int(match[1]) <= 65535, "控制台地址无效。")
         self.task = task
         self.origin = origin
+        self.dialogue = dialogue
         self.root = task.path / task.project.vite
         self.proc = self.home = self.pending = None
         self.address = ""
@@ -199,6 +200,8 @@ class Vite:
             edits[local] = text
         _validate_sources(self.root, files, edits)
         payload = {"files": files, "changes": edits, "origin": self.origin}
+        if self.dialogue:
+            payload["dialogue"] = True
         args = [check_runtime(), str(RUNNER)]
         # Keep compiler scratch files out of both Git trees and the serving process's cache.
         temp = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))

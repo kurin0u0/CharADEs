@@ -73,7 +73,7 @@ jobs:
         working-directory: tools/charades-lab
         run: |
           python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech test_project_preview test_project_iterations
-          python -B -m unittest -v test_visual test_visual_model test_spoken
+          python -B -m unittest -v test_visual test_visual_model test_spoken test_dialogue_spec
 
       - name: Set up Node.js for the pinned preview runtime
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -86,9 +86,10 @@ jobs:
         run: |
           npm ci --prefix vite --ignore-scripts --no-fund --no-audit
           NODE_PATH="$PWD/vite/node_modules" node visual_check.cjs
-          python -B -m unittest -v test_vite_process test_vite_flow test_project_stack test_stack_flow test_joint_edit
+          python -B -m unittest -v test_vite_process test_vite_flow test_project_stack test_stack_flow test_joint_edit test_dialogue
           NODE_PATH="$PWD/vite/node_modules" node vite_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs
-          node --test vite/*.test.mjs
+          node --test vite/*.test.mjs dialogue_audio.test.cjs
+          NODE_PATH="$PWD/vite/node_modules" node dialogue_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --stack
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --joint

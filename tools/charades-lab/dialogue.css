@@ -1,0 +1,50 @@
+#stage { isolation: isolate }
+#dialogueBox {
+  border: 1px solid #96b1a2; border-radius: 8px; margin-bottom: 18px;
+  background: #ecf4ec; color: #1d513d; padding: 12px 17px; scroll-margin-top: 10px;
+}
+#dialogueBox:not([data-status=off]) {
+  position: sticky; z-index: 3; top: 6px;
+  box-shadow: 0 4px 18px #16181114;
+}
+.talk-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.talk-bar button {
+  font-size: .9rem; font-weight: 600; border: 1px solid #94af9e;
+  padding: 7px 13px; border-radius: 5px; background: #fafef9;
+}
+.talk-bar button:hover:enabled { border-color: currentColor }
+#dialogueStatus { display: inline-flex; gap: 9px; align-items: center }
+#dialogueStatus::before { content: ""; width: 9px; height: 9px; background: currentColor; border-radius: 50% }
+#dialogueBox:is([data-status=ready],[data-status=processing],[data-status=speaking]) #dialogueStatus::before {
+  background: var(--red); box-shadow: 0 0 0 4px #bc382117;
+}
+#dialogueBox[data-status=speaking] #dialogueStatus::before { box-shadow: 0 0 0 6px #bc38212b }
+#dialogueBox[data-status=paused] { background: #f3f0e4; border-color: #c8bfa9; color: #625237 }
+#startDialogue { margin-left: auto; background: #185640; color: white; border-color: #185640 }
+#endDialogue { color: #973421; border-color: #ce9e93; background: #fff8f4 }
+#dialogueTime { margin-right: auto }
+#dialogueConsent,#dialogueFeedback { font-size: .9rem; margin-top: 9px; overflow-wrap: anywhere }
+/* A changing transcript must never move a hovered control while sampling. */
+#dialogueFeedback { display: flex; gap: 14px; align-items: center; height: 78px }
+#dialogueFeedback > div { max-height: 100%; overflow: auto }
+#dialogueFrame { width: 116px; max-height: 74px; object-fit: contain; border-radius: 4px; background: #ffffff96 }
+#dialogueFrame[width="0"] { display: none }
+#talkWords { font-size: 1.05rem; font-weight: 600; color: var(--ink) }
+#dialogueReply { max-height: 4.7em; overflow-y: auto }
+#talkWords { max-height: 3.2em; overflow-y: auto }
+#talkContext,#dialogueLatency { color: #4c6556; font-size: .81rem }
+#dialogueLatency:not(:empty) { margin-left: 10px }
+#dialogueBox:not([hidden]) ~ #workspace :is(#stage, #card, #candidateTitle) { scroll-margin-top: 185px }
+@media (max-width: 620px) {
+  #dialogueBox { padding: 10px }
+  .talk-bar { gap: 5px 8px }
+  .talk-bar button { padding: 6px 9px }
+  #dialogueFrame { width: 62px }
+  #dialogueFeedback { gap: 8px; height: 96px }
+  #dialogueBox:not([data-status=off]) .talk-bar { display: grid; grid-template-columns: 1fr auto auto }
+  #dialogueTime { grid-column: 1; grid-row: 2 }
+  #talkReview { grid-column: 2; grid-row: 1/3 }
+  #endDialogue { grid-column: 3; grid-row: 1/3 }
+  #dialogueReply { max-height: 3.2em }
+  #dialogueTime { font-size: 12px }
+}

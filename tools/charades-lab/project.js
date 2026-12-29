@@ -50,6 +50,19 @@ const visual = setupVisual({
   },
   send: crop => write("visual", crop),
 });
+const dialogue = setupDialogue({
+  request, render,
+  acceptTurn(next) {
+    ++reading;
+    accept(next);
+    poll();
+  },
+  recover() {
+    offline = true;
+    render();
+    refresh();
+  },
+});
 
 function protectActions() {
   unlock = performance.now() + 650;
@@ -288,9 +301,12 @@ function render() {
   showJournal(s);
   showResult(s);
   showCandidate(s);
+  dialogue.sync(s, offline, busy);
+  $("speech").hidden = dialogue.active;
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
-    attention ? "点“口述修订”补充以上信息，重新生成后再确认。" :
+    attention ? dialogue.active ? "直接口述补充信息，再核对修改后的卡片。" :
+      "点“口述修订”补充以上信息，重新生成后再确认。" :
     s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
   const approvalNote = s.api_entry ? "本次批准只生成候选，核对后再决定是否运行。" : trustMessage(s);
   $("note").textContent = note + (s.vite && allowed("approve") ? approvalNote : "") +
@@ -305,7 +321,7 @@ function render() {
       (id !== "listen" || !missingSide) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
-    $(id).disabled = !show || busy || offline || replacing ||
+    $(id).disabled = !show || busy || offline || replacing || dialogue.blocked() ||
       (protectedActions.has(id) && performance.now() < unlock);
   }
 }
@@ -378,6 +394,7 @@ async function refresh(checkLive = false) {
   try {
     const value = await request("/state");
     if (id !== reading) return;
+    if (checkLive && dialogue.posting) return poll();
     if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url || value.visual !== state.visual ||
         value.phase !== state.phase || value.decoding !== state.decoding || value.dev_pending !== state.dev_pending ||
         value.actions.join() !== state.actions.join()) accept(value);
@@ -397,6 +414,7 @@ async function write(action, extra = {}) {
   if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
   if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(permission)) return false;
   if (protectedActions.has(permission) && performance.now() < unlock) return false;
+  if (!dialogue.beforeAction(action)) return false;
   if (action === "visual") protectActions();
   busy = true;
   warning = "";

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 
+from dialogue_spec import respond
 from project_git import validate_selection
 from project_model import draft, edit, validate_spec
 from project_preview import render_preview
@@ -74,11 +75,12 @@ def syntax(file, text):
 
 
 class ProjectLab:
-    def __init__(self, project, *, visual=False):
+    def __init__(self, project, *, visual=False, dialogue=False):
         self.project = project
         self.visual = visual
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
+        self.dialogue = dialogue and bool(self.vite)
         self.stack = bool(vars(project).get("stack"))
         self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
         self.origin = ""
@@ -166,6 +168,8 @@ class ProjectLab:
             live = {}
             if self.visual:
                 live["visual"] = True
+            if self.dialogue:
+                live["dialogue"] = True
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
                 pending = bool(self.iteration and self.runtime and not url and not self.keep)
@@ -241,6 +245,54 @@ class ProjectLab:
                 self.revision += 1
                 result = self.state()
         return result
+
+    def _require_preview(self, revision):
+        if not (
+            self.dialogue
+            and revision == self.revision
+            and self.iteration
+            and self.phase in ("PREVIEW_ALIGN", "AWAITING_APPROVAL")
+            and "listen" in self._actions()
+            and self.runtime
+            and self.runtime.url
+        ):
+            raise LabError("对话或预览已失效，请核对当前版本。")
+
+    def utterance(self, revision, audio, decode):
+        # Serialize access to the same local recognizer used by /speech.
+        with self.lock:
+            self._require_preview(revision)
+            try:
+                text = decode(audio).strip()
+            except Exception as exc:
+                raise LabError("本机语音识别失败。") from exc
+            self._require_preview(revision)
+            return {"transcript": text if 0 < len(text) <= 500 and text.isprintable() else ""}
+
+    def converse(self, revision, text, focus):
+        with self.lock:
+            self._require_preview(revision)
+            self._current()
+            pending = self.spec if self.phase == "AWAITING_APPROVAL" else None
+            card, reply = respond(
+                text,
+                focus,
+                scope=self.scope,
+                applied=self.applied,
+                pending=pending,
+                diff=self.diff,
+                iteration=self.iteration,
+            )
+            self._require_preview(revision)
+            if card is not None:
+                if not card["question"]:
+                    validate_spec(card, self.scope)
+                self.previous, self.spec = pending or self.applied, card
+                self.transcript, self.error = text, ""
+                self.phase = "AWAITING_APPROVAL"
+                self._emit(f"已结合第 {self.iteration} 版预览和累计 Diff 整理本机反馈。")
+            self.revision += 1
+            return {"state": self.state(), "reply": reply, "updated": card is not None}
 
     def action(self, data, *, image=None):
         # Only the dedicated binary handler can supply pixels. Never unpack JSON as kwargs.
@@ -387,7 +439,7 @@ class ProjectLab:
             with self.lock:
                 self._checkpoint()
                 if self.runtime is None:
-                    self.runtime = Vite(self.task, self.origin)
+                    self.runtime = Vite(self.task, self.origin, dialogue=self.dialogue)
                 if self.stack and not self.iteration:
                     self._emit("正在核对依赖并加载已批准的项目配置。")
                 self._emit("正在编译并核对 React 模块。")

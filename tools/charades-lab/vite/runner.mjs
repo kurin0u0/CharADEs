@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import react from "@vitejs/plugin-react";
 import { build, createServer } from "vite";
+import { dialogueBridge } from "./dialogue.mjs";
 
 const root = process.cwd();
 const deps = join(import.meta.dirname, "node_modules");
@@ -175,14 +176,15 @@ function routes(origin, getFiles, api) {
   };
 }
 
-async function serve(files, origin) {
+async function serve(files, origin, dialogue) {
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
   const current = () => files;
   let api;
   const routeApi = stack ? {handle: (...args) => api.handle(...args)} : null;
   const server = await createServer({
     ...common, cacheDir, base, html: { cspNonce: nonce },
-    plugins: [routes(origin, current, routeApi), snapshots(current), react()],
+    plugins: [routes(origin, current, routeApi), snapshots(current), react(),
+      dialogue && dialogueBridge(origin, nonce)],
     optimizeDeps: { noDiscovery: true, include: packages.concat(stack?.include ?? []) },
     server: {
       host: "127.0.0.1", port: 0, strictPort: true, cors: false, watch: null, open: false,
@@ -238,7 +240,7 @@ try {
   check(initial.has(join(root, "index.html")));
   validateResources(initial);
   if (process.argv[2] === "check") await compile(initial, changes);
-  else if (process.argv[2] === "serve") await serve(initial, origin);
+  else if (process.argv[2] === "serve") await serve(initial, origin, payload.dialogue === true);
   else check(false);
 } catch {
   process.exitCode = 1;
