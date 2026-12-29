@@ -212,7 +212,7 @@ async function check(p, url, decoder) {
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
-  const say = async text => {
+  const say = async (text, notes = true) => {
     const count = confirmations.length;
     decoder.write(text + "\n");
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*17).fill(.18)}));
@@ -224,7 +224,7 @@ async function check(p, url, decoder) {
     ]);
     assert.equal(res.status(), 200);
     const headers = res.request().headers();
-    assert.equal(headers["x-lab-notes"], "1");
+    assert.equal(headers["x-lab-notes"], notes ? "1" : undefined);
     return {headers, events:(await res.text()).trim().split("\n").map(line => JSON.parse(line))};
   };
   const ready = () => p.locator('#rtPanel[data-status="ready"]').waitFor();
@@ -329,6 +329,38 @@ async function check(p, url, decoder) {
   assert.equal(await p.evaluate(() => window.readWithMicPaused),false);
   const overlap = await ignored("确认编码");
   assert.equal(overlap["x-lab-voice"], undefined);
+  if (discover) {
+    const reviewed = await state();
+    await el("rtEnd").click();
+    await el("rtMic:enabled").waitFor();
+    assert(!await el("rtHandsFree").isChecked());
+    await see("rtMic","无语音确认");
+    await see("rtConsent","上次语音授权不会沿用");
+    await el("rtMic").click();
+    await see("rtVoiceAction","普通对话");
+    assert.equal(await el("rtApproval").evaluate(node => getComputedStyle(node).position),"static");
+    await see("rtModel","未开启语音确认");
+    await p.evaluate(() => { window.readWithMicPaused = null; });
+    const chat = await say("确认编码", false);
+    assert.equal(chat.headers["x-lab-voice"], undefined);
+    assert.deepEqual(chat.events,[{control:"ignored"}]);
+    await see("rtReply","本次允许语音确认");
+    await ready();
+    assert.equal(await p.evaluate(() => window.readWithMicPaused),null);
+    assert(!await el("rtReplay").isVisible());
+    assert(!await el("rtChallenge").isVisible());
+    assert.equal((await state()).revision,reviewed.revision);
+    assert.deepEqual((await state()).spec,reviewed.spec);
+    assert.deepEqual(confirmations,[]);
+    await el("rtEnd").click();
+    await el("rtMic:enabled").waitFor();
+    await el("rtHandsFree").check();
+    await see("rtMic","允许语音确认");
+    await el("rtMic").click();
+    await see("rtVoiceAction","语音确认 · rev");
+    assert.equal(await el("rtApproval").evaluate(node => getComputedStyle(node).position),"sticky");
+    await see("rtModel","语音确认已开启");
+  }
   const code = await challenge("approve","确认编码");
   const wrong = await ignored("确认编码" + ((Number(code[0])+1)%10) + code.slice(1));
   assert.equal(wrong["x-lab-voice"],"1");

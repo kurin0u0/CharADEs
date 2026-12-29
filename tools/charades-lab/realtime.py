@@ -354,6 +354,11 @@ class Room:
             if not text or len(text) > maximum or not text.isprintable():
                 send({"control": "unclear"})
                 return
+            # A new microphone grant may be plain chat even with a reviewed
+            # Spec. Don't let the dialogue model answer or echo an approval.
+            if not notes and getattr(self.lab, "hands_free", False) and voice_approval.reserved(text):
+                send({"control": "ignored"})
+                return
             control = note_command(text) if notes else command(text)
             if control and len(pcm) > SHORT_PCM:
                 # ASR may collapse a long sentence to a single command.
