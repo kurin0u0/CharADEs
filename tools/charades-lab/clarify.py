@@ -48,6 +48,11 @@ UPPER = re.compile(
 )
 ASK_LIMIT = "最多允许多少个字符？"
 DEFAULT = "不改无关功能"
+ASK_CONSTRAINT = "具体要取消哪条限制？请说出完整的保留项。"
+REVOKE = re.compile(
+    r"^(?:请)?(?:取消|撤销|去掉|解除)[“「]?([^，。；,;”」]*?)[”」]?(?:这条|的)?限制(?:[，。；,; ]+|$)"
+)
+WITHDRAW = re.compile(r"(?:算了|别改了)[吧啊]?")
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -314,6 +319,30 @@ def resolve(content, turns, previous, scope):
     }
     (utterance,) = turns
     raw = utterance.strip().rstrip("。")
+    revoke = REVOKE.match(raw)
+    if revoke:
+        # A constraint may be removed only by naming one whole clause.
+        # Never delegate permission changes to the model.
+        parts = old["non_goals"].split("；")
+        name = revoke[1]
+        if not name or name == DEFAULT or parts.count(name) != 1:
+            ask = old["question"] or ASK_CONSTRAINT
+            return dict(old, question=ask, scope=scope), ASK_CONSTRAINT
+        parts.remove(name)
+        previous_ask = "" if old["question"] == ASK_CONSTRAINT else old["question"]
+        old = dict(old, non_goals="；".join(parts) or DEFAULT, question=previous_ask)
+        raw = raw[revoke.end():].strip()
+        delta["non_goals"] = ""
+        if name in delta["goal"]:
+            delta["goal"] = ""
+        if not raw:
+            if not previous_ask and not all(old[k] for k in FIELDS[:4]):
+                previous_ask = "具体要改成什么样？"
+            kept = dict(old, question=previous_ask, scope=scope)
+            _card(kept, scope)
+            return kept, previous_ask or "已更新草稿中的保留项，请核对。"
+    elif old["question"] == ASK_CONSTRAINT:
+        return dict(old), ASK_CONSTRAINT
     question, queue = split_limits(old["question"])
     missing_limit = (
         LIMIT.search(raw) and not COUNT.search(raw)
@@ -346,7 +375,7 @@ def resolve(content, turns, previous, scope):
         raw,
     ):
         return None, "我先保留当前方案。"
-    if re.fullmatch(r"(算了|别改了|我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
+    if WITHDRAW.fullmatch(raw) or re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if kind == "咨询" and not corrected:
         if re.search(r"确认|提交|执行|批准|已改|已经|开始编码", answer):
@@ -361,7 +390,7 @@ def resolve(content, turns, previous, scope):
             spec[key] = append(old[key], delta[key])
         spec["goal"] = old["goal"] or delta["goal"]
         ask = old["question"] or ask
-    if kind == "限制" or (BOUNDARY.match(raw) and not re.search(r"[，。、,；]", raw)):
+    if (kind == "限制" and not (revoke and delta["behavior"])) or (BOUNDARY.match(raw) and not re.search(r"[，。、,；]", raw)):
         spec = dict(old)
         prior = "" if old["non_goals"] == DEFAULT else old["non_goals"]
         spec["non_goals"] = append(prior, raw)
@@ -456,18 +485,27 @@ def clarify(stream, turns, previous, scope, turn):
         # just given. Never carry this inference into a later request.
         question = context["question"] if context else ""
         raw = text.strip().rstrip("。")
-        if (last_limit and not question and UPPER.fullmatch(raw)
-                and raw.startswith(("改为", "改成", "换成", "调整为"))):
-            raw = last_limit + raw
+        if (last_limit and UPPER.fullmatch(raw)
+                and re.match(r"(?:不对[，, ]*)?(?:改为|改成|换成|调整为)", raw)):
+            # The next question has not been shown yet. Replay the field
+            # and its pending queue, not the answer, for this correction.
+            question = last_limit
+            context = dict(context, question=question)
         spec, answer = resolve(content, [raw], context, scope)
         last_limit = ""
         if spec is not None:
             first, _ = split_limits(question)
-            if first.endswith(ASK_LIMIT) and not spec["question"]:
-                last_limit = first.removesuffix(ASK_LIMIT)
-            elif (change := FIELD_CHANGE.fullmatch(raw)) and UPPER.fullmatch(change["edit"]):
-                last_limit = change["name"]
+            if first.endswith(ASK_LIMIT) and UPPER.fullmatch(raw) and spec["question"] != question:
+                last_limit = question
+            elif (change := FIELD_CHANGE.fullmatch(raw)) and UPPER.fullmatch(change["edit"]) and not spec["question"]:
+                last_limit = change["name"] + ASK_LIMIT
             updated = spec
+        elif updated and WITHDRAW.fullmatch(raw):
+            # Withdraw only the uncommitted updates in this atomic batch.
+            updated = None
+            answer = "本批修改已撤回，当前方案不变。"
+        elif updated:
+            answer = updated["question"] or "本批草稿已更新。" + updated["behavior"][:80] + "。请核对。"
         if usage is not None and turn.usage is not None:
             for key in usage:
                 usage[key] += turn.usage[key]

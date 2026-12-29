@@ -334,9 +334,10 @@ class Intent(unittest.TestCase):
             result["类型"] = "咨询" if inputs[-1].endswith("谢谢") else "修改"
             yield json.dumps(result)
 
-        spec, _, usage = clarify(run, ["十个字符", "改成十二个", "谢谢"], waiting, "app.py", turn)
+        spec, reply, usage = clarify(run, ["十个字符", "改成十二个", "谢谢"], waiting, "app.py", turn)
         self.assertEqual(spec["behavior"], "备注最多十二个字符")
         self.assertFalse(spec["question"])
+        self.assertIn("草稿已更新", reply)
         self.assertEqual(len(inputs), 3)
         self.assertIn("备注最多十个字符", inputs[1])
         self.assertEqual(usage, {"input_tokens": 30, "output_tokens": 9})
@@ -355,6 +356,47 @@ class Intent(unittest.TestCase):
         with self.assertRaises(ValueError):
             clarify(fail, ["十个字符", "改成十二个"], waiting, "app.py", turn)
         self.assertEqual(waiting, original)
+
+    def test_immediate_correction_does_not_answer_the_next_question(self):
+        def run(t, data):
+            yield json.dumps(dict.fromkeys(LABELS, "修改"))
+
+        waiting = dict(CARD, behavior="任务名称最多十个字符", acceptance="核对任务名称最多十个字符",
+                       question="备注" + ASK_LIMIT + "随后确认标题的上限。")
+        changed, reply, _ = clarify(run, ["十个字符", "改成十二个", "改为十三个", "谢谢"],
+                                    waiting, "app.py", DraftTurn(1))
+        self.assertEqual(changed["behavior"], "任务名称最多十个字符；备注最多十三个字符")
+        self.assertNotIn("标题", changed["acceptance"])
+        self.assertEqual(changed["question"], "标题" + ASK_LIMIT)
+        self.assertEqual(reply, changed["question"])
+
+    def test_explicitly_remove_only_the_named_constraint(self):
+        old = dict(CARD, non_goals="不改布局；不改字号")
+        for extra in ("不改布局", "", "不改布局；不改字号"):
+            new, _ = self.patch("取消不改字号的限制，把字号改为十八像素", old,
+                                目标="不改字号", 行为="字号改为十八像素", 验收="字号为十八像素", 限制=extra)
+            self.assertNotIn("不改字号", str(new))
+            self.assertEqual(new["non_goals"], "不改布局")
+            self.assertIn("十八像素", new["behavior"])
+            self.assertFalse(new["question"])
+        unclear, _ = self.patch("取消刚才的限制", old, 行为="随意改动", 验收="都改了")
+        self.assertTrue(unclear["question"])
+        self.assertEqual(unclear["non_goals"], old["non_goals"])
+        resolved, _ = self.patch("取消不改布局的限制", unclear, "限制")
+        self.assertEqual(resolved["non_goals"], "不改字号")
+        self.assertFalse(resolved["question"])
+
+    def test_withdrawal_clears_pending_changes_but_not_the_previous_card(self):
+        def run(t, data):
+            yield json.dumps(dict.fromkeys(LABELS, "修改"))
+
+        for stop in ("算了", "别改了", "算了吧"):
+            card, reply, _ = clarify(run, ["改成十二个", stop], CARD, "app.py", DraftTurn(1))
+            self.assertIsNone(card)
+            self.assertIn("当前方案不变", reply)
+        card, _, _ = clarify(run, ["改成十二个", "算了", "改成八个"], CARD, "app.py", DraftTurn(2))
+        self.assertEqual(card["behavior"], "最多八个字符")
+        self.assertEqual(CARD["behavior"], "最多十个字符")
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
