@@ -139,6 +139,39 @@ class Conversation(ProjectHTTPFixture):
 
 
 class Intent(unittest.TestCase):
+    def test_explicit_limit_reply_and_repetition(self):
+        pending, _ = self.patch("给订单加个长度限制")
+        for text, value in (("长度限制九字符", "九"), ("长度限制为 9 个字符", "9"),
+                            ("最大长度是九个字。", "九"), ("字数上限，9个字", "9")):
+            with self.subTest(text=text):
+                ready, _ = self.patch(text, pending, "追问", 行为="订单最多三十个字符", 回答="继续说明")
+                self.assertEqual(ready["behavior"], "订单最多" + value + "个字符")
+                self.assertIn(ready["behavior"], ready["acceptance"])
+                self.assertFalse(ready["question"])
+                for repeat in (text, value + "个字符"):
+                    same, _ = self.patch(repeat, ready, 行为="重新设置限制")
+                    self.assertEqual(same or ready, ready)
+        for bad in ("长度限制九个字或者十个字", "别改长度限制为九个字", "长度限制为九个字吗"):
+            held, _ = self.patch(bad, pending, 行为="猜测", 验收="猜测")
+            for key in ("behavior", "acceptance", "question"):
+                self.assertEqual((held or pending)[key], pending[key])
+        queued, _ = self.patch("再给备注加个长度限制", pending)
+        first, _ = self.patch("长度限制为九个字符", queued)
+        self.assertEqual(first["question"], "备注" + ASK_LIMIT)
+        self.assertNotIn("备注", first["behavior"])
+
+    def test_review_does_not_reopen_or_answer_a_question(self):
+        pending, _ = self.patch("给订单加个长度限制")
+        ready, _ = self.patch("九个字", pending)
+        for prior in (pending, ready, dict(ready, question="怎样验证修改？")):
+            for word in ("核对", "我已核对。", "核对了", "确认，确认", "核对 Spec", "喝对了", "对了"):
+                changed, reply = self.patch(word, prior, 行为="重新核对资料")
+                self.assertIsNone(changed)
+                self.assertIn(prior["question"] or "屏幕", reply)
+        changed, _ = self.patch("新增核对订单的按钮", ready, "补充", 行为="增加核对按钮")
+        self.assertTrue(changed["question"])
+        self.assertIn("核对按钮", changed["behavior"])
+
     def patch(self, raw, previous=None, kind="修改", **delta):
         model = dict.fromkeys(LABELS, "")
         model.update(类型=kind, **delta)

@@ -44,6 +44,19 @@ CONTROLS = {
 }
 
 
+def review_only(text):
+    """An acknowledgement of reading the card is never approval or a new edit."""
+    compact = re.sub(r"[\s，。！？,.!?]", "", text)
+    # SenseVoice can drop the first syllable of 核对了 or substitute a
+    # homophone. Only ignore complete utterances, never rewrite commands.
+    if compact in {"对了", "喝对了", "核对核对", "确认确认"}:
+        return True
+    return bool(re.fullmatch(
+        r"我?(?:已|已经)?核对(?:一下|完|好)?了?(?:这份方案|方案|spec)?",
+        compact, re.IGNORECASE,
+    ))
+
+
 def note_command(text):
     if voice_approval.reserved(text):
         return "ignored"
@@ -368,6 +381,11 @@ class Room:
                 send(self._approval_event(turn, text))
                 return
             if turn.challenge and voice_approval.looks_like_code(text):
+                send({"control": "ignored"})
+                return
+            if notes and self.hands_free and (control == "ignored" or review_only(text)):
+                # begin() already spent any challenge. Do not feed a repeated
+                # acknowledgement to the notes queue or the echo detector.
                 send({"control": "ignored"})
                 return
             send({"heard": text, "phase": phase, "iteration": version})
