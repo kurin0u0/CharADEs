@@ -355,6 +355,7 @@ function setupRealtime({token, request, render, write, poll}) {
   const audioAllowed = s => s.realtime === "local" && s.voice_scope && canTalk(s);
 
   const commands = {approve:"确认编码", run:"确认运行", commit:"确认提交"};
+  const enableVoice = "请结束对话，勾选「本次允许语音确认」，再点「只开麦 · 允许语音确认」。";
   function availableAction() {
     if (state.phase === "AWAITING_APPROVAL" && allowed("approve") && state.spec && !state.spec.question) return "approve";
     if (state.phase === "AWAITING_RUN" && allowed("run") && state.candidate && !el("candidate").hidden) return "run";
@@ -378,6 +379,7 @@ function setupRealtime({token, request, render, write, poll}) {
   function voiceInstruction(job) {
     if (job.challenge) return "30 秒内，下一句复述完整口令，数字逐位读。";
     if (job.echo) return "疑似回声，语音确认已暂停。请戴耳机后重新勾选朗读回答。";
+    if (job.protected || tts.recent) return "请等朗读结束并显示确认提示后再说口令。";
     if (job.notes.length && allowed("run")) return "有未处理记录，请先清空或拒绝候选。";
     if (job.notes.length || job.submitting) return "还有待处理的口述，暂不接受确认。";
     if (state.spec?.question) return "请先回答追问。";
@@ -393,8 +395,17 @@ function setupRealtime({token, request, render, write, poll}) {
   }
 
   function syncApproval(job) {
-    el("rtApproval").hidden = !job?.hands || job.opening;
-    if (!job?.hands || job.opening) return;
+    const panel = el("rtApproval");
+    panel.hidden = !state.hands_free || !job || job.probe || job.opening;
+    if (panel.hidden) return;
+    panel.classList.toggle("inactive", !job.hands);
+    if (!job.hands) {
+      const mode = job.auto ? "自动追问" : job.notes ? "连续记录" : "普通对话";
+      const text = mode + " · 本次未开启语音确认。" +
+        (job.notes?.length ? "请先处理未整理的口述。" : enableVoice);
+      if (voiceHint.textContent !== text) voiceHint.textContent = text;
+      return;
+    }
     const pending = job.challenge;
     if (pending && (pending.revision !== state.revision || pending.action !== availableAction() ||
         performance.now() >= pending.until)) {
@@ -539,6 +550,8 @@ function setupRealtime({token, request, render, write, poll}) {
       case "ignored":
         if (!turn.transcribed) heard.textContent = "";
         reply.textContent = job.hands ? "口令不匹配或当前不能确认。请核对状态，重新说出动作。" :
+          state.hands_free ? "当前对话不能语音确认，未执行。" +
+            (job.notes?.length ? "请先处理未整理的口述。" : enableVoice) :
           "控制口令不记入需求，请在页面核对后操作。";
         break;
       case "end": return finish(job);
@@ -590,7 +603,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (current()) finish(job,"本轮超时，对话已结束。");
     }, 30000);
     render();
-    let first, complete = false, unclear = false, receipt;
+    let first, complete = false, unclear = false, ignored = false, receipt;
     try {
       const frame = !partial && job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
@@ -671,6 +684,7 @@ function setupRealtime({token, request, render, write, poll}) {
           else if (data.control) {
             complete = true;
             unclear = data.control === "unclear";
+            ignored = data.control === "ignored";
             if (unclear) heard.textContent = "";
             // Auto mode already compares the final transcript to what we
             // spoke. Overlap alone must not swallow a genuine stop or end.
@@ -715,7 +729,7 @@ function setupRealtime({token, request, render, write, poll}) {
       }
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
-      if (partial || unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
+      if (partial || unsafe || ignored || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
       else if (job.provider === "local") readAnswer(job, reply.textContent);
       else progress.answer(reply.textContent, ok => {
         if (!ok && session === job && job.last === turn.number) scope.textContent += " · 语音起播失败，仅文字";
@@ -969,6 +983,11 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
       speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
+    if (next.hands_free && job && !job.probe && !job.opening) {
+      el("rtModel").textContent += job.hands ? " · 语音确认已开启" : " · 未开启语音确认";
+    }
+    mic.textContent = !next.hands_free ? "只开麦" :
+      hands.checked ? "只开麦 · 允许语音确认" : "只开麦 · 无语音确认";
     start.hidden = !!job || !vision || (next.stream_notes && modes.some(mode => mode.checked));
     probe.hidden = mic.hidden = !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
@@ -999,6 +1018,9 @@ function setupRealtime({token, request, render, write, poll}) {
         "提交仅写入本地任务分支。语音无法鉴别说话人，请在安静、可信的环境中使用。";
     } else if (next.stream_notes && auto.checked) {
       el("rtConsent").textContent += "完整发言将自动在本机更新需求，可朗读追问。批准编码后才向 Codex 发送卡片与选中的源码。";
+    }
+    if (next.hands_free && !hands.checked && availableAction()) {
+      el("rtConsent").textContent += "上次语音授权不会沿用。若要语音确认，请先勾选「本次允许语音确认」。";
     }
     if (local && !next.iteration && allowed("select") && !hands.checked) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";

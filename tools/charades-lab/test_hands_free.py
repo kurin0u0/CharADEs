@@ -39,11 +39,13 @@ class SpokenGate(ProjectHTTPFixture):
         self.seq = 0
         return self.post("open", data | extra, status).get("session")
 
-    def say(self, words, *, voice=True, audio=b"00", status=200, **extra):
+    def say(self, words, *, voice=True, notes=True, audio=b"00", status=200, **extra):
         self.seq += 1
         self.decode.return_value = words
         headers = {"Content-Type": "application/octet-stream", "X-Lab-Session": self.sid,
-                   "X-Lab-Turn": str(self.seq), "X-Lab-Width": "0", "X-Lab-Height": "0", "X-Lab-Notes": "1"}
+                   "X-Lab-Turn": str(self.seq), "X-Lab-Width": "0", "X-Lab-Height": "0"}
+        if notes:
+            headers["X-Lab-Notes"] = "1"
         if voice:
             headers["X-Lab-Voice"] = "1"
         _, body = self.request("/realtime/turn", audio, status=status, **(headers | extra))
@@ -93,6 +95,25 @@ class SpokenGate(ProjectHTTPFixture):
         for action in ("clarify", "local_spec"):
             self.action(action, status=409, notes=["确认编码，六零三四"])
         self.launch.assert_not_called()
+
+    def test_reopened_chat_never_sends_reserved_speech_to_the_model(self):
+        old_code = self.ask()
+        self.post("close", {"session": self.sid})
+        revision = self.lab.revision
+        self.sid = self.post("open", {"revision": revision, "provider": "local", "audio_only": True})["session"]
+        self.seq = 0
+        self.room.model.return_value = ["可以讨论按钮颜色。"]
+        for words in ("确认编码", "确认编码" + old_code, "确认运行。", "请确认提交", "不要确认编码", "确认编码？"):
+            self.assertEqual(self.say(words, voice=False, notes=False), [{"control": "ignored"}])
+        self.room.model.assert_not_called()
+        self.assertEqual(self.room.history, [])
+        self.assertIsNone(self.room.approval)
+        self.assertEqual(self.lab.revision, revision)
+        self.assertEqual(self.lab.spec, CARD)
+        self.launch.assert_not_called()
+        self.assertEqual(self.say("把确认编码按钮改成蓝色", voice=False, notes=False)[1],
+                         {"delta": "可以讨论按钮颜色。"})
+        self.room.model.assert_called_once()
 
     def test_numeric_replies_never_become_a_note_or_a_voice_command(self):
         for voice in (False, True):
