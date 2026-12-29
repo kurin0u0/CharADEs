@@ -19,7 +19,8 @@ try:
     f.addCleanup(f.lab.close)
     f.act("select", file=APP)
     phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
-                    "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个"])
+                    "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个",
+                    "再看看", "先停下", "再看看", "结束对话"])
     question = "任务名称最多几个字符？"
     def model(*args, **kwargs):
         raise AssertionError("Unexpected dialogue or manual draft")
@@ -31,6 +32,8 @@ try:
             card = dict(scope=scope, goal=text, behavior="", non_goals="不改布局",
                         acceptance="", question=question)
             return card, question, None
+        if text == "再看看":
+            return None, "可以先试试现在的效果。", None
         if text == "你觉得呢":
             assert previous["behavior"] == "最多10个字符"
             return None, "建议标出输入上限。", None
@@ -105,7 +108,7 @@ async function test(p, url) {
         current = line;
         line.onstart();
         // Keep the first question audible until the user interrupts it.
-        if (window.spoken.length > 1) { current = null; line.onend(); }
+        if (window.spoken.length > 1 && !line.text.includes("先试试")) { current = null; line.onend(); }
       },
       cancel() {
         if (current) { window.stopped.push(current.text); current = null; }
@@ -118,7 +121,7 @@ async function test(p, url) {
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
-  const say = async () => {
+  const say = async (end = false) => {
     const before = actions.length;
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*17).fill(.18)}));
     await see("rtCaption","批准执行");
@@ -126,7 +129,8 @@ async function test(p, url) {
     assert.equal(await p.locator("#approve:enabled:visible").count(),0);
     // Push the selected pause in PCM time. No manual submit or organize command.
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*125)}));
-    await p.locator('#rtPanel[data-status="ready"]').waitFor();
+    if (end) await field("rtMic:enabled").waitFor({timeout:4000});
+    else await p.locator('#rtPanel[data-status="ready"]').waitFor();
   };
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
@@ -193,6 +197,25 @@ async function test(p, url) {
     assert(Number.isInteger(data.revision) && (!i || actions[i-1].revision < data.revision));
     assert.deepEqual(data,{action:"clarify",revision:data.revision,notes:[notes[i]]});
   });
+  // A genuine stop or end spoken over a reply is not its acoustic echo.
+  for (let n = 1; n <= 2; n++) {
+    await field("rtAuto").check();
+    await field("rtMic:enabled").click();
+    await field("rtLevel").waitFor();
+    await say();
+    await p.waitForFunction(i => window.spoken.filter(line => line.includes("先试试")).length === i,n);
+    await say(n === 2);
+    if (n === 1) {
+      await see("rtHeard","先停下");
+      assert.match(await field("rtReply").textContent(), /没有可停止的任务/);
+      await field("rtEnd").click();
+    }
+    await field("rtMic:enabled").waitFor();
+    assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
+  }
+  assert.deepEqual(actions.slice(-2).map(a => a.notes), [["再看看"], ["再看看"]]);
+  assert.equal(actions.length,9);
+  assert.equal(await p.evaluate(() => window.stopped.filter(t => t.includes("先试试")).length),2);
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
 }

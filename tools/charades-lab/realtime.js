@@ -503,7 +503,11 @@ function setupRealtime({token, request, render, write, poll}) {
             complete = true;
             unclear = data.control === "unclear";
             if (unclear) heard.textContent = "";
-            if (job.notes && (turn.possibleEcho || turn.overlaps)) {
+            // Auto mode already compares the final transcript to what we
+            // spoke. Overlap alone must not swallow a genuine stop or end.
+            const interrupted = job.auto && turn.transcribed &&
+              (data.control === "stop" || data.control === "end");
+            if (job.notes && (turn.possibleEcho || (turn.overlaps && !interrupted))) {
               reply.textContent = "疑似回声，未执行。";
             } else if (job.auto && data.control === "organize") {
               reply.textContent = "方案会随口述更新，请核对下方 Spec。";
