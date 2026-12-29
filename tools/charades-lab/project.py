@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from dialogue_spec import respond
 from local_spec import DraftTurn, validate_notes
+from locator import Location, locate
 from project_git import validate_selection
 from project_model import _card, draft, edit, validate_spec
 from project_preview import render_preview
@@ -99,7 +100,7 @@ class ProjectLab:
         self._reply_lock = threading.Lock()
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
-        self.stream_notes = False
+        self.stream_notes = self.hands_free = False
         self.local_draft = self.clarifier = None
         self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
@@ -127,6 +128,7 @@ class ProjectLab:
 
     def _reset(self):
         self.voice_scope = secrets.token_hex(12)
+        self.location = Location()
         self.generating = self.restoring = self.restored = False
         self.proposal = None
         self.snapshot = None
@@ -170,6 +172,9 @@ class ProjectLab:
             if self.decoding:
                 return []
             allowed = ["resume"] if self.iteration else ["select", "reset"]
+            if (self.hands_free and self.phase == "IDLE" and not self.selected
+                    and self.vite and "clarify" in self._local_actions()):
+                allowed.append("locate")
             if self.selected and (
                 not self.api_entry or (self.api_entry in self.selected and len(self.selected) > 1)
             ):
@@ -241,6 +246,8 @@ class ProjectLab:
                         if self.clarifier:
                             with self._reply_lock:
                                 live["clarification"] = self.clarification
+                            if self.hands_free:
+                                live.update(hands_free=True, location=self.location.public())
                     live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
@@ -375,7 +382,7 @@ class ProjectLab:
                 fields.add("files" if "files" in data else "file")
             elif kind == "note":
                 fields.add("text")
-            elif kind in ("local_spec", "clarify"):
+            elif kind in ("local_spec", "clarify", "locate"):
                 fields.add("notes")
             if (
                 not isinstance(kind, str)
@@ -392,6 +399,8 @@ class ProjectLab:
                 self._reset()
                 self.selected = names.copy()
             elif kind == "reset":
+                if self.location.reasons:
+                    self.selected = []
                 self._reset()
             elif kind == "note":
                 text = data["text"]
@@ -413,7 +422,7 @@ class ProjectLab:
                 self.phase = "LISTENING"
             elif kind == "cancel":
                 self.phase = "IDLE"
-            elif kind in ("local_spec", "clarify"):
+            elif kind in ("local_spec", "clarify", "locate"):
                 validate_notes(data["notes"])
                 ticket = self.clear_clarification()
                 self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase, kind, ticket))
@@ -571,14 +580,22 @@ class ProjectLab:
             if local:
                 notes, origin, mode, ticket = proposal
                 previous = self.spec or self.applied or self.previous
-                args = (notes, copy.deepcopy(previous), self.scope, self.cancel)
+                scope = self.scope
                 answer = ""
-                if mode == "clarify":
+                if mode == "locate":
+                    location, notes, answer = locate(self.project, self.api_entry, self.location, notes, self.cancel)
+                    self._checkpoint()
+                    selected = [name for name, _ in location.reasons]
+                    scope = "\n".join(selected)
+                args = (notes, copy.deepcopy(previous), scope, self.cancel)
+                if mode == "locate" and not selected:
+                    spec = None
+                elif mode in ("clarify", "locate"):
                     spec, answer, usage = self.clarifier(*args)
                     if not isinstance(answer, str) or not answer.strip() or len(answer) > 600 or not answer.isprintable():
                         raise ValueError
                     if spec is not None:
-                        _card(spec, self.scope)
+                        _card(spec, scope)
                 else:
                     spec, usage = self.local_draft(*args)
             elif stage == "SPEC_DRAFTING":
@@ -623,7 +640,15 @@ class ProjectLab:
                         with self._reply_lock:
                             if ticket is self._reply_ticket:
                                 self.clarification = answer
-                        if spec is None and mode == "clarify":
+                        if mode == "locate":
+                            # Only publish a resolved scope together with a valid card.
+                            # _reset would revoke the microphone in the middle of the reply.
+                            if selected and spec is None:
+                                self.location = Location()
+                            else:
+                                self.location = location
+                                self.selected = selected
+                        if spec is None and mode in ("clarify", "locate"):
                             self.phase = origin
                             self._emit("已回答，方案保持不变。")
                             self._complete(stage, usage)

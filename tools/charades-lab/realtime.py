@@ -1,4 +1,4 @@
-"""A short-lived, interruptible voice conversation. No tools or project write capability."""
+"""A short-lived, interruptible voice conversation. All model outputs are advisory."""
 
 import json
 import re
@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 
+import voice_approval
 from provider import Cancelled, LabError
 from serve import unique_fields
 from streaming_asr import MAX_PCM, finalize
@@ -44,6 +45,8 @@ CONTROLS = {
 
 
 def note_command(text):
+    if voice_approval.reserved(text):
+        return "ignored"
     phrase = re.sub(r"[\s，。！？,.!?]", "", text)
     # SenseVoice can render the identical spoken syllables 一下 as 以下.
     if phrase in {"整理一下方案", "整理以下方案"}:
@@ -89,6 +92,8 @@ class Room:
         self.lab, self.decode, self.model = lab, decode, model
         self.lock = threading.RLock()
         self.timer = self.turn = self.sid = self.task = self.scope = None
+        self.hands_free = False
+        self.approval = None
         self.history = []
         self.shutdown = False
         self.captions = captions
@@ -134,7 +139,9 @@ class Room:
             pass
         self.close(sid)
 
-    def open(self, revision, provider, audio_only=False):
+    def open(self, revision, provider, audio_only=False, hands_free=False):
+        if hands_free and not (audio_only and self.captions and getattr(self.lab, "hands_free", False)):
+            raise LabError("未启用纯语音审批。")
         if provider != self.lab.realtime:
             raise LabError("服务不匹配。")
         self.invalidate()
@@ -144,6 +151,8 @@ class Room:
                 raise LabError("已有实时对话，请先结束。")
             if self.clear_reply:
                 self.clear_reply()
+            self.hands_free = hands_free
+            self.approval = None
             self.task, self.scope = task, scope
             self.sid = sid = secrets.token_hex(24)
             self.deadline = time.monotonic() + 300
@@ -172,6 +181,8 @@ class Room:
             active = self.turn
             self.timer = self.sid = self.task = self.scope = self.turn = None
             self.feed = None
+            self.hands_free = False
+            self.approval = None
             self.history.clear()
         if active:
             active.cancel()
@@ -182,6 +193,8 @@ class Room:
                 return
             # Cancellation may beat the corresponding request to the server.
             self.last = max(self.last, number)
+            if self.approval and self.approval.turn <= number:
+                self.approval = None
             if number >= self.caption_number:
                 self.feed = None
             if not self.turn or self.turn.number > number:
@@ -202,6 +215,8 @@ class Room:
                     if index != 1:
                         raise LabError("首包缺失。")
                     self.caption_number = number
+                    if self.approval and self.approval.proof:
+                        self.approval = None
                     self.feed = None
                     self.chunk = self.received = 0
                 if index != self.chunk + 1 or self.received + len(pcm) > MAX_PCM:
@@ -225,7 +240,7 @@ class Room:
         finally:
             self.caption_lock.release()
 
-    def begin(self, sid, number, revision, *, has_frame=False):
+    def begin(self, sid, number, revision, *, has_frame=False, voice=False):
         with self.lock:
             if not self.sid or self.sid != sid:
                 raise LabError("会话已失效。")
@@ -239,6 +254,7 @@ class Room:
                 or self.sid != sid
                 or self.task is not task
                 or self.scope != scope
+                or (voice and not self.hands_free)
                 or time.monotonic() >= self.deadline
                 or number <= self.last
                 or number < self.caption_number
@@ -247,6 +263,12 @@ class Room:
             self.feed = None
             previous = self.turn
             self.turn = turn = Turn(number)
+            # Each accepted turn spends the previous opportunity even if
+            # ASR fails, is interrupted, or yields a non-command.
+            turn.voice = voice
+            turn.revision = revision
+            turn.challenge = self.approval
+            self.approval = None
             self.last = number
             history = list(self.history)
         if previous:
@@ -268,6 +290,49 @@ class Room:
                 or time.monotonic() >= self.deadline
             ):
                 raise Cancelled()
+
+    def _approval_event(self, turn, text):
+        parsed = voice_approval.parse(text)
+        ignored = {"control": "ignored"}
+        if not turn.voice or not parsed:
+            return ignored
+        action, digits = parsed
+        # Project before room, without I/O in the critical section. A
+        # revision may advance while decoding the same open microphone.
+        with self.lab.lock:
+            if self.lab.revision != turn.revision or not voice_approval.available(self.lab, action):
+                return ignored
+            with self.lock:
+                now = time.monotonic()
+                if (not self.hands_free or self.turn is not turn or self.scope != self.lab.voice_scope
+                        or turn.cancelled.is_set() or self.caption_number > turn.number or now >= self.deadline):
+                    return ignored
+                binding = self.sid, self.scope, turn.revision, action, turn.number, now
+                if not digits:
+                    self.approval = voice_approval.Approval.challenge(*binding)
+                    return {"control": "challenge", "action": action, "code": self.approval.code}
+                if turn.challenge:
+                    self.approval = turn.challenge.confirm(*binding, digits)
+                    if self.approval:
+                        return {"control": "confirmed", "action": action, "proof": self.approval.proof}
+        return ignored
+
+    def confirm(self, session, revision, turn, action, proof):
+        # Consume once, before dispatch, including on an uncertain result.
+        # Never hold the room lock while executing a project action.
+        with self.lab.lock:
+            with self.lock:
+                if not self.hands_free or session != self.sid:
+                    raise LabError("会话已失效。")
+                grant, self.approval = self.approval, None
+                now = time.monotonic()
+                if (not grant or not grant.proof or not secrets.compare_digest(grant.proof, proof)
+                        or self.last != turn or self.caption_number > turn or now >= self.deadline
+                        or not grant.matches(session, self.lab.voice_scope, revision, action, turn, now)):
+                    raise LabError("语音确认已失效。")
+            if revision != self.lab.revision or not voice_approval.available(self.lab, action):
+                raise LabError("请核对当前版本。")
+            return self.lab.action({"action": action, "revision": revision})
 
     def stream(self, context, pcm, frame, send, *, partial=False, notes=False):
         turn, phase, version, history = context
@@ -293,6 +358,12 @@ class Room:
             if control and len(pcm) > SHORT_PCM:
                 # ASR may collapse a long sentence to a single command.
                 send({"control": "unclear"})
+                return
+            if notes and voice_approval.reserved(text):
+                send(self._approval_event(turn, text))
+                return
+            if turn.challenge and voice_approval.looks_like_code(text):
+                send({"control": "ignored"})
                 return
             send({"heard": text, "phase": phase, "iteration": version})
             if control:
@@ -385,13 +456,16 @@ def handle(handler):
             notes = handler.headers.get_all("X-Lab-Notes", [])
             if notes and (not room.captions or not local or size or flags or notes != ["1"]):
                 raise ValueError
+            voice = handler.headers.get_all("X-Lab-Voice", [])
+            if voice and (not notes or voice != ["1"]):
+                raise ValueError
             limit = (MAX_PCM if room.captions else LOCAL_PCM) if local else SHORT_PCM
             body = handler.body(limit + size)
             n = len(body) - size
             if n <= 0 or n % 2:
                 raise ValueError
             frame = (width, height, body[n:]) if size else None
-            context = room.begin(sid, number, revision, has_frame=frame is not None)
+            context = room.begin(sid, number, revision, has_frame=frame is not None, voice=bool(voice))
         else:
             data = json.loads(
                 handler.body(512).decode(), object_pairs_hook=unique_fields
@@ -400,13 +474,25 @@ def handle(handler):
                 raise ValueError
             if (
                 op == "open"
-                and set(data) in ({"revision", "provider"}, {"revision", "provider", "audio_only"})
+                and set(data) in ({"revision", "provider"}, {"revision", "provider", "audio_only"},
+                                  {"revision", "provider", "audio_only", "hands_free"})
+                and data.get("hands_free", True) is True
                 and data.get("audio_only", True) is True
                 and _number(data["revision"])
             ):
                 return handler.reply(200, {"session": room.open(**data)})
             if not _sid(data.get("session")):
                 raise ValueError
+            if op == "confirm":
+                if (set(data) != {"session", "revision", "turn", "action", "proof"}
+                        or not _number(data["turn"]) or not _number(data["revision"])
+                        or not isinstance(data["action"], str) or data["action"] not in voice_approval.PHASES
+                        or not _sid(data["proof"])):
+                    raise ValueError
+                result = room.confirm(**data)
+                room.invalidate()
+                handler.server.touched = time.monotonic()
+                return handler.reply(200, result)
             if (
                 op == "cancel"
                 and set(data) == {"session", "turn"}

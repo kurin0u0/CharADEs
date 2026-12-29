@@ -176,6 +176,8 @@ class ProjectServer(LocalServer):
         lab.stream_notes = captions is not None
         lab.local_draft = getattr(model, "draft", None) if lab.stream_notes else None
         lab.clarifier = getattr(model, "clarify", None) if lab.stream_notes else None
+        if getattr(lab, "hands_free", False) and not (lab.vite and lab.stream_notes and callable(lab.clarifier)):
+            raise ValueError("口述审批需要本机字幕和澄清模式。")
         capture = lab.visual or lab.dialogue or lab.realtime
         self.room = None
         super().__init__(lab, VisualHandler if capture else ProjectHandler)
@@ -252,7 +254,10 @@ def main(argv=None):
         help="与 --stack 同用，选择允许编辑的 Web API 入口",
     )
     parser.add_argument("--stream-notes", action="store_true", help="启用本机流式字幕与思考停顿")
+    parser.add_argument("--hands-free", action="store_true", help="允许本机定位和逐步语音审批，需在页面另行授权")
     args = parser.parse_args(argv)
+    if args.hands_free and not args.stream_notes:
+        parser.error("--hands-free 需要 --realtime local --stream-notes。")
     if args.stream_notes and args.realtime != "local":
         parser.error("--stream-notes 需要 --realtime local。")
     if args.edit_api is not None and (not args.edit_api or args.stack is None):
@@ -287,6 +292,7 @@ def launch(args, directory, parser, model):
     lab = ProjectLab(
         project, visual=args.visual, dialogue=args.dialogue, realtime=args.realtime
     )
+    lab.hands_free = args.hands_free
     try:
         try:
             decode = load_decoder()

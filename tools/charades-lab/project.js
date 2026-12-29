@@ -35,7 +35,7 @@ const trustMessage = s => s.api_entry ?
   "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
   : trustNote;
 const workingPhases = new Set(["EXECUTING","SPEC_DRAFTING","RUNNING_PREVIEW","STOPPING"]);
-const protectedActions = new Set(["clarify","local_spec","run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
+const protectedActions = new Set(["locate","clarify","local_spec","run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
@@ -117,7 +117,17 @@ function showSelection(s) {
   $("policy").textContent = !s.files.length ?
     (s.vite ? "应用的 src 目录没有可选的源文件。" : "没有可选的 HTML、CSS、Python 或 JavaScript 文件。") :
     locked ? "本次任务的文件范围已固定。" :
+    s.hands_free && !files.length ? "可手选，或保持空白，勾选语音确认后直接口述需求。" :
     scope + (s.previous || s.spec || s.transcript ? "改选会清空转写和草稿。" : "");
+  const location = $("location"), choosing = !files.length;
+  const matches = choosing ? s.location?.candidates : s.location?.reasons;
+  location.hidden = !s.hands_free || !matches?.length;
+  location.querySelector("strong").textContent = choosing ? "请说要修改第几个文件" : "为什么选这些文件";
+  location.querySelector("ol").replaceChildren(...(matches || []).map(({file, reason}) => {
+    const row = document.createElement("li");
+    row.append(entry("code", file), entry("small", reason));
+    return row;
+  }));
 }
 
 function showCard(s) {
@@ -290,7 +300,8 @@ function render() {
     (realtime.active ? "本次整理的原话" : "单次录音 8 秒 · 只开麦每轮 180 秒") : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
-  const hint = missingSide ? "请先选好前端和后端文件。" : settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
+  const hint = s.hands_free && !s.selected.length ? "勾选语音确认后点「只开麦」，无需先选文件。" :
+    missingSide ? "请先选好前端和后端文件。" : settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
     listening ? recording ? "正在听…" : busy ? "正在本机识别…" : recorder ? "等待麦克风权限…" : "请取消未结束的录音。"
     : "点击按钮开始口述，声音只留在本机。";
   $("heard").textContent = s.transcript || hint;
@@ -425,13 +436,14 @@ async function refresh(checkLive = false) {
   if (id === reading) poll();
 }
 
-async function write(action, extra = {}) {
+async function write(action, extra = {}, voice = null) {
   if (busy || offline || !state || (replacing && action !== "select")) return false;
+  if (voice && (document.hidden || voice.revision !== state.revision || !state.hands_free)) return false;
   const permission = action === "visual" ? "draft" : action;
   if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
   if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(permission)) return false;
   if (protectedActions.has(permission) && performance.now() < unlock) return false;
-  if (!dialogue.beforeAction(action) || !realtime.beforeAction(action)) return false;
+  if (!dialogue.beforeAction(action) || !realtime.beforeAction(action, voice)) return false;
   if (action === "visual") protectActions();
   busy = true;
   warning = "";
@@ -441,7 +453,10 @@ async function write(action, extra = {}) {
   try {
     const revision = state.revision;
     let value;
-    if (action === "visual") {
+    if (voice) {
+      value = await request("/realtime/confirm", {method:"POST", redirect:"error",
+        body:JSON.stringify({action,...voice}), headers:{"Content-Type":"application/json"}});
+    } else if (action === "visual") {
       value = await request("/visual-draft", {method: "POST", redirect: "error", body: extra.rgb, headers: {
         "Content-Type": "application/octet-stream", "X-Lab-Revision": String(revision),
         "X-Lab-Width": String(extra.width), "X-Lab-Height": String(extra.height),
