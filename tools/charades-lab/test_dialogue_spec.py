@@ -22,7 +22,13 @@ BUTTON = {"kind": "button", "label": "添加任务"}
 class DialogueSpecTests(unittest.TestCase):
     def speak(self, text, pending=None, focus=BUTTON):
         card, reply = respond(
-            text, focus, scope=SCOPE, applied=APPLIED, pending=pending, diff=DIFF, iteration=2
+            text,
+            focus,
+            scope=SCOPE,
+            applied=APPLIED,
+            pending=pending,
+            diff=DIFF,
+            iteration=2,
         )
         self.assertTrue(reply)
         if card:
@@ -40,7 +46,9 @@ class DialogueSpecTests(unittest.TestCase):
         self.assertFalse(first["question"])
         self.assertIn("添加任务", first["goal"])
         self.assertIn("标题", first["non_goals"])
-        second, _ = self.speak("不对，改成深蓝色。", first, {"kind": "button", "label": "其他按钮"})
+        second, _ = self.speak(
+            "不对，改成深蓝色。", first, {"kind": "button", "label": "其他按钮"}
+        )
         self.assertEqual(first["goal"], second["goal"])
         self.assertEqual(first["non_goals"], second["non_goals"])
         for key in ("behavior", "acceptance"):
@@ -63,11 +71,37 @@ class DialogueSpecTests(unittest.TestCase):
             self.assertIn("添加任务", card["goal"])
             self.assertEqual(card["behavior"], "背景色设为深蓝色，文字设为「新增任务」")
 
+    def test_named_and_pointed_targets_merge_in_either_order(self):
+        save = {"kind": "button", "label": "保存"}
+        for a, b in [("这个按钮", "保存按钮"), ("保存按钮", "这个按钮")]:
+            first, _ = self.speak(
+                f"把{a}改成蓝色", focus=save if a == "这个按钮" else None
+            )
+            second, _ = self.speak(
+                f"{b}的文字改成确认", first, save if b == "这个按钮" else None
+            )
+            self.assertFalse(second["question"])
+            self.assertEqual(second["behavior"], "背景色设为蓝色，文字设为「确认」")
+            self.assertIn(second["behavior"], second["acceptance"])
+        missing, _ = self.speak("这个按钮的文字改成继续", first, None)
+        self.assertTrue(missing["question"])
+        self.assertEqual(missing["behavior"], first["behavior"])
+        different, _ = self.speak("保存链接的文字改成确认", first, None)
+        self.assertNotIn("蓝色", different["behavior"])
+
     def test_interaction_matches_conditions_and_checks_outcomes(self):
         for text, trigger, expected in [
-            ("点击这个按钮时只显示未完成的任务", "点击「添加任务」按钮", "仅能看到未完成的任务"),
+            (
+                "点击这个按钮时只显示未完成的任务",
+                "点击「添加任务」按钮",
+                "仅能看到未完成的任务",
+            ),
             ("输入框为空时禁用添加任务按钮", "输入框为空", "添加任务按钮不可操作"),
-            ("当任务名超过四十个字时显示中文提示", "任务名超过四十个字", "中文提示可见"),
+            (
+                "当任务名超过四十个字时显示中文提示",
+                "任务名超过四十个字",
+                "中文提示可见",
+            ),
             (
                 "如果任务名超过40个字，就显示警告并禁用保存按钮",
                 "任务名超过40个字",

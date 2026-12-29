@@ -1,7 +1,8 @@
 // This function runs on the isolated preview origin. It has no controller credentials.
 function install(origin) {
   function hover() {
-    const leaf = [...document.querySelectorAll(":hover")].at(-1);
+    // In quirks mode a bare :hover only matches links, even over a visible button.
+    const leaf = [...document.querySelectorAll(":is(*):hover")].at(-1);
     const el = leaf?.closest("button,a[href],h1,h2,h3,h4,h5,h6,input,textarea,select");
     if (!el || leaf.closest("[contenteditable],[inert],[aria-hidden=true]") ||
         el.matches(":disabled") || el.type === "password" ||

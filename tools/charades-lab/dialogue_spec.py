@@ -103,6 +103,11 @@ def _slots(card):
     return fields
 
 
+def _target_key(target):
+    # Pointed labels are quoted for display. Compare the exact name AND control kind.
+    return target.replace("「", "").replace("」", "")
+
+
 def respond(transcript, focus, *, scope, applied, pending, diff, iteration):
     """Return a card and local reply, or no state change for informational turns."""
     text = transcript.strip(" ，。！？,.!?")
@@ -200,14 +205,17 @@ def respond(transcript, focus, *, scope, applied, pending, diff, iteration):
     else:
         name, part, value = match.groups()
         target = _target(name, focus)
-        if not name and old and pending["goal"] != "调整待确认的控件":
-            target = pending["goal"].removeprefix("调整")
-        unresolved = old and pending["goal"] == "调整待确认的控件"
-        changes = (
-            old
-            if old and (pending["goal"] == f"调整{target}" or (unresolved and not name))
-            else {}
-        )
+        changes = {}
+        if old:
+            previous = pending["goal"].removeprefix("调整")
+            if previous == "待确认的控件":
+                changes = old
+            elif not name:
+                target, changes = previous, old
+            elif not target:
+                return ask("指向不明确，请说出控件名称和要改的内容。")
+            elif _target_key(target) == _target_key(previous):
+                changes = old
         if keep_text:
             changes.pop("文字", None)
         color = re.fullmatch(

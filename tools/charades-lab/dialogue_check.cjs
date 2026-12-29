@@ -16,7 +16,7 @@ from test_vite_flow import APP, ViteFlowTests
 
 os.defpath = str(Path(shutil.which("node")).parent) + ":" + os.defpath
 f = ViteFlowTests()
-words = iter(["把完成按钮改成蓝色", "不对改成深蓝色"])
+words = iter(["把这个按钮改成蓝色", "不对改成深蓝色", "现在改了什么"])
 def decode(pcm):
     assert not f.query.called and any(pcm)
     return next(words)
@@ -86,7 +86,7 @@ function synthetic() {
 
 async function check(page, url) {
   const errors = [], posts = [];
-  let unblock;
+  let unblock, loseReceipt = false;
   const gate = new Promise(resolve => { unblock = resolve; });
   page.setDefaultTimeout(16000);
   page.on("pageerror", e => errors.push(e.message));
@@ -97,6 +97,13 @@ async function check(page, url) {
         const endpoint = new URL(req.url()).pathname;
         posts.push(endpoint);
         if (endpoint === "/action") await gate;
+        if (endpoint === "/dialogue" && loseReceipt) {
+          loseReceipt = false;
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          await response.dispose();
+          return route.abort();
+        }
       }
       return route.continue();
     }
@@ -129,7 +136,8 @@ async function check(page, url) {
   await page.evaluate(() => { fixture.wrongTab = false; });
   await click("startDialogue");
   await status("ready");
-  await page.mouse.move(3,3);
+  // This real Vite fixture has no doctype. Both turns must keep the hovered control.
+  await button.hover();
   for (const [i,color] of ["蓝色","深蓝色"].entries()) {
     await page.evaluate(() => fixture.play(""));
     await page.waitForFunction(word => document.querySelector("#talkWords").textContent.includes(word) &&
@@ -139,17 +147,28 @@ async function check(page, url) {
     const state = await read();
     assert.equal(state.revision, first.revision + i + 1);
     assert.equal(state.phase,"AWAITING_APPROVAL");
+    assert.equal(state.spec.goal,"调整「完成」按钮");
     assert.ok(state.actions.includes("approve") && state.spec.behavior.includes(color));
     assert.deepEqual(state.usage,first.usage);
     assert.equal(state.diff,first.diff);
     assert.equal(source(),before);
-    assert.match(await page.locator("#talkContext").innerText(),/第 1 版.*累计 Diff/);
+    assert.match(await page.locator("#talkContext").innerText(),/第 1 版.*累计 Diff.*指向「完成」/);
     const green = await page.locator("#dialogueFrame").evaluate(c =>
       c.getContext("2d").getImageData(40,40,1,1).data[1]);
     assert.ok(Math.abs(green-136)<10);
   }
   assert.deepEqual(posts,["/utterance","/dialogue","/utterance","/dialogue"]);
   assert.deepEqual(await page.evaluate(() => [fixture.calls,fixture.screens,fixture.spoken,fixture.stops]),[1,3,2,1]);
+  // The server applied a status turn but its response never reached the controller.
+  loseReceipt = true;
+  await page.evaluate(() => fixture.play(""));
+  await status("off");
+  await page.locator("#startDialogue:enabled").waitFor();
+  assert.equal((await read()).revision, first.revision + 3);
+  assert.deepEqual(posts,["/utterance","/dialogue","/utterance","/dialogue","/utterance","/dialogue"]);
+  assert.deepEqual(await page.evaluate(() => [fixture.track.readyState,fixture.video.readyState]),["ended","ended"]);
+  await click("startDialogue");
+  await status("ready");
   await click("approve");
   await status("paused");
   assert.deepEqual(await page.evaluate(() => [fixture.track.enabled,fixture.video.enabled]),[false,false]);
@@ -167,9 +186,9 @@ async function check(page, url) {
   assert.equal((await read()).iteration,2);
   await status("off");
   assert.deepEqual(await page.evaluate(() => [fixture.track.readyState,fixture.video.readyState,
-    fixture.calls,fixture.screens,document.querySelector("#dialogueFrame").width]),["ended","ended",1,3,0]);
+    fixture.calls,fixture.screens,document.querySelector("#dialogueFrame").width]),["ended","ended",2,4,0]);
   assert.deepEqual(errors,[]);
-  console.log("PASS restricted capture, two VAD turns, local correction, approval, paused revocation and HMR");
+  console.log("PASS restricted capture, pointer, correction, lost receipt, approval, paused revocation and HMR");
 }
 
 async function main() {
