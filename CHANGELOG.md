@@ -19,6 +19,7 @@
 
 - 节点文档：[spoken-progress](docs/spoken-progress/spec-astra.md)
 - 新增：首轮纯语音、进度播报和真实 Codex 联调契约（#30）。
+- 新增：首版前本机语音、独立麦克风检测与设备选择、轻声断句、进度播报和插话仲裁、真实 Codex 与 Vite 联调验收及离线 CI（#31）。
 
 ## 2026-12-29 · 实时视觉模型与后台控制 · Astra
 

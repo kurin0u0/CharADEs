@@ -1,23 +1,59 @@
 "use strict";
 
 // Mono, 16 kHz. Split variable AudioWorklet messages into 20 ms RMS windows.
-// Retain 200 ms before onset and up to 160 ms after the last voiced window.
-function dialogueVad({onVoice, onTurn, onLong}) {
-  const size = 320, pre = 10, onset = 3, limit = 400, tail = 8;
+// Keep a longer local pre-roll for quiet prefixes such as "不要" before a control.
+function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = false}) {
+  const size = 320, pre = adaptive ? 60 : 10, onset = 3, limit = 400, tail = 8;
   const pcm = new Uint8Array((pre + limit + tail) * size * 2);
   const view = new DataView(pcm.buffer);
   let pos = 0, energy = 0, loud = 0, quiet = 0, first = -1, last = 0, lastMs = 0, stopped = false;
+  let frames = 0, total = 0;
+  // Only the local session adapts to soft speech. Estimate the floor from idle
+  // windows, then freeze it at onset so a sustained vowel cannot end a turn.
+  const idle = [];
+  let trigger = 0.012, release = 0.008, rearm = 0;
   function reset() {
     pcm.fill(0);
     pos = energy = loud = quiet = last = lastMs = 0;
     first = -1;
+    idle.length = 0;
+    trigger = 0.012;
+    release = 0.008;
   }
   function windowEnd(time) {
     const frame = pos / size;
     const rms = Math.sqrt(energy / size);
+    if (onLevel) {
+      total += energy;
+      if (++frames === 5) {
+        onLevel(Math.sqrt(total / (frames * size)), first < 0 ? 0 : (frame-first)*20, quiet*20, !!rearm);
+        frames = total = 0;
+        if (stopped) return;
+      }
+    }
     energy = 0;
+    // A click can race the last spoken syllables. Skip the tail until a pause
+    // instead of letting it interrupt the answer or trigger a separate command.
+    if (rearm) {
+      if (rms < rearm) quiet++;
+      else quiet = 0;
+      if (quiet >= 5) {
+        rearm = 0;
+        reset();
+      }
+      return;
+    }
     if (first < 0) {
-      loud = rms >= 0.012 ? loud + 1 : 0;
+      loud = rms >= trigger ? loud + 1 : 0;
+      if (adaptive && !loud) {
+        idle.push(rms);
+        if (idle.length > 40) idle.shift();
+        if (idle.length >= 5) {
+          const floor = [...idle].sort((a,b) => a-b)[Math.floor(idle.length/5)];
+          trigger = Math.max(0.002, 3 * floor);
+          release = Math.max(0.0014, 1.8 * floor);
+        }
+      }
       if (loud < onset) {
         if (frame >= pre + onset) {
           pcm.copyWithin(0, size * 2, pos * 2);
@@ -27,8 +63,11 @@ function dialogueVad({onVoice, onTurn, onLong}) {
       }
       first = frame - onset;
       onVoice();
+      if (stopped) return;
     }
-    if (rms >= 0.008) {
+    if (rms >= release) {
+      // Warn while speaking, but wait for silence before discarding the entire turn.
+      if (last - first <= limit && frame - first > limit) onLimit?.();
       last = frame;
       lastMs = time;
       quiet = 0;
@@ -38,12 +77,17 @@ function dialogueVad({onVoice, onTurn, onLong}) {
         reset();
         return onLong();
       }
-      const end = Math.min(last + tail, first + limit);
-      const audio = pcm.slice(Math.max(0, end - limit) * size * 2, end * size * 2).buffer;
-      const when = lastMs;
-      reset();
-      onTurn(audio, when);
+      submit();
     }
+  }
+  function submit(manual = false) {
+    if (stopped || first < 0 || last <= first || last - first > limit) return;
+    const end = Math.min(Math.floor(pos / size), last + tail, first + limit);
+    const audio = pcm.slice(Math.max(0, end - limit) * size * 2, end * size * 2).buffer;
+    const when = lastMs;
+    if (manual && quiet < 5) rearm = release;
+    reset();
+    onTurn(audio, when);
   }
   function push(samples) {
     const now = performance.now();
@@ -54,7 +98,7 @@ function dialogueVad({onVoice, onTurn, onLong}) {
       if (++pos % size === 0) windowEnd(now - (samples.length - i - 1) / 16);
     }
   }
-  return {push, close() { stopped = true; reset(); }};
+  return {push, submit:() => submit(true), close() { stopped = true; reset(); }};
 }
 
 function openDialogueMic(handlers) {
@@ -62,13 +106,28 @@ function openDialogueMic(handlers) {
   let rejectStart;
   const ready = new Promise((resolve, reject) => {
     rejectStart = reject;
-    queueMicrotask(() => start().then(resolve, () => close("无法使用麦克风，请检查权限和设备。")));
+    queueMicrotask(() => start().then(resolve, error => {
+      const reasons = new Map([
+        ["NotAllowedError", "麦克风未获授权。请检查浏览器网站权限和系统麦克风权限。"],
+        ["NotFoundError", "找不到麦克风。请连接设备并选为系统输入。"],
+        ["NotReadableError", "无法读取麦克风。请检查设备是否可用或被占用。"],
+        ["OverconstrainedError", "所选麦克风已不可用，请改选浏览器默认输入。"],
+      ]);
+      close(reasons.get(error?.name) || "无法使用麦克风，请检查权限和设备。");
+    }));
   });
   const timer = setTimeout(() => close("麦克风授权超时，请重新开启对话。"), 20000);
 
+  let watchdog;
+  function watch() {
+    if (!handlers.onLevel || closed) return;
+    clearTimeout(watchdog);
+    watchdog = setTimeout(lost, 3000);
+  }
   function unplug() {
+    clearTimeout(watchdog);
     if (!node) return;
-    vad.close();
+    vad?.close();
     node.onprocessorerror = node.port.onmessage = null;
     node.port.close();
     source.disconnect();
@@ -91,15 +150,28 @@ function openDialogueMic(handlers) {
     handlers.onLost("麦克风中断，请重新开启对话。");
   }
   function plug() {
-    vad = dialogueVad(handlers);
+    // The diagnostic path only measures energy. It has no PCM buffer or ASR callbacks.
+    if (!handlers.probe) vad = dialogueVad(handlers);
+    let count = 0, energy = 0;
     const input = node = new AudioWorkletNode(ctx, "mono-input");
     input.onprocessorerror = lost;
     input.port.onmessage = ({data}) => {
       if (input !== node || paused || closed) return;
       if (track.readyState !== "live" || track.muted) return lost();
-      vad.push(data);
+      if (!data.length || (handlers.onLevel && ctx.state && ctx.state !== "running")) return;
+      watch();
+      if (vad) return vad.push(data);
+      for (const x of data) {
+        energy += x*x;
+        if (++count === 1600) {
+          handlers.onLevel(Math.sqrt(energy/count));
+          energy = count = 0;
+          if (closed) break;
+        }
+      }
     };
     source.connect(input).connect(ctx.destination);
+    watch();
   }
   function pause(value) {
     if (closed || paused === value) return;
@@ -115,13 +187,16 @@ function openDialogueMic(handlers) {
     if (closed) return;
     ctx = new AudioContext({sampleRate: 16000});
     if (ctx.sampleRate !== 16000) throw Error();
+    // A suspended context can leave resume() pending without a stream or an error.
+    watch();
     await ctx.resume();
     if (closed) return;
     await ctx.audioWorklet.addModule("/mic.js");
     if (closed) return;
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}, video: false,
-    });
+    if (handlers.onLevel) clearTimeout(watchdog); // Permission has its own deadline.
+    const audio = {channelCount: 1, echoCancellation: true, noiseSuppression: true};
+    if (handlers.device) audio.deviceId = {exact:handlers.device};
+    stream = await navigator.mediaDevices.getUserMedia({audio, video:false});
     if (closed) return stream.getTracks().forEach(t => t.stop());
     [track] = stream.getAudioTracks();
     if (stream.getTracks().length !== 1 || !track || track.readyState !== "live" || track.muted) throw Error();
@@ -130,35 +205,77 @@ function openDialogueMic(handlers) {
     source = ctx.createMediaStreamSource(stream);
     if (!paused) plug();
     clearTimeout(timer);
+    return track.label || "麦克风";
   }
-  return {ready, pause, close};
+  return {ready, pause, close, submit() { if (!paused && !closed) vad?.submit(); }};
 }
 
 function makeDialogueSpeaker() {
   const tts = window.speechSynthesis;
-  let active;
+  let active, timer;
+
+  function localVoice() {
+    try {
+      const voices = tts?.getVoices().filter(v => v.localService === true && /^zh([-_]|$)/i.test(v.lang));
+      return voices?.find(v => /^zh[-_]CN$/i.test(v.lang) && v.name === "Tingting") ||
+        voices?.find(v => /^zh[-_]CN$/i.test(v.lang)) || voices?.[0];
+    } catch {
+      return undefined;
+    }
+  }
+
   function stop() {
     if (!active) return;
     active = null;
+    clearTimeout(timer);
     try { tts.cancel(); } catch { /* The browser may have closed the service. */ }
   }
-  function speak(text) {
+
+  function speak(text, {onStart, onFinish} = {}) {
     stop();
-    if (!text || document.hidden) return false;
+    const voice = text && !document.hidden && localVoice();
+    if (!voice) {
+      onFinish?.(false);
+      return false;
+    }
+    let line, started = false, failed = false;
+    function finish(ok, cancel = false) {
+      if (active !== line) return;
+      failed = !ok;
+      if (cancel) stop();
+      else {
+        clearTimeout(timer);
+        active = null;
+      }
+      onFinish?.(ok);
+    }
     try {
-      const voice = tts?.getVoices().find(v => v.localService === true && /^zh([-_]|$)/i.test(v.lang));
-      if (!voice) return false;
-      const line = new SpeechSynthesisUtterance(text);
+      line = new SpeechSynthesisUtterance(text);
+      active = line;
       line.voice = voice;
       line.lang = voice.lang;
-      line.onend = line.onerror = () => { if (active === line) active = null; };
-      active = line;
+      line.onstart = () => {
+        if (active !== line || started) return;
+        started = true;
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(false, true), 60000);
+        onStart?.();
+      };
+      line.onend = () => finish(true);
+      line.onerror = () => finish(false);
+      timer = setTimeout(() => finish(false, true), 3000);
       tts.speak(line);
-      return true;
+      return !failed;
     } catch {
-      active = null;
+      if (!line) onFinish?.(false);
+      else finish(false, true);
       return false;
     }
   }
-  return {speak, stop};
+
+  return {
+    speak, stop,
+    get active() { return !!active; },
+    get available() { return !!localVoice(); },
+  };
 }

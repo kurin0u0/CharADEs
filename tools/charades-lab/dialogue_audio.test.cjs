@@ -7,13 +7,22 @@ const vm = require("node:vm");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "dialogue_audio.js"), "utf8");
 
-function rig() {
+function rig(handlers = {}) {
   const calls = [], voices = [], spoken = [];
-  let now = 0, timeout, input, stream, media;
+  let now = 0, input, stream, media, ctx, resume;
+  const timers = new Map();
+  function timeout(ms = 20000) {
+    const id = [...timers.keys()].find(key => timers.get(key) === ms);
+    assert.ok(id, "missing " + ms + " ms timer");
+    timers.delete(id);
+    id.fn();
+  }
   class AudioContext {
+    constructor() { ctx = this; }
+    state = "running";
     sampleRate = 16000;
     audioWorklet = {addModule: async url => assert.equal(url, "/mic.js")};
-    async resume() {}
+    async resume() { return resume; }
     createMediaStreamSource() { return {connect: node => node, disconnect() {}}; }
     async close() { calls.push("closed"); }
   }
@@ -27,7 +36,8 @@ function rig() {
   stream = {getTracks: () => [track], getAudioTracks: () => [track]};
   const env = vm.createContext({
     queueMicrotask, AudioContext, AudioWorkletNode, performance: {now: () => now},
-    setTimeout(fn) { timeout = fn; }, clearTimeout() { timeout = null; },
+    setTimeout(fn, ms) { const id = {fn}; timers.set(id, ms); return id; },
+    clearTimeout(id) { timers.delete(id); },
     navigator: {mediaDevices: {getUserMedia(opts) {
       assert.equal(opts.video, false);
       assert.equal(opts.audio.echoCancellation, true);
@@ -46,6 +56,7 @@ function rig() {
     onTurn(pcm, at) { calls.push({bytes:Buffer.from(pcm), at}); },
     onLong() { calls.push("long"); },
     onLost() { calls.push("lost"); },
+    ...handlers,
   });
   function frames(count, volume) {
     for (let i = 0; i < count * 320; i += 128) {
@@ -55,7 +66,9 @@ function rig() {
     }
   }
   return {mic, speaker, voices, spoken, track, frames, calls, port: () => input.port.onmessage,
-    timeout: () => timeout(), stream, waitFor(value) { media = value; }};
+    timers, timeout, stream, waitFor(value) { media = value; },
+    synth: env.window.speechSynthesis, suspend() { ctx.state = "suspended"; },
+    pendingResume() { resume = new Promise(() => {}); }};
 }
 
 test("two speech turns, short pause, pre-roll, little endian and last voice clock", async () => {
@@ -87,6 +100,54 @@ test("discard an overlong turn through silence, never dispatch its tail", async 
   frames(400,0.1); frames(26,0);
   assert.equal(calls[3].bytes.length,256000);
   mic.close();
+});
+
+test("local soft speech keeps a quiet negative prefix and ends above a nonzero noise floor", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  frames(75,0.0005);
+  frames(12,0.0015); // An initial syllable too soft for onset.
+  frames(30,0.0005);
+  assert.deepEqual(calls,[]);
+  frames(10,0.004); frames(26,0.0005);
+  assert.equal(calls[0],"voice");
+  assert.equal(calls[1].bytes.readInt16LE(18*640),49);
+  assert.equal(calls[1].bytes.length,(60+10+8)*640);
+  frames(60,0.009);
+  assert.equal(calls.length,2);
+  frames(15,0.045); frames(26,0.009);
+  assert.equal(calls.length,4);
+  mic.close();
+  const other = rig();
+  await other.mic.ready;
+  other.frames(75,0.0005); other.frames(10,0.004); other.frames(26,0);
+  assert.deepEqual(other.calls,[]);
+  other.mic.close();
+});
+
+test("manual finish only submits an active complete turn once, never silence, overrun or a late turn", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  mic.submit();
+  frames(10,0.1);
+  mic.submit(); mic.submit();
+  assert.equal(calls[1].bytes.length,10*640);
+  frames(15,0.15); // Late syllables must not form an independent command.
+  frames(26,0);
+  assert.equal(calls.length,2);
+  frames(401,0.1); mic.submit();
+  frames(20,0.1); frames(26,0);
+  assert.deepEqual(calls.slice(2),["voice","long"]);
+  frames(10,0.1); mic.close(); mic.submit();
+  assert.deepEqual(calls.slice(4),["voice","closed"]);
+});
+
+test("permission and input failures give actionable messages without device details", async () => {
+  for (const [name,pattern] of [["NotAllowedError",/未获授权/],["NotFoundError",/找不到/],["NotReadableError",/无法读取/]]) {
+    const {mic, waitFor} = rig();
+    waitFor(Promise.reject(new DOMException("device-private-details",name)));
+    await assert.rejects(mic.ready, e => pattern.test(e.message) && !e.message.includes("private"));
+  }
 });
 
 test("pause drops held samples and delayed messages, track loss ends capture once", async () => {
@@ -132,5 +193,125 @@ test("TTS requires local Chinese and speech onset cancels the current utterance"
   assert.deepEqual(calls,["silence","voice"]);
   speaker.stop();
   assert.equal(calls.length,2);
+  mic.close();
+});
+
+test("100 ms local RMS, one warning per overlong turn and no command from its tail", async () => {
+  const levels = [];
+  let warnings = 0;
+  const {mic, frames, calls, timers} = rig({
+    onLevel: rms => levels.push(rms), onLimit: () => warnings++,
+  });
+  await mic.ready;
+  frames(4,0);
+  assert.deepEqual(levels,[]);
+  frames(1,0.5);
+  assert.ok(Math.abs(levels[0] - Math.sqrt(0.05)) < 1e-6);
+  frames(5,0);
+  frames(400,0.1);
+  assert.equal(warnings,0);
+  frames(1,0.1);
+  assert.equal(warnings,1);
+  frames(10,0); frames(50,0.12); frames(25,0);
+  assert.equal(warnings,1);
+  assert.deepEqual(calls,["voice"]);
+  frames(1,0);
+  assert.deepEqual(calls,["voice","long"]);
+  frames(401,0.1); frames(26,0);
+  assert.equal(warnings,2);
+  assert.deepEqual(calls,["voice","long","voice","long"]);
+  mic.close();
+  assert.equal(timers.size,0);
+});
+
+test("audio watchdog covers stuck resume, no first packet, stalled input and paused context", async () => {
+  const waiting = rig({onLevel() {}});
+  waiting.pendingResume();
+  await new Promise(setImmediate);
+  waiting.timeout(3000);
+  await assert.rejects(waiting.mic.ready);
+  assert.deepEqual(waiting.calls,["closed","lost"]);
+  assert.equal(waiting.timers.size,0);
+
+  for (const mode of ["no data", "stalled", "suspended"]) {
+    const {mic, timeout, frames, calls, track, timers, suspend, port} = rig({onLevel() {}});
+    await mic.ready;
+    const first = [...timers.keys()][0];
+    if (mode === "stalled") frames(1,0);
+    if (mode === "suspended") { suspend(); frames(5,0.2); }
+    assert.equal(timers.has(first),mode !== "stalled");
+    assert.equal(timers.size,1);
+    const late = port();
+    timeout(3000);
+    late({data:new Float32Array(3200).fill(0.1)});
+    mic.close();
+    assert.equal(track.readyState,"ended");
+    assert.deepEqual(calls,["closed","lost"]);
+    assert.equal(timers.size,0);
+  }
+});
+
+test("audio watchdog excludes permission prompt and manual pause", async () => {
+  const {mic, timers, stream, waitFor} = rig({onLevel() {}});
+  let grant;
+  waitFor(new Promise(r => { grant = r; }));
+  await new Promise(setImmediate);
+  assert.deepEqual([...timers.values()],[20000]);
+  grant(stream);
+  await mic.ready;
+  assert.deepEqual([...timers.values()],[3000]);
+  mic.pause(true);
+  assert.equal(timers.size,0);
+  mic.pause(false);
+  assert.deepEqual([...timers.values()],[3000]);
+  mic.close();
+  assert.equal(timers.size,0);
+});
+
+test("TTS uses local zh-CN and ignores out-of-order events after stop and replacement", async () => {
+  const {mic, speaker, spoken, voices, timers} = rig();
+  await mic.ready;
+  const marks = [];
+  const hooks = {onStart: () => marks.push("start"), onFinish: ok => marks.push(ok)};
+  assert.equal(speaker.available,false);
+  assert.equal(speaker.speak("无语音", hooks),false);
+  voices.push({localService:true, lang:"zh-TW"}, {localService:true, lang:"zh-CN"});
+  assert.equal(speaker.available,true);
+  assert.equal(speaker.speak("播报一", hooks),true);
+  assert.equal(spoken[0].voice, voices[1]);
+  assert.equal(speaker.active,true);
+  spoken[0].onstart(); spoken[0].onstart(); spoken[0].onend();
+  assert.equal(speaker.active,false);
+  speaker.speak("播报二",hooks);
+  speaker.stop();
+  speaker.speak("播报三",hooks);
+  speaker.speak("播报四",hooks);
+  for (const line of spoken.slice(0,3)) { line.onend(); line.onstart(); line.onerror(); }
+  assert.equal(speaker.active,true);
+  spoken[3].onerror(); spoken[3].onend();
+  assert.equal(speaker.active,false);
+  assert.deepEqual(marks,[false,"start",true,false]);
+  assert.equal(timers.size,0);
+  mic.close();
+});
+
+test("TTS releases on exceptions and missing start or completion callbacks", async () => {
+  const {mic, speaker, spoken, voices, synth, timeout, timers} = rig();
+  await mic.ready;
+  voices.push({localService:true,lang:"zh-CN"});
+  const done = [], hooks = {onFinish: ok => done.push(ok)};
+  for (const started of [false,true]) {
+    assert.equal(speaker.speak("超时",hooks),true);
+    const line = spoken.at(-1);
+    if (started) line.onstart();
+    timeout(started ? 60000 : 3000);
+    line.onstart(); line.onend(); line.onerror();
+    assert.equal(speaker.active,false);
+  }
+  synth.speak = () => { throw Error(); };
+  assert.equal(speaker.speak("异常",hooks),false);
+  assert.deepEqual(done,[false,false,false]);
+  assert.equal(speaker.active,false);
+  assert.equal(timers.size,0);
   mic.close();
 });

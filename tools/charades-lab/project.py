@@ -114,6 +114,8 @@ class ProjectLab:
         return "\n".join(self.selected)
 
     def _reset(self):
+        self.voice_scope = secrets.token_hex(12)
+        self.generating = self.restoring = self.restored = False
         self.proposal = None
         self.snapshot = None
         self.iteration = 0
@@ -153,6 +155,8 @@ class ProjectLab:
                 not self.api_entry or (self.api_entry in self.selected and len(self.selected) > 1)
             ):
                 allowed.append("listen")
+                if self.realtime == "local" and self.phase == "IDLE" and not self.iteration:
+                    allowed.append("note")
             if self.phase == "TRANSCRIBED":
                 allowed.append("draft")
             if self.phase == "AWAITING_APPROVAL" and not self.spec["question"]:
@@ -183,6 +187,21 @@ class ProjectLab:
             return allowed
         return []
 
+    def _milestone(self):
+        # A progress update must never change the revision used by spoken Stop.
+        return {
+            "SPEC_DRAFTING": "drafting",
+            "AWAITING_APPROVAL": "spec",
+            "EXECUTING": "coding" if self.generating else "preparing",
+            "AWAITING_RUN": "candidate",
+            "RUNNING_PREVIEW": "restoring" if self.restoring else "preview",
+            "PREVIEW_ALIGN": "restored" if self.restored else "ready",
+            "STOPPING": "stopping",
+            "CANCELLED": "cancelled",
+            "FAILED": "failed",
+            "COMMITTED": "committed",
+        }.get(self.phase, "idle")
+
     def state(self):
         with self.lock:
             actions = self._actions()
@@ -194,6 +213,8 @@ class ProjectLab:
                 live["dialogue"] = True
             if self.realtime:
                 live["realtime"] = self.realtime
+                if self.realtime == "local":
+                    live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
                 pending = bool(self.iteration and self.runtime and not url and not self.keep)
@@ -352,7 +373,7 @@ class ProjectLab:
                     or not text.strip()
                 ):
                     raise LabError("口述笔记需要 1–500 个可显示字符。")
-                self.previous, self.spec = self.applied, None
+                self.previous, self.spec = self.applied or self.previous, None
                 self.transcript, self.error = text.strip(), ""
                 self.phase = "TRANSCRIBED"
                 self._emit("已带回口述，请核对后生成 Spec。")
@@ -399,6 +420,7 @@ class ProjectLab:
     def _finish(self, kind):
         try:
             if kind == "resume":
+                self.restored = False
                 self._current()
                 self.spec, self.previous = self.applied, None
                 self.transcript = self.error = ""
@@ -428,6 +450,8 @@ class ProjectLab:
             self._emit(self.error)
 
     def _launch(self, stage, proposal=None, *, image=None, undo=None):
+        self.generating = self.restored = False
+        self.restoring = undo is not None
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
@@ -526,6 +550,7 @@ class ProjectLab:
                 source = self._source()
                 with self.lock:
                     self._checkpoint()
+                    self.generating = True
                     self._emit("工作区已核对，正在生成修改。")
                 if self.api_entry:
                     changes, usage = edit(self.spec, source, self.cancel, api_entry=self.api_entry)
@@ -568,6 +593,7 @@ class ProjectLab:
                         if self.diff != undo.diff:
                             self.keep = True
                             raise LabError("回滚结果与上版 Diff 不符，请保留现场。")
+                        self.restored = True
                         self.spec, self.previous = undo.spec, None
                         self.transcript = ""
                     self.applied = self.spec

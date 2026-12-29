@@ -1,7 +1,7 @@
 "use strict";
 
 // One take, at most eight seconds of mono PCM16LE. No network or storage.
-function recordSpeech({onReady, onTick, onAudio, onCancel}) {
+function recordSpeech({onReady, onTick, onAudio, onCancel, device}) {
   const pcm = new DataView(new ArrayBuffer(16000 * 2 * 8));
   let bytes = 0, seconds = 8, ended = false;
   let ctx, stream, node, tick, timeout;
@@ -52,7 +52,9 @@ function recordSpeech({onReady, onTick, onAudio, onCancel}) {
       if (ended) return;
       await ctx.audioWorklet.addModule("/mic.js");
       if (ended) return;
-      stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false});
+      const audio = {channelCount: 1};
+      if (device) audio.deviceId = {exact:device};
+      stream = await navigator.mediaDevices.getUserMedia({audio, video:false});
       if (ended) {
         stream.getTracks().forEach(track => track.stop());
         return;
