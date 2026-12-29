@@ -69,9 +69,12 @@ WITHDRAW = re.compile(
 )
 
 
+CLAUSE_BREAK = re.compile(r"[，,。；;、]")
+
+
 def withdrawn(raw):
     # Inspect every clause before normalization can strip a restriction.
-    return any(WITHDRAW.fullmatch(c.strip()) for c in re.split(r"[，,。；;]", raw))
+    return any(WITHDRAW.fullmatch(c.strip()) for c in CLAUSE_BREAK.split(raw))
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -197,12 +200,17 @@ def keep_clause(text):
     return BOUNDARY.match(line) or KEEP_END.fullmatch(line) or DENIED_EDIT.search(line)
 
 
+# A property without its owner (e.g. 颜色) is not a distinct object.
+# This vocabulary limits automatic merging, not free-form conversation.
+ELEMENT = r"(?:标题|按钮|输入框|搜索框|列表|菜单|导航|图标)"
+
+
 def protected_subject(line):
     """Require a named object. '别改成绿色' by itself supplies none."""
     line = re.sub(r"^(?:我|请|先|就|再|暂时|现在|也|同时|另外|顺便|还是)*", "", line)
     # A pronoun, connector or colour value cannot establish that the
     # protected object differs from the one being changed. Unknowns ask.
-    name = rf"({OTHER_PROPERTY}|标题|按钮|输入框|文字|搜索框|列表|菜单|前端|后端|导航|间距|边框|文案|图标)"
+    name = rf"({OTHER_PROPERTY}|{ELEMENT}|文字|前端|后端|间距|边框|文案)"
     forms = (
         rf"(?:{NEGATOR})(?:把|将){name}(?:{EDIT}|改|动).*",
         rf"(?:保留|保持|别动|别改|不要动|不要改|不改|不要调整|禁止调整){name}",
@@ -225,11 +233,11 @@ def ground_mixed_edit(changes, denied, delta):
     change = re.split(verb, positive, maxsplit=1)
     if len(change) == 2:
         subject, value = change
-        if not subject or not re.fullmatch(FIELD, subject) or not re.fullmatch(FIELD, value):
+        if not re.fullmatch(ELEMENT, subject) or not re.fullmatch(FIELD, value):
             return False
     else:
         verb = r"加|增加|新增|添加"
-        addition = re.fullmatch(rf"(?:再|另外|同时)?(?:{verb})({FIELD})", positive)
+        addition = re.fullmatch(rf"(?:再|另外|同时)?(?:{verb})({ELEMENT})", positive)
         if not addition:
             return False
         subject, value = "", addition[1]
@@ -267,7 +275,7 @@ def spoken_limit(raw, old):
         target = bound_subject(old, bounds[0])
     # Only strip independent restrictions. A withdrawal or a constraint
     # about this same bound must never disappear during normalization.
-    parts = re.split("[，,；;。]", raw)
+    parts = CLAUSE_BREAK.split(raw)
     while len(parts) > 1 and SEPARATE.fullmatch(parts[-1].strip()):
         if target and target in parts[-1]:
             return raw
@@ -690,7 +698,7 @@ def resolve(content, turns, previous, scope):
         return waiting, waiting["question"]
     bound = upper_bound(interpreted, old)
     if (bound == old and not old["question"] and UPPER.fullmatch(interpreted)
-            and not any(keep_clause(c) and c not in old["non_goals"] for c in re.split("[，,。；;]", raw))):
+            and not any(keep_clause(c) and c not in old["non_goals"] for c in CLAUSE_BREAK.split(raw))):
         return None, "这个上限已经记下，请查看屏幕上的下一步提示。"
     color = re.sub("^那(?=还是)", "", conversational(raw))
     corrected = bound or color_patch(color, old)
@@ -710,7 +718,7 @@ def resolve(content, turns, previous, scope):
     if re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        clauses = [line for c in re.split(r"[，,。；;]", raw) if (line := statement(c))]
+        clauses = [line for c in CLAUSE_BREAK.split(raw) if (line := statement(c))]
         denied = [c for c in clauses if keep_clause(c)]
         changes = [c for c in clauses if not keep_clause(c)]
         if denied and not changes and (kind == "限制" or BOUNDARY.match(denied[0])):
@@ -820,7 +828,7 @@ def resolve(content, turns, previous, scope):
         constraints = append(constraints, delta["non_goals"])
     # Even if the model extracts just the new behavior, retain separately
     # spoken restrictions in the same turn.
-    for clause in re.split(r"[，,。；;]", raw):
+    for clause in CLAUSE_BREAK.split(raw):
         if keep_clause(clause) and clause not in constraints:
             constraints = append(constraints, clause)
     spec["non_goals"] = append(prior, constraints) or DEFAULT

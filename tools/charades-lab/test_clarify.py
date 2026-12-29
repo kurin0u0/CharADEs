@@ -792,6 +792,20 @@ class Intent(unittest.TestCase):
         self.assertEqual(unclear["behavior"], old["behavior"])
         self.assertTrue(unclear["question"])
 
+    def test_mixed_clause_separator_and_target_are_both_explicit(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("不要改标题、把按钮改成绿色", "把按钮改成绿色、不要改标题"):
+            amended, _ = self.patch(raw, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertEqual(amended["behavior"], "按钮改成绿色")
+            self.assertIn("不要改标题", amended["non_goals"])
+            self.assertNotIn("按钮", amended["non_goals"])
+        for clause in ("但是改成绿色", "把这里改成绿色", "颜色改成绿色", "这个改成绿色",
+                       "添加这个", "把那个颜色改成绿色", "把它改成绿色"):
+            with self.subTest(clause=clause):
+                blocked, _ = self.patch("按钮别动，" + clause, old, 行为=clause, 验收="显示绿色")
+                self.assertEqual(blocked["behavior"], old["behavior"])
+                self.assertTrue(blocked["question"])
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))
