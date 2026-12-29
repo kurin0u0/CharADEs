@@ -160,16 +160,28 @@ finally:
 async function check(p, url, decoder) {
   p.setDefaultTimeout(15000);
   const actions = [], confirmations = [], errors = [];
-  let preview = "", dropped = false;
+  let preview = "", dropped = false, receipt = null;
+  // Sample transient states while Playwright is holding each request.
+  const step = req => p.evaluate(method => {
+    const panel = document.getElementById("delivery");
+    return [method, panel.hidden ? "hidden" : panel.dataset.state];
+  }, req.method());
   p.on("pageerror", error => errors.push(error.message));
   await p.route("**/*", async route => {
     const req = route.request();
     if (req.url().startsWith(url)) {
+      if (receipt && req.url() === url + "state") {
+        // Fail the first reconciliation read too. The operator must be able
+        // to recheck the same task without producing a second write.
+        receipt.push(await step(req));
+        if (receipt.length === 2 && dropped) return route.abort();
+      }
       if (req.url() === url + "action") actions.push(req.postDataJSON().action);
       if (req.url() === url + "realtime/confirm") {
         const {action} = req.postDataJSON();
         confirmations.push(action);
-        if (action === "commit") {
+        if (action === "commit") receipt = [await step(req)];
+        if (discover && action === "commit") {
           // Lose the receipt after Git succeeds. Recovery must read /state,
           // never repeat the action or fall back to the button endpoint.
           const res = await route.fetch({maxRedirects:0});
@@ -212,6 +224,17 @@ async function check(p, url, decoder) {
   await p.evaluate(() => { fixture.mode = "play"; });
   const el = id => p.locator("#" + id);
   const see = (id, hasText) => el(id).filter({hasText}).waitFor();
+  const delivery = status => p.locator('#delivery[data-state="' + status + '"]').waitFor();
+  async function jump(button, target, keyboard) {
+    if (keyboard) await el(button).press("Enter");
+    else await el(button).click();
+    await p.waitForFunction(id => {
+      const node = document.getElementById(id);
+      const {left,width,top} = node.getBoundingClientRect();
+      return document.activeElement === node && top >= 0 && top+12 < innerHeight &&
+        node.contains(document.elementFromPoint(left + width/2, top+12));
+    }, target);
+  }
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
@@ -281,11 +304,13 @@ async function check(p, url, decoder) {
     assert.equal(data.revision, before.revision);
     assert(data.proof && data.proof === events[0].proof);
     const res = await req.response();
-    if (action === "commit") {
+    if (discover && action === "commit") {
       assert(!res && dropped);
     } else {
       assert.equal(res.status(), 200);
-      assert(!JSON.stringify(await res.json()).includes(data.proof));
+      const snapshot = await res.json();
+      assert(!JSON.stringify(snapshot).includes(data.proof));
+      if (action === "commit") assert.equal(snapshot.phase,"COMMITTED");
       if (discover) {
         const expected = action === "approve" ? "已开始编码。" : "正在准备预览。";
         await p.waitForFunction(s => spoken.at(-1)[0] === s,expected);
@@ -299,6 +324,8 @@ async function check(p, url, decoder) {
   assert.equal(await el("rtHandsFree").isChecked(),false);
   const start = await state();
   assert.equal(start.phase,"IDLE");
+  assert.equal(await el("delivery").count(),1,"missing persistent delivery status");
+  assert(!await el("previewJump").isVisible());
   assert.deepEqual(start.selected,[]);
   const files = ["api/index.mjs","src/view.jsx"].map(file => discover ? file : "apps/shop/" + file);
   const routeRow = method => p.locator("#routeList li").filter({hasText:method + " /api/limit"});
@@ -404,13 +431,26 @@ async function check(p, url, decoder) {
   for (const file of files) {
     assert(fs.readFileSync(path.join(candidate.worktree,file)).equals(fs.readFileSync(path.join(start.repo,file))));
   }
-  await authorize("run","确认运行");
   const live = p.frameLocator("#live");
-  async function interact(limit) {
+  let frame;
+  async function runAndInteract(limit) {
+    assert(!await el("previewJump").isVisible());
+    await el("rtEnd").focus();
+    await Promise.all([
+      authorize("run","确认运行"),
+      p.waitForFunction(() => document.getElementById("delivery").dataset.state === "preparing" &&
+        !document.getElementById("previewJump").getClientRects().length),
+    ]);
+    await delivery("ready");
     await live.locator('input[maxlength="' + limit + '"]').waitFor();
     const initial = await state();
     assert.equal(initial.dev_url,preview);
     assert.equal(initial.phase,"PREVIEW_ALIGN");
+    assert.equal(await p.evaluate(() => document.activeElement.id),"rtEnd");
+    await see("previewJump",new RegExp("查看第\\s*" + initial.iteration + "\\s*版"));
+    frame ??= await el("live").elementHandle();
+    await jump("previewJump","outcome",initial.iteration === 1);
+    assert(await frame.evaluate(node => node === document.getElementById("live")));
     if (discover) {
       assert.deepEqual(initial.discovery.observed,[]);
       await routeRow("GET").filter({hasText:"未观测"}).waitFor();
@@ -432,7 +472,8 @@ async function check(p, url, decoder) {
     }
     return initial;
   }
-  let running = await interact(12);
+  if (discover) await p.setViewportSize({width:390,height:844});
+  let running = await runAndInteract(12);
   if (discover) {
     await say("改成十四个字符");
     await see("spec","最多十四个字符");
@@ -443,8 +484,7 @@ async function check(p, url, decoder) {
     const waiting = await state();
     assert.equal(waiting.phase,"AWAITING_RUN");
     assert.equal(await live.getByRole("textbox").getAttribute("maxlength"),"12");
-    await authorize("run","确认运行");
-    const updated = await interact(14);
+    const updated = await runAndInteract(14);
     assert.equal(updated.iteration,2);
     assert.equal(updated.worktree,running.worktree);
     assert.equal(updated.branch,running.branch);
@@ -466,7 +506,21 @@ async function check(p, url, decoder) {
     assert.deepEqual((await state()).discovery,before);
   }
   await authorize("commit","确认提交", discover ? rootFetch : undefined);
-  await el("sha").waitFor();
+  const expected = [["POST","sending"],["GET","checking"]];
+  if (discover) {
+    await delivery("unknown");
+    assert.deepEqual(receipt,expected);
+    assert(!await el("sha").isVisible());
+    assert(!await el("commit").isVisible() || await el("commit").isDisabled());
+    assert(!await el("previewJump").isVisible());
+    assert(!(await el("delivery").innerText()).includes("已提交到本地任务分支"));
+    assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
+    expected.push(["GET","checking"]);
+    await el("receiptCheck").click();
+  }
+  await delivery("committed");
+  assert.deepEqual(receipt,expected);
+  receipt = null;
   const final = await state();
   assert.equal(final.phase,"COMMITTED");
   assert.equal(git("rev-parse",running.branch),final.commit);
@@ -476,16 +530,33 @@ async function check(p, url, decoder) {
   assert.equal(git("rev-parse","HEAD"),start.base);
   assert.equal(git("status","--porcelain"),"");
   if (discover) assert.deepEqual(final.discovery.observed,[]);
-  assert.deepEqual(actions,discover ? ["locate","clarify","clarify"] : ["locate","clarify"]);
-  assert.deepEqual(confirmations,discover ? ["approve","run","approve","run","commit"] : ["approve","run","commit"]);
+  async function checkResult() {
+    await delivery("committed");
+    const status = await el("delivery").innerText();
+    for (const label of ["已提交到本地任务分支",final.branch,final.commit.slice(0,10),"预览与收音已结束"]) {
+      assert(status.includes(label),label);
+    }
+    assert(!status.includes(running.worktree));
+    assert.equal(await el("sha").innerText(),final.commit);
+    assert.equal(await el("live").count(),0);
+    assert(!await el("previewJump").isVisible());
+    assert(!await el("commit").isVisible());
+  }
+  await checkResult();
+  await jump("diffJump","changes",discover);
   if (discover) {
     const cues = await p.evaluate(() => spoken.map(([text]) => text));
     assert.equal(cues.filter(line => line === "请看屏幕，稍后复述。").length,5);
     assert(!cues.some(line => /确认|提交|[0-9]/.test(line)));
     assert.equal(cues.at(-1),"请看屏幕，稍后复述。");
   }
-  assert.deepEqual(errors,[]);
   assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
+  await p.reload();
+  await checkResult();
+  assert.deepEqual(await p.evaluate(() => [fixture.calls,spoken.length]),[0,0]);
+  assert.deepEqual(actions,discover ? ["locate","clarify","clarify"] : ["locate","clarify"]);
+  assert.deepEqual(confirmations,discover ? ["approve","run","approve","run","commit"] : ["approve","run","commit"]);
+  assert.deepEqual(errors,[]);
 }
 
 (async () => {
@@ -501,7 +572,8 @@ async function check(p, url, decoder) {
     browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
     await check(await browser.newPage(),url,server.stdin);
     if (discover) console.log("PASS discovered project, GET/POST evidence, voice revision and observation reset");
-    console.log("PASS hands-free location, clarification, echo and wrong-code rejection, candidate, API and lost commit receipt");
+    console.log("PASS hands-free location, clarification, echo and wrong-code rejection, candidate, API, preview and Diff navigation");
+    console.log("PASS voice commit, read-only verification and reload" + (discover ? " after lost receipt and failed GET" : ""));
   } finally {
     server.stdin.end();
     server.kill("SIGINT");

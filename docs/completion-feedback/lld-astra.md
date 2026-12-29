@@ -14,4 +14,8 @@
 4. 发现已切换任务时清除旧提示，不能将别的任务归为本次成功。只接受可验证的更新状态。旧读请求按代次作废。页面重载不保留内存上下文，只报告服务端当前任务的状态，不复原动作或批准方式。无可靠证据时用本机 Git 人工核对。
 5. 断线时关闭本页采集，保留任务目录，禁用写操作，提供显式只读重查。未知结果不自动 reset、discard 或提交。服务进程重启后无法用本页身份恢复时按[交付计划](../05-delivery/completion-feedback-astra.md)核对。
 
+## 实现定位
+
+`renderVoiceControls` 在 `realtime.sync` 后调用 `showDelivery`。同一状态不重复改写提示，`previewReady` 在点击时再次确认当前 iframe。`write` 使用原请求体，`checkCommit` 与「重新核对」共用禁用缓存的 `readSnapshot`。`validCommit` 检查完整的非零 SHA、有效版本和本地任务信息，拒绝仍有提交动作、预览运行或出错的终态。未知态不重置任务，刷新不会恢复原批准上下文。
+
 不新增服务端锁、事务、持久化、权限、错误码或会话标识。Git 最终一致性仍由 [Task.commit](../../tools/charades-lab/project_git.py) 保证。

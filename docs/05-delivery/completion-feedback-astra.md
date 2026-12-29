@@ -9,6 +9,10 @@
 3. 测试项目使用可信、干净、无远端的副本，核对源 HEAD、依赖、启动依据和前后端关联。本机回环启动，使用 `--discover-stack --realtime local --stream-notes --hands-free`，浏览器保持关麦。确认初始状态和空选区后通知 Owner。
 4. 只做本机交付，无公网部署、数据库操作、系统权限修改或 GitHub 设置变更。语音和澄清在本机，Owner 批准编码才把允许共享的选区与 Spec 交给已有 Codex 订阅。
 
+## 实现与部署批次
+
+[契约 #50](https://github.com/kurin0u0/CharADEs/pull/50) 合入 `00b26c8`，[主干检查通过](https://github.com/kurin0u0/CharADEs/actions/runs/52502446331)。[实现单 #51](https://github.com/kurin0u0/CharADEs/issues/51) 覆盖同页定位、提交反馈和断线恢复。批准运行后，等待「查看第 1 版」出现再试用。完成时对照短 SHA 和 Git。若显示「尚未确认提交」，保留工作区，点「重新核对」只会读取状态。详见[自动化证据](../completion-feedback/tdd-astra.md)。合入后的版本、环境和真人结果在实际核验后补录。
+
 ## 真人验收
 
 | 检查点 | 体验者 | 验收记录 |

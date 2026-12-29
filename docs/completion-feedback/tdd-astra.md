@@ -19,3 +19,10 @@ node hands_free_check.cjs
 node vite_flow_check.cjs --joint
 python3 -B -m unittest -q test_hands_free test_project_git test_project_http
 ```
+
+## 实现单 #51 的本机结果
+
+- Red。在契约基线 `00b26c8` 上，两个新增 Chrome 用例分别因缺少常驻状态栏和核对控件失败。
+- Green。上面三条 Node 命令通过。`hands_free_check.cjs` 两种模式验证桌面与 390 px 窄屏、主动导航、焦点、复用 iframe、模拟语音批准、单次 Git 提交和刷新。发现模式在实际提交后丢掉响应，再阻断第一次 GET。手动恢复只有一次 GET，音轨已关闭。
+- `vite_flow_check.cjs --joint` 验证按钮提交和新任务清空。额外的隔离页面模拟旧版本、无 SHA、跨分支、同版本冲突、HTTP 200 业务失败、POST 与 GET 挂起以及迟到的旧轮询。七次独立点击只出现七次写请求。
+- `vite_flow_check.cjs` 的默认与 `--stack` 路径、`project_check.cjs`、`iteration_check.cjs` 通过。Git、Chrome 与预览使用真实进程。自动化中的音频、识别及模型替身不计入 F5。
