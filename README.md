@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 从预览到提交（Astra）
+
+React/Vite 预览准备好后，点页面底部的「查看第 1 版」就能到交互区。提交成功后这里会显示本地分支、短 SHA 和「查看累计 Diff」。如果断线，先保留工作区，点「重新核对」只查结果。详见[试用步骤](docs/05-delivery/m1-runbook-astra.md)与[验收记录](docs/05-delivery/completion-feedback-astra.md)。
+
 ## 2026-12-29 · M2 第一项交付约定（Astra）
 
 [预览入口与提交反馈](docs/completion-feedback/spec-astra.md)先确定交互稿、故障处理、任务分工和[本机验收安排](docs/05-delivery/completion-feedback-astra.md)。契约阶段没有改变应用行为。

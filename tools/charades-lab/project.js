@@ -41,6 +41,7 @@ let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
 let pollTimer, unlock = 0;
 let replacing = false, lastDiff = "";
+let receipt = null;
 const visual = setupVisual({
   onChange(message) {
     warning = message;
@@ -152,17 +153,74 @@ function showCard(s) {
 
 // Only the separate loopback origin supplied by this session can run scripts.
 function liveAddress(s) {
-  if (!s.vite || !s.iteration || s.dev_pending || typeof s.dev_url !== "string") return "";
+  if (!s.vite || !Number.isSafeInteger(s.iteration) || s.iteration <= 0 || s.dev_pending || typeof s.dev_url !== "string") return "";
   const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/[a-f0-9]{32}\/$/.exec(s.dev_url);
   if (!match || Number(match[1]) > 65535) return "";
   const url = new URL(s.dev_url);
   return url.port !== location.port && url.origin !== location.origin && url.href === s.dev_url ? url.href : "";
 }
 
+function previewReady(s) {
+  return !offline && !busy && !receipt && s.phase === "PREVIEW_ALIGN" &&
+    !!liveAddress(s) && $("live")?.src === s.dev_url;
+}
+
+function validCommit(s) {
+  return s.phase === "COMMITTED" && Number.isSafeInteger(s.revision) && s.revision > 0 &&
+    Number.isSafeInteger(s.iteration) && s.iteration > 0 &&
+    typeof s.branch === "string" && !!s.branch && typeof s.worktree === "string" && !!s.worktree &&
+    !s.dev_url && !s.dev_pending && !s.error && !s.actions.includes("commit") &&
+    typeof s.commit === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s.commit) && !/^0+$/.test(s.commit);
+}
+
+function delivery(kind, title = "", detail = "") {
+  const panel = $("delivery");
+  panel.hidden = !kind;
+  panel.dataset.state = kind;
+  // Ignore unchanged renders from voice activity and polling.
+  if ($("deliveryTitle").textContent !== title) $("deliveryTitle").textContent = title;
+  if ($("deliveryDetail").textContent !== detail) $("deliveryDetail").textContent = detail;
+  $("receiptCheck").hidden = kind !== "unknown";
+  $("receiptCheck").disabled = busy;
+  $("previewJump").hidden = kind !== "ready";
+  $("diffJump").hidden = kind !== "committed" || !state.diff;
+  if (kind === "ready") {
+    const text = "查看第 " + state.iteration + " 版";
+    if ($("previewJump").textContent !== text) $("previewJump").textContent = text;
+  }
+}
+
+function showDelivery(s) {
+  if (receipt) {
+    if (receipt.stage === "sending") return delivery("sending", "正在提交到本地任务分支…");
+    if (receipt.stage === "checking") return delivery("checking", "正在核对提交结果…", "只读取当前任务，不会再次提交。");
+    return delivery("unknown", "尚未确认提交，请保留工作区",
+      "请勿重复提交。在任务目录用 git log -1 --format=\"%h %p\" 核对最新提交和父提交，或重新核对本机状态。");
+  }
+  if (offline) return delivery("");
+  if (validCommit(s)) {
+    const stopped = !realtime.active && !dialogue.active && !recorder && !pendingMic;
+    return delivery("committed", "已提交到本地任务分支 · " + s.commit.slice(0,10),
+      (stopped ? "预览与收音已结束" : "预览已结束，正在关闭收音") + " · " + s.branch);
+  }
+  if (s.phase === "FAILED") return delivery("failed", "本轮未完成，请保留现场核对", "请查看上方的错误提示。");
+  if (s.phase === "RUNNING_PREVIEW") return delivery("preparing", "正在准备本机预览…", "就绪后可在本页查看。");
+  if (previewReady(s)) return delivery("ready", "第 " + s.iteration + " 版预览已就绪", "在本页试用，满意后再确认提交。");
+  delivery("");
+}
+
+function jump(id) {
+  const target = $(id);
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:"start"});
+}
+$("previewJump").onclick = () => { if (previewReady(state)) jump("outcome"); };
+$("diffJump").onclick = () => { if (validCommit(state) && state.diff) jump("changes"); };
+
 function showLive(s) {
   const address = liveAddress(s);
   const current = $("live");
-  $("stage").hidden = !address;
+  $("stage").hidden = !address || offline;
   $("runtime").hidden = false;
   $("narrow").hidden = !address;
   $("entry").textContent = s.stack ? "React / Vite + API" : "React / Vite";
@@ -301,7 +359,7 @@ function render() {
   const s = state;
   $("notice").hidden = !(s?.error || warning);
   $("message").textContent = warning || s?.error || "";
-  $("refresh").hidden = !offline;
+  $("refresh").hidden = !offline || !!receipt;
   if (!s) return;
   const allowed = id => s.actions.includes(id);
   const listening = s.phase === "LISTENING";
@@ -310,7 +368,8 @@ function render() {
   const frozen = !settling && s.phase === "FAILED" && !s.actions.length;
   $("workspace").hidden = false;
   renderDiscovery(s);
-  $("title").textContent = settling ? "正在确认任务状态…" : frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
+  $("title").textContent = receipt ? (receipt.stage === "unknown" ? "提交结果待核对。" : "正在确认提交…") :
+    settling ? "正在确认任务状态…" : frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
     s.iteration && s.phase === "IDLE" ? "还想调整哪里？" : titles[s.phase];
   $("revision").textContent = "rev " + s.revision;
   const step = s.phase === "COMMITTED" ? 4 : s.phase === "PREVIEW_ALIGN" ? 3 :
@@ -355,6 +414,7 @@ function render() {
   $("note").textContent = note + (s.vite && allowed("approve") ? approvalNote : "") +
     (allowed("resume") ? "返回上版会放弃未应用的反馈。" : "") +
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
+  if (receipt) $("note").textContent = "核对提交期间请保留工作区，无需重复操作。";
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
   $("draft").textContent = s.visual ? "仅用文字生成 Spec" : "生成 Spec";
@@ -369,10 +429,11 @@ function renderVoiceControls() {
   const allowed = id => s.actions.includes(id);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
   realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
+  showDelivery(s);
   $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED" && !(s.stream_notes && s.transcript));
   visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
   for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","undo","discard","reset"]) {
-    const show = id === "finish" ? recording : allowed(id) &&
+    const show = id === "finish" ? recording : !receipt && allowed(id) &&
       (id !== "listen" || (!missingSide && !realtime.active)) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
@@ -383,8 +444,10 @@ function renderVoiceControls() {
 }
 
 function accept(next) {
+  if ((state && next.revision < state.revision) ||
+      (next.phase === "COMMITTED" && !validCommit(next)) ||
+      (next.commit && next.phase !== "COMMITTED")) throw new Error("无法核对当前版本。");
   const newCandidate = next.phase === "AWAITING_RUN" && state?.revision !== next.revision;
-  const newVersion = state && next.iteration > state.iteration && next.phase === "PREVIEW_ALIGN";
   if (!state) {
     if (next.vite) {
       $("vite").hidden = false;
@@ -424,7 +487,6 @@ function accept(next) {
     $("candidateTitle").focus({preventScroll: true});
     $("candidateTitle").scrollIntoView({block: "start"});
   }
-  if (newVersion) $("title").scrollIntoView({block: "start"});
 }
 
 class Conflict extends Error {}
@@ -437,6 +499,10 @@ async function request(path, options = {}) {
   return obj;
 }
 
+function readSnapshot() {
+  return request("/state", {signal:AbortSignal.timeout(5000), cache:"no-store", redirect:"error"});
+}
+
 function poll() {
   clearTimeout(pollTimer);
   if (busy || offline) return;
@@ -446,9 +512,10 @@ function poll() {
 }
 
 async function refresh(checkLive = false) {
+  if (receipt) return;
   const id = ++reading;
   try {
-    const value = await request("/state");
+    const value = await readSnapshot();
     if (id !== reading) return;
     if (checkLive && dialogue.posting) return poll();
     if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url || value.visual !== state.visual ||
@@ -470,8 +537,55 @@ async function refresh(checkLive = false) {
   if (id === reading) poll();
 }
 
+// The POST can finish after the browser loses its response. Never retry it or
+// infer the outcome from a timeout. Only a fresh snapshot may end this check.
+async function checkCommit() {
+  const original = receipt.origin;
+  const id = ++reading;
+  receipt.stage = "checking";
+  render();
+  try {
+    const next = await readSnapshot();
+    if (id !== reading) throw new Error("状态已更新");
+    const matches = ["repo","base","branch","worktree","iteration","voice_scope"].every(k => next[k] === original[k]);
+    if (matches && next.revision === original.revision + 1 &&
+        (validCommit(next) || (next.phase === "FAILED" && !next.commit))) {
+      receipt = null;
+      warning = "";
+      accept(next);
+      return next.phase === "COMMITTED";
+    }
+    if (next.repo === original.repo && next.base === original.base && next.revision > original.revision &&
+        next.phase === "IDLE" && !next.branch && !next.commit) {
+      receipt = null;
+      warning = "任务已切换。请在原工作区核对上次提交。";
+      accept(next);
+      return false;
+    }
+  } catch {
+    // A failed read gives us no information about the outcome of the write.
+  }
+  receipt = {origin:original, stage:"unknown"};
+  offline = true;
+  releaseTake();
+  render();
+  return false;
+}
+
+$("receiptCheck").onclick = async () => {
+  if (busy || receipt?.stage !== "unknown") return;
+  busy = true;
+  try {
+    await checkCommit();
+  } finally {
+    busy = false;
+    render();
+    poll();
+  }
+};
+
 async function write(action, extra = {}, voice = null) {
-  if (busy || offline || !state || (replacing && action !== "select")) return false;
+  if (busy || offline || receipt || !state || (replacing && action !== "select")) return false;
   if (voice && (document.hidden || voice.revision !== state.revision || !state.hands_free)) return false;
   const permission = action === "visual" ? "draft" : action;
   if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
@@ -483,9 +597,20 @@ async function write(action, extra = {}, voice = null) {
   warning = "";
   ++reading;
   clearTimeout(pollTimer);
+  if (action === "commit") receipt = {origin:state, stage:"sending"};
   render();
   try {
     const revision = state.revision;
+    if (action === "commit") {
+      const body = voice ? {action,...voice} : {action,revision};
+      try {
+        await request(voice ? "/realtime/confirm" : "/action", {method:"POST", redirect:"error",
+          signal:AbortSignal.timeout(12000), body:JSON.stringify(body), headers:{"Content-Type":"application/json"}});
+      } catch {
+        // A missing receipt still requires the same read-only verification.
+      }
+      return await checkCommit();
+    }
     let value;
     if (voice) {
       value = await request("/realtime/confirm", {method:"POST", redirect:"error",

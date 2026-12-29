@@ -149,6 +149,89 @@ finally:
     lab.close()
 `;
 
+// Exercise recovery in a separate page. No request here may mutate the live task.
+async function checkReceipts(browser, url, preview) {
+  const page = await browser.newPage({locale:"zh-CN"});
+  const start = {...preview, dev_url:"", actions:["commit"]};
+  const done = {...start, revision:start.revision+1, phase:"COMMITTED", commit:"a".repeat(40), actions:["reset"]};
+  const failures = [], posts = [];
+  let next = start, after, hang = false, reads = 0, holdRead;
+  page.on("pageerror", e => failures.push(e.message));
+  await page.route(url + "state", route => {
+    reads++;
+    if (holdRead) {
+      holdRead(route);
+      holdRead = null;
+      return;
+    }
+    if (next === null) return; // client must end the wait
+    return route.fulfill({json:next});
+  });
+  await page.route(url + "action", route => {
+    posts.push(route.request().postDataJSON().action);
+    next = after;
+    if (!hang) return route.fulfill({json:done}); // even a plausible POST is not final
+  });
+  const status = name => page.locator('#delivery[data-state="' + name + '"]').waitFor({timeout:22000});
+  try {
+    await page.goto(url);
+    await page.locator("#commit").waitFor();
+    assert.equal(await page.locator("#delivery").count(),1,"missing receipt and recovery controls");
+    for (const [result,expected] of [
+      [start,"unknown"],
+      [{...done, commit:""},"unknown"],
+      [{...done, branch:"other-task"},"unknown"],
+      [{...done, revision:start.revision},"unknown"],
+      [{...done, phase:"FAILED", commit:"", actions:[], error:"提交结果不确定"},"failed"],
+      [null,"unknown"],
+    ]) {
+      next = start;
+      after = result;
+      hang = result === null;
+      await page.reload();
+      const count = posts.length;
+      await page.locator("#commit").click();
+      await status(expected);
+      assert.equal(posts.length,count+1);
+      assert.equal(await page.locator("#sha").isVisible(),false);
+      assert.doesNotMatch(await page.locator("#title").innerText(),/已提交/);
+      assert.equal(await page.locator("#commit").isEnabled() && await page.locator("#commit").isVisible(),false);
+      if (expected === "unknown") {
+        const previous = reads;
+        next = done;
+        await page.locator("#receiptCheck").click();
+        await status("committed");
+        assert.equal(reads,previous+1);
+        assert.equal(posts.length,count+1);
+        assert.match(await page.locator("#delivery").innerText(),/aaaaaaaaaa/);
+      }
+    }
+    // A poll started before the write must not replace the verified result.
+    // An invalid address triggers polling but must not offer a jump.
+    next = {...start, dev_url:"invalid"};
+    after = done;
+    hang = false;
+    await page.reload();
+    await page.locator("#commit").waitFor();
+    assert(!await page.locator("#previewJump").isVisible());
+    const old = await new Promise((resolve, reject) => {
+      const limit = setTimeout(() => reject(Error("no preview poll")), 6000);
+      holdRead = route => { clearTimeout(limit); resolve(route); };
+    });
+    await page.locator("#commit").click();
+    await status("committed");
+    const consumed = page.waitForEvent("requestfinished", req => req === old.request());
+    await old.fulfill({json:start});
+    await consumed;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#delivery").getAttribute("data-state"),"committed");
+    assert.deepEqual(posts,Array(7).fill("commit"));
+    assert.deepEqual(failures,[]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(page, url, repo) {
   page.setDefaultTimeout(20000);
   const git = (...args) => execFileSync("git", ["-C", repo, ...args], {encoding:"utf8"}).trim();
@@ -258,6 +341,7 @@ async function check(page, url, repo) {
     return result;
   }
   const first = await publish(originals, null, 1);
+  if (joint) await checkReceipts(page.context().browser(), url, first);
   assert.equal(first.iteration, 1);
   assert.equal(first.preview, "");
   assert.match(first.dev_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/$/);
@@ -378,6 +462,10 @@ async function check(page, url, repo) {
   await click("commit");
   await field("sha").waitFor();
   const head = await field("sha").innerText();
+  assert.match(await field("delivery").innerText(), /已提交到本地任务分支/);
+  assert((await field("delivery").innerText()).includes(head.slice(0,10)));
+  await click("diffJump");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"changes");
   assert.equal((await read()).dev_url, "");
   assert.equal(await field("live").count(), 0);
   assert.equal(git("rev-parse", first.branch), head);
@@ -387,6 +475,10 @@ async function check(page, url, repo) {
   assert.equal(git("rev-parse", "HEAD"), base);
   assert.equal(git("status", "--porcelain"), "");
   assert.deepEqual(fs.readdirSync(path.dirname(first.worktree)), [path.basename(first.worktree)]);
+  await click("reset");
+  await field("sha").waitFor({state:"hidden"});
+  assert(!await field("delivery").isVisible());
+  assert(!(await field("delivery").textContent()).includes(head.slice(0,10)));
   const socket = net.connect(Number(new URL(first.dev_url).port), "127.0.0.1");
   try { await assert.rejects(once(socket, "connect"), {code:"ECONNREFUSED"}); }
   finally { socket.destroy(); }

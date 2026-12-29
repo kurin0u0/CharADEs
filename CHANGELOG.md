@@ -18,6 +18,7 @@
 ## 2026-12-29 · 预览入口与提交反馈 · Astra
 
 - 新增 [M2.1 契约](docs/completion-feedback/spec-astra.md)、交互设计、交付分工、部署和回退计划（#50，节点 `completion-feedback`）
+- 新增当前版预览入口、本地提交反馈和断线后的只读核对，覆盖按钮及语音路径（#52，节点 `completion-feedback`）
 
 ## 2026-12-29 · M1 交付记录 · Astra
 

@@ -1,4 +1,26 @@
 .project-preview { color: #1e3a8a; font-weight: 700; background: #dbeafe; border-radius: 6px; padding: 4px 10px }
+#delivery {
+  --signal: #13594c;
+  position: sticky; z-index: 5; bottom: 10px; margin: 16px 0 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 14px;
+  padding: 12px 16px; border: 1px solid #a9beb0; border-left: 5px solid var(--signal);
+  background: var(--card); box-shadow: 0 5px 22px #223d331c; border-radius: 9px;
+}
+#delivery:is([data-state="unknown"],[data-state="failed"]) { --signal: #82420f; background: #fff7e4; border-color: #bb7b40 }
+#delivery [role="status"] { min-width: 0; overflow-wrap: anywhere }
+#deliveryTitle { display: block; color: var(--signal); font-size: 1.04rem }
+#deliveryDetail { display: block; color: #414b44; font-size: .88rem; line-height: 1.45 }
+#delivery button { flex: none; padding: 8px 15px; border-radius: 6px; background: var(--signal); color: white; font-weight: 600 }
+#delivery button:hover { filter: brightness(.86) }
+#delivery[data-state="committed"] { background: #eff9f1 }
+html:has(#delivery:not([hidden])) { scroll-padding-bottom: 115px }
+#outcome, #changes { scroll-margin-top: 112px }
+:is(#outcome,#changes):focus-visible { outline: 2px solid #13594c; outline-offset: 4px }
+@media (max-width: 570px) {
+  #delivery { padding: 10px; bottom: 5px; flex-wrap: wrap }
+  #delivery button { font-size: .94rem; min-height: 44px; flex-grow: 1 }
+  html:has(#delivery:not([hidden])) { scroll-padding-bottom: 190px }
+}
 #workspace { align-items: start; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: clamp(20px, 3.5vw, 46px) }
 .project-head { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 18px }
 #repo { font-size: 19px; overflow-wrap: anywhere }
