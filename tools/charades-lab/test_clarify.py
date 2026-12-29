@@ -5,7 +5,8 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from clarify import ASK_LIMIT, LABELS, dialogue_payload, resolve, upper_bound
+from clarify import ASK_LIMIT, LABELS, clarify, dialogue_payload, resolve, upper_bound
+from local_spec import DraftTurn
 from realtime import Room
 from test_project_http import ProjectHTTPFixture
 
@@ -308,6 +309,52 @@ class Intent(unittest.TestCase):
             self.assertEqual(parsed["acceptance"], "看到工作台")
             guessed, _ = self.patch(raw, title, kind="追问")
             self.assertEqual(guessed["behavior"], "标题改为工作台")
+
+    def test_mixed_requirements_accumulate_constraints(self):
+        old = dict(CARD, behavior="按钮蓝色", acceptance="看到蓝色按钮")
+        new, _ = self.patch("按钮改为绿色，保留字号", old, 行为="按钮改为绿色", 验收="看到绿色按钮", 限制="保留字号")
+        self.assertEqual(new["non_goals"], "不改布局；保留字号")
+        self.assertIn("绿色", new["behavior"])
+        implicit, _ = self.patch("按钮改为绿色，保留字号", old, 行为="按钮改为绿色", 验收="看到绿色按钮")
+        self.assertEqual(implicit["non_goals"], new["non_goals"])
+        more, _ = self.patch("再加搜索框，别动接口", new, "补充", 行为="搜索框", 验收="看见搜索框", 限制="别动接口")
+        self.assertEqual(more["non_goals"], "不改布局；保留字号；别动接口")
+        self.assertIn("绿色", more["behavior"])
+        self.assertIn("搜索框", more["behavior"])
+
+    def test_batch_answers_then_corrects_atomically(self):
+        waiting = dict(CARD, behavior="", acceptance="", question="备注" + ASK_LIMIT)
+        original = waiting.copy()
+        turn, inputs = DraftTurn(1), []
+
+        def run(t, data):
+            inputs.append(json.loads(data)["messages"][-1]["content"])
+            t.usage = {"input_tokens": 10, "output_tokens": 3}
+            result = dict.fromkeys(LABELS, "")
+            result["类型"] = "咨询" if inputs[-1].endswith("谢谢") else "修改"
+            yield json.dumps(result)
+
+        spec, _, usage = clarify(run, ["十个字符", "改成十二个", "谢谢"], waiting, "app.py", turn)
+        self.assertEqual(spec["behavior"], "备注最多十二个字符")
+        self.assertFalse(spec["question"])
+        self.assertEqual(len(inputs), 3)
+        self.assertIn("备注最多十个字符", inputs[1])
+        self.assertEqual(usage, {"input_tokens": 30, "output_tokens": 9})
+
+        other = dict(waiting, behavior="任务名称最多十个字符", acceptance="核对任务名称最多十个字符")
+        changed, _, _ = clarify(run, ["十个字符", "改成十二个"], other, "app.py", turn)
+        self.assertEqual(changed["behavior"], "任务名称最多十个字符；备注最多十二个字符")
+        self.assertFalse(changed["question"])
+
+        def fail(t, data):
+            if "十二" in json.loads(data)["messages"][-1]["content"]:
+                yield "null"
+            else:
+                yield from run(t, data)
+
+        with self.assertRaises(ValueError):
+            clarify(fail, ["十个字符", "改成十二个"], waiting, "app.py", turn)
+        self.assertEqual(waiting, original)
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))

@@ -5,6 +5,7 @@ import re
 
 from local_spec import card_payload, validate_notes
 from project_model import FIELDS, _card
+from provider import Cancelled
 from serve import unique_fields
 
 LABELS = ("类型", "目标", "行为", "限制", "验收", "回答")
@@ -311,7 +312,8 @@ def resolve(content, turns, previous, scope):
     delta = {
         k: result[label].strip() for k, label in zip(FIELDS, LABELS[1:], strict=True)
     }
-    raw = "。".join(turns).strip().rstrip("。")
+    (utterance,) = turns
+    raw = utterance.strip().rstrip("。")
     question, queue = split_limits(old["question"])
     missing_limit = (
         LIMIT.search(raw) and not COUNT.search(raw)
@@ -413,7 +415,18 @@ def resolve(content, turns, previous, scope):
         revision = revise_clauses(raw, old, delta)
         if revision:
             spec, ask = revision, revision["question"]
-    spec["non_goals"] = spec["non_goals"] or DEFAULT
+    # A mixed utterance may change a behavior and add a separate constraint.
+    # Model fields are deltas, never authority to erase prior restrictions.
+    prior = old["non_goals"] if old["non_goals"] != DEFAULT else ""
+    constraints = spec["non_goals"] if spec["non_goals"] != DEFAULT else ""
+    if delta["non_goals"] and re.search("保持|保留|不改|不要|禁止|不动|别动|不变", raw):
+        constraints = append(constraints, delta["non_goals"])
+    # Even if the model extracts just the new behavior, retain separately
+    # spoken restrictions in the same turn.
+    for clause in re.split(r"[，,。；;]", raw):
+        if BOUNDARY.match(clause) and clause not in constraints:
+            constraints = append(constraints, clause)
+    spec["non_goals"] = append(prior, constraints) or DEFAULT
     if not ask and not all(spec[k] for k in FIELDS[:4]):
         ask = "想改成什么样，怎样判断改好了？"
     if previous and not ask and all(old[k] == spec[k] for k in FIELDS[:4]):
@@ -427,6 +440,37 @@ def clarify(stream, turns, previous, scope, turn):
     validate_notes(turns)
     if previous:
         _card(previous, scope)
-    data = dialogue_payload(turns, previous)
-    spec, answer = resolve("".join(stream(turn, data)), turns, previous, scope)
-    return spec, answer, turn.usage
+    # One batch is one atomic project revision. Parse each utterance against
+    # the preceding card and publish only after the last one has succeeded.
+    updated = None
+    last_limit = ""
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    for text in turns:
+        if turn.cancelled.is_set():
+            raise Cancelled()
+        context = updated or previous
+        data = dialogue_payload([text], context)
+        turn.usage = None
+        content = "".join(stream(turn, data))
+        # An immediate correction in this batch refers to the short answer
+        # just given. Never carry this inference into a later request.
+        question = context["question"] if context else ""
+        raw = text.strip().rstrip("。")
+        if (last_limit and not question and UPPER.fullmatch(raw)
+                and raw.startswith(("改为", "改成", "换成", "调整为"))):
+            raw = last_limit + raw
+        spec, answer = resolve(content, [raw], context, scope)
+        last_limit = ""
+        if spec is not None:
+            first, _ = split_limits(question)
+            if first.endswith(ASK_LIMIT) and not spec["question"]:
+                last_limit = first.removesuffix(ASK_LIMIT)
+            elif (change := FIELD_CHANGE.fullmatch(raw)) and UPPER.fullmatch(change["edit"]):
+                last_limit = change["name"]
+            updated = spec
+        if usage is not None and turn.usage is not None:
+            for key in usage:
+                usage[key] += turn.usage[key]
+        else:
+            usage = None
+    return updated, answer, usage
