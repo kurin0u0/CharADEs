@@ -53,7 +53,9 @@
 #rtLevel { width: min(26vw, 180px); height: 24px }
 #rtDb { width: 9ch; font-variant-numeric: tabular-nums }
 #rtHint { flex: 1; min-width: 150px; line-height: 1.5 }
-#rtHeard:not(:empty)::before { content: "你说　"; font-weight: 600; color: var(--accent) }
+#rtOriginal[hidden] + #rtHeard:not(:empty)::before { content: "你说　"; font-weight: 600; color: var(--accent) }
+#rtOriginal, #rtResult:not(:empty) { margin-right: .75em; color: var(--accent) }
+#rtDetail:not(:empty) { margin-right: .6em; color: var(--ink); white-space: pre-wrap }
 #rtPanel[data-status=speaking] #rtStatus::before { background: #078559; box-shadow: 0 0 0 4px #07855921 }
 #rtPanel #rtSubmit { color: white; background: var(--accent) }
 #rtPanel #rtRetry:not([hidden]) + #rtSubmit[hidden] { display: inline-block !important; visibility: hidden }

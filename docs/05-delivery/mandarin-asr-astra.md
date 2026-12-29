@@ -10,6 +10,10 @@
 | 4 本机部署 | Astra 从干净合并树归档，锁定依赖离线安装，核对本机模型和原有开关。使用新副本，保留 #48 | 工具版本、启动结果、测试范围及异常留在 #55。仅绑定回环，不改公网、数据库、权限或订阅设置 |
 | 5 真人退出条件 | Owner 自愿在独立副本确认自然说话体验和三次授权。Astra 分开记录通过、失败和未测 | 仅留脱敏汇总。父需求等待真人验收，不把旧试验或合成通过补记成真人成绩 |
 
+## 交付记录
+
+契约 [#58](https://github.com/kurin0u0/CharADEs/pull/58) 已合入 `318d83e`。实现单 [#59](https://github.com/kurin0u0/CharADEs/issues/59) 及[配对结果](../mandarin-asr/evaluation-astra.md) 对应本机试用。审阅、复查和 CI 以 PR 最终提交为准。部署结果及单独的 M5 在 #55 留痕。回退基线为 `318d83e`。
+
 ## 启动和停止
 
 按[工具 README](../../tools/charades-lab/README.md)准备可信项目，以 `--discover-stack --realtime local --stream-notes --hands-free` 启动。权限默认关闭，未批准不向编码订阅发送源码。试用前核对选区、输入设备和语音确认状态。没有付费 API 或云端回退。

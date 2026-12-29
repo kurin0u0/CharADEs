@@ -545,6 +545,324 @@ class Intent(unittest.TestCase):
             self.assertTrue(reply["question"])
             self.assertEqual(reply["acceptance"], check)
 
+    def test_natural_answer_keeps_the_question_subject_and_raw_evidence(self):
+        q, _ = self.patch("那个，给订单备注加个字数限制吧", 行为="备注最多五个字", 验收="五个字")
+        self.assertEqual(q["question"], "订单备注" + ASK_LIMIT)
+        self.assertFalse(q["behavior"])
+        raw = "嗯，我想的是十二个字就行"
+        payload = json.loads(dialogue_payload([raw], q))["messages"][-1]["content"]
+        self.assertIn("目标：", payload)
+        self.assertIn(raw, payload)
+        self.assertNotIn("app.py", payload)
+        for text in (raw, "嗯那个十二个字就行", "我说的是十二个字", "我想改成十二个字吧",
+                     "订单备注长度限制在十二个字以内", "十二个紫符", "十二个字福", "十二个字服", "就按十二个走",
+                     "我觉得啊，就先定在十二个字符吧", "订单备注呢就给它限制在十二个字吧",
+                     "最多不要超过十二个字", "十二个字以内", "上限是十二个吧"):
+            with self.subTest(text=text):
+                spec, _ = self.patch(text, q, "追问", 目标="换目标", 行为="猜", 限制="不超过42个字", 验收="猜")
+                self.assertEqual(spec["behavior"], "订单备注最多十二个字符")
+                self.assertIn(spec["behavior"], spec["acceptance"])
+                self.assertEqual(spec["goal"], q["goal"])
+                self.assertNotIn("42", str(spec))
+                self.assertFalse(spec["question"])
+                self.assertIsNone(self.patch("嗯，还是十二个字吧", spec)[0])
+        changed, _ = self.patch("我刚说错了，改成15个吧，字号别动", spec)
+        self.assertEqual(changed["behavior"], "订单备注最多15个字符")
+        self.assertIn("字号别动", changed["non_goals"])
+        self.assertNotIn("十二", str(changed))
+        more, _ = self.patch("十个字吧，超过就显示红色提示，保留输入", q)
+        self.assertIn("超过就显示红色提示", more["acceptance"])
+        self.assertIn("保留输入", str(more))
+
+    def test_no_guess_on_uncertain_speech_even_if_the_model_confidently_edits(self):
+        q, _ = self.patch("给订单备注加个长度限制")
+        ready, _ = self.patch("十个字", q)
+        for raw in ("按十二个字或十五个字吧", "不是十二个字", "十二个岁", "十二个字节",
+                    "十到十五个字", "差不多十五个字", "至少十五个", "十二三个字", "十一二个",
+                    "先别改成十五个", "先别改纯十五个", "十五个是不是太多了", "十二个字吗？",
+                    "我刚说错了该纯实无盾吧", "十五个字，或更多", "不要改为十五个",
+                    "先改到15个字还是12个好", "十五个字，超过十二个就截掉", "十五个字左右", "十二个字，或者别改", "十二个字，别改成十个字",
+                    "换成三秒", "十二个字，超长时保留收入", "一百零十个字", "先别改了"):
+            for old in (q, ready):
+                with self.subTest(raw=raw, old=old["question"]):
+                    new, _ = self.patch(raw, old, "补充", 行为="订单备注最多15个字符", 验收="验证15个字符")
+                    for key in ("goal", "behavior", "acceptance", "non_goals"):
+                        self.assertEqual((new or old)[key], old[key])
+                    self.assertTrue(new is None or new["question"])
+        unknown, _ = self.patch("给订单备注加个长数限制", 行为="强行补五个字", 验收="五个字")
+        self.assertTrue(unknown["question"])
+        self.assertNotIn("五个字", str(unknown))
+        # A similar sound outside the length context has no numeric meaning here.
+        title, _ = self.patch("标题改成十二个字福", 行为="标题改成十二个字福", 验收="看到十二个字福")
+        self.assertIn("字福", title["behavior"])
+
+    def test_subject_and_value_in_one_sentence_do_not_depend_on_model_guesses(self):
+        for raw in ("订单备注长度限制在十二个字以内", "给订单备注加个长度限制，十二个字就行"):
+            new, _ = self.patch(raw, 行为="标题最多五个字", 验收="验收五个字")
+            self.assertEqual(new["behavior"], "订单备注最多十二个字符")
+            self.assertFalse(new["question"])
+            self.assertNotIn("五个字", str(new))
+            changed, _ = self.patch("改成十五个字吧", new)
+            self.assertNotIn("十二", str(changed))
+        for raw in ("订单备注长度限制在十二还是十五个字", "给订单备注加个长度限制，差不多十二个字",
+                    "订单备注长度限制在十二个字节"):
+            pending, _ = self.patch(raw, 行为="标题最多五个字", 验收="验收五个字")
+            self.assertTrue(pending["question"])
+            self.assertFalse(pending["behavior"])
+
+    def test_oral_answer_in_batch_does_not_fill_the_unseen_second_question(self):
+        def stream(_, payload):
+            yield json.dumps(dict.fromkeys(LABELS, "补充"))
+
+        waiting = dict(CARD, behavior="", acceptance="", question="备注" + ASK_LIMIT + "随后确认标题的上限。")
+        changed, _, _ = clarify(stream, ["嗯十二个字就行", "我说错了，改为十五个吧"],
+                                waiting, "app.py", DraftTurn(1))
+        self.assertEqual(changed["behavior"], "备注最多十五个字符")
+        self.assertEqual(changed["question"], "标题" + ASK_LIMIT)
+        self.assertEqual(changed["non_goals"], "不改布局")
+        fresh, _ = self.patch("就按九个走", changed)
+        self.assertIn("标题最多九个字符", fresh["behavior"])
+
+    def test_oral_context_for_other_elements(self):
+        color = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        blocked, _ = self.patch("按钮别改成绿色", color, 行为="按钮绿色", 验收="按钮绿色")
+        self.assertEqual((blocked or color)["behavior"], color["behavior"])
+        changed, _ = self.patch("嗯，那还是用蓝色吧", color, 行为="按钮绿色")
+        self.assertEqual(changed["behavior"], "按钮蓝色")
+        mixed, _ = self.patch("把那个按钮改成蓝色，字号别动", color, 行为="按钮蓝色", 验收="按钮显示蓝色")
+        self.assertIn("字号别动", mixed["non_goals"])
+        self.assertIn("不改布局", mixed["non_goals"])
+        place = dict(color, question="按钮要放在哪里？")
+        for raw, proposed, ok in (("我想让它在右上角就好", "右上角", True),
+                                  ("放到列表下方吧", "列表下方", True),
+                                  ("左上角还是右下角", "右下角", False),
+                                  ("右上角吧", "右下角", False),
+                                  ("右上角吧", "搜索框右上角", False),
+                                  ("别放在右上角", "右上角", False)):
+            updated, _ = self.patch(raw, place, "补充", 行为="按钮放在" + proposed, 验收="按钮在" + proposed)
+            if ok:
+                self.assertFalse(updated["question"])
+                self.assertIn(proposed, updated["acceptance"])
+                self.assertIn("红色", updated["behavior"])
+            else:
+                self.assertEqual(updated, place)
+
+    def test_mixed_denial_is_scoped_to_its_own_clause(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("把按钮改成绿色，标题不要改成首页", "标题别改成首页，把按钮改成绿色"):
+            spec, _ = self.patch(text, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertIn("绿色", spec["behavior"])
+            self.assertIn("首页", spec["non_goals"])
+            self.assertIn("不改布局", spec["non_goals"])
+        refused, _ = self.patch("按钮别改成绿色，保留布局", old, 行为="按钮绿色", 验收="按钮绿色")
+        self.assertEqual((refused or old)["behavior"], old["behavior"])
+
+    def test_location_answers_keep_options_open_and_containers_intact(self):
+        old = dict(CARD, goal="按钮", behavior="按钮放在左上角", acceptance="按钮在左上角",
+                   question="按钮要放在哪里？")
+        for raw in ("右上角或者保持原样", "右上角还是原处", "要不放在右上角",
+                    "就放在右上角的菜单里吧", "放在右上角第二个菜单旁边吧"):
+            kept, _ = self.patch(raw, old, "补充", 行为="按钮放在右上角", 验收="按钮在右上角")
+            self.assertEqual(kept, old)
+        placed, _ = self.patch("就放在右上角的菜单里吧", old, "补充",
+                               行为="按钮放在右上角的菜单里", 验收="按钮在右上角的菜单里")
+        self.assertFalse(placed["question"])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("右上角的菜单里", placed[key])
+            self.assertNotIn("左上角", placed[key])
+
+    def test_retracted_speech_never_overrides_a_pending_or_existing_limit(self):
+        pending, _ = self.patch("给订单备注加个长度限制")
+        ready, _ = self.patch("十个字", pending)
+        for prior in (pending, ready):
+            for raw in ("算了别改", "改成十五个，先别改", "改成十五个，先不要改", "十五个字，不改了",
+                        "先别改", "改成十五个，不想改了", "还是算了", "改成十五个，别改上限"):
+                with self.subTest(raw=raw):
+                    held, _ = self.patch(raw, prior, 行为="订单备注最多十五个字符", 验收="十五个字")
+                    self.assertEqual((held or prior)["behavior"], prior["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮放在左上角", acceptance="按钮在左上角",
+                   question="按钮要放在哪里？")
+        for raw in ("不想放在右上角", "不能放在右上角", "不用放在右上角", "别放在右上角"):
+            kept, _ = self.patch(raw, old, 行为="按钮在右上角", 验收="按钮在右上角")
+            self.assertEqual(kept, old)
+
+    def test_every_clause_can_cancel_or_deny_a_change(self):
+        waiting, _ = self.patch("给备注加个长度限制")
+        ready, _ = self.patch("十个字", waiting)
+        for prior in (waiting, ready):
+            for rejection in ("先别改", "我还是不改了", "算了", "不要改", "先别改了吧", "先别动", "暂时不要动了", "就先别调整了"):
+                for raw in ("改成十五个，" + rejection + "，布局不变",
+                            rejection + "，改成十五个，布局不变"):
+                    with self.subTest(raw=raw):
+                        result, _ = self.patch(raw, prior, 行为="备注最多十五个字符", 验收="十五个字")
+                        self.assertEqual((result or prior)["behavior"], prior["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for denial in ("布局不要调整", "不用增加说明", "不要新增任务", "不能添加按钮",
+                       "暂时不要把标题设为首页", "现在不想调整", "先别把标题改成首页"):
+            blocked, _ = self.patch("按钮别改成绿色，" + denial, old, 行为="按钮绿色", 验收="按钮绿色")
+            self.assertEqual((blocked or old)["behavior"], old["behavior"])
+        fake, _ = self.patch("按钮别改成绿色，标题改成首页", old, 行为="按钮改成绿色", 验收="看到绿色")
+        self.assertEqual((fake or old)["behavior"], old["behavior"])
+
+    def test_constraints_obligations_and_same_value_on_different_elements(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("禁止添加按钮", "布局不要调整"):
+            restricted, _ = self.patch(text, old, "限制", 限制=text)
+            self.assertEqual(restricted["behavior"], old["behavior"])
+            self.assertIn(text, restricted["non_goals"])
+            self.assertIn(old["non_goals"], restricted["non_goals"])
+        for text in ("不能不把按钮改成绿色", "不得不把按钮改成绿色，字号别动"):
+            changed, _ = self.patch(text, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertIn("绿色", changed["behavior"])
+            self.assertNotIn("绿色", changed["non_goals"])
+            if "字号" in text:
+                self.assertIn("字号别动", changed["non_goals"])
+        for denial in ("标题不要改成绿色", "不要把标题改成绿色"):
+            raw = "把按钮改成绿色，" + denial
+            changed, _ = self.patch(raw, old, 目标="把标题改成绿色", 行为="按钮改成绿色", 验收="按钮显示绿色", 限制=denial)
+            self.assertNotIn("标题", changed["goal"])
+            self.assertIn("绿色", changed["behavior"])
+            self.assertIn(denial, changed["non_goals"])
+            wrong, _ = self.patch(raw, old, 行为="按钮和标题改成绿色", 验收="按钮和标题都显示绿色")
+            self.assertEqual((wrong or old)["behavior"], old["behavior"])
+
+    def test_extra_model_edits_are_not_authorized_by_an_unrelated_clause(self):
+        question, _ = self.patch("给备注加个长度限制")
+        ready, _ = self.patch("十个字", question)
+        for old in (question, ready):
+            for refusal in ("暂不调整", "我先别动", "无需调整", "我暂时不改了", "我不改", "先不要动"):
+                raw = "改成十五个，" + refusal + "，布局不变"
+                with self.subTest(raw=raw):
+                    changed, _ = self.patch(raw, old, 行为="备注最多十五个字符", 验收="十五个字符")
+                    self.assertEqual((changed or old)["behavior"], old["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("按钮别改成绿色了，标题改成首页", "别改成绿色吧，标题改成首页",
+                    "别改成绿也别改成蓝，标题改成首页", "按钮不改成绿色，布局不调整",
+                    "布局不要调整，标题改成首页"):
+            with self.subTest(raw=raw):
+                changed, _ = self.patch(raw, old, 行为="按钮绿色、标题首页、调整布局", 验收="标题首页")
+                self.assertEqual((changed or old)["behavior"], old["behavior"])
+
+    def test_every_separate_restriction_blocks_a_spurious_change(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for lead in ("不能不把", "不得不把", "把"):
+            for keep in ("字号别动", "保留字号", "不要调整字号", "字号不变", "不要改字号"):
+                raw = lead + "按钮改成绿色，" + keep
+                with self.subTest(raw=raw):
+                    wrong, _ = self.patch(raw, old, 行为="按钮改成绿色，字号改成20", 验收="按钮显示绿色，字号为20")
+                    self.assertEqual((wrong or old)["behavior"], old["behavior"])
+                    true, _ = self.patch(raw, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+                    self.assertEqual(true["behavior"], "按钮改成绿色")
+                    self.assertIn(keep, true["non_goals"])
+
+    def test_unidentified_or_overlapping_denials_keep_the_old_behavior(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw, topic in (("按钮改成绿色，别改成绿色", "按钮"),
+                           ("按钮颜色改成绿色，按钮不要改成绿色", "按钮颜色"),
+                           ("按钮改成绿色，按钮颜色别改", "按钮"),
+                           ("按钮改成绿色，先不要改成绿色", "按钮"),
+                           ("不对按钮改成绿色", "按钮"), ("不对布局调整", "布局")):
+            with self.subTest(raw=raw):
+                result, _ = self.patch(raw, old, 行为=topic + "绿色", 验收="显示绿色")
+                self.assertEqual((result or old)["behavior"], old["behavior"])
+
+    def test_restriction_cannot_inject_an_unspoken_model_goal_or_constraint(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        changed, _ = self.patch("禁止添加按钮", old, "限制", 目标="连带修改", 行为="按钮改成绿色",
+                                验收="按钮绿色", 限制="不改布局；删除搜索")
+        self.assertEqual(changed, dict(old, non_goals="不改布局；禁止添加按钮"))
+
+    def test_mixed_changes_need_an_explicit_subject_and_independent_protection(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("改成绿色，按钮别改", "按钮别动，改成绿色", "改成绿色，标题别改",
+                     "按钮改成绿色，但是别改", "按钮改成绿色，这个别动",
+                     "按钮改成绿色，不要改绿色", "按钮改成绿色，原样别动",
+                     "按钮改成绿色，颜色别动"):
+            for kind in ("修改", "限制"):
+                with self.subTest(text=text, kind=kind):
+                    result, _ = self.patch(text, old, kind, 行为="按钮改成绿色" if "按钮改成" in text else "改成绿色",
+                                           验收="显示绿色")
+                    self.assertEqual(result["behavior"], old["behavior"])
+                    self.assertTrue(result["question"])
+        for text in ("不能不把按钮改成绿色", "把按钮改成绿色，标题不要改成绿色"):
+            changed, _ = self.patch(text, old, "限制", 行为="按钮改成绿色", 验收="显示绿色")
+            self.assertEqual(changed["behavior"], "按钮改成绿色")
+            self.assertNotIn("按钮改成绿色", changed["non_goals"])
+        unclear, _ = self.patch("把按钮改成绿色，字号别动", old, "限制", 限制="字号别动")
+        self.assertEqual(unclear["behavior"], old["behavior"])
+        self.assertTrue(unclear["question"])
+
+    def test_mixed_clause_separator_and_target_are_both_explicit(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("不要改标题、把按钮改成绿色", "把按钮改成绿色、不要改标题",
+                    "不要改标题、按钮改成绿色", "按钮改成绿色、不要改标题"):
+            amended, _ = self.patch(raw, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertEqual(amended["behavior"], "按钮改成绿色")
+            self.assertIn("不要改标题", amended["non_goals"])
+            self.assertNotIn("按钮", amended["non_goals"])
+        for clause in ("但是改成绿色", "把这里改成绿色", "颜色改成绿色", "这个改成绿色",
+                       "添加这个", "把那个颜色改成绿色", "把它改成绿色"):
+            with self.subTest(clause=clause):
+                blocked, _ = self.patch("按钮别动，" + clause, old, 行为=clause, 验收="显示绿色")
+                self.assertEqual(blocked["behavior"], old["behavior"])
+                self.assertTrue(blocked["question"])
+
+    def test_enumerations_preserve_the_whole_constraint_and_are_not_withdrawals(self):
+        old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符",
+                   non_goals="不要改标题")
+        for keep in ("不要改标题、按钮", "标题、按钮别动", "标题别改、别动", "不要改、不要动标题"):
+            with self.subTest(keep=keep):
+                changed, _ = self.patch(keep, old, "限制", 限制=keep)
+                self.assertEqual(changed["behavior"], old["behavior"])
+                self.assertFalse(changed["question"])
+                self.assertIn(keep, changed["non_goals"])
+        same, _ = self.patch("最多10个字符，不要改标题、按钮", old, "限制")
+        self.assertIn("不要改标题、按钮", same["non_goals"])
+        self.assertEqual(same["behavior"], old["behavior"])
+        for raw in ("改成十五个、先别改", "先别动、改成十五个"):
+            held, _ = self.patch(raw, old, 行为="十五个字", 验收="十五个字")
+            self.assertEqual((held or old)["behavior"], old["behavior"])
+
+    def test_withdrawal_never_depends_on_where_the_edit_verb_was(self):
+        old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符")
+        for prefix in ("改成十五个字，超过就提示", "十五个字", "改成十五个，保留字号"):
+            for stop in ("算了", "先别改", "别动", "还是不改了"):
+                with self.subTest(prefix=prefix, stop=stop):
+                    result, _ = self.patch(prefix + "、" + stop, old, 行为="十五个字", 验收="十五个字")
+                    self.assertIsNone(result)
+        for stop in ("保留标题、算了", "先别动、算了", "算了、不改了", "保留标题、还是不改了",
+                     "先别改、保留标题", "不要动了、标题别改", "保留标题、那就不修改了吧"):
+            with self.subTest(stop=stop):
+                self.assertIsNone(self.patch(stop, old, "限制", 限制=stop)[0])
+
+    def test_listed_objects_share_their_negation(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for raw in ("不要把标题、按钮改成绿色", "不要将标题、按钮改成绿色", "禁止把标题、列表、按钮改成绿色",
+                    "不要改标题、不要把列表、按钮改成绿色", "不要改标题、禁止把列表、按钮改成绿色"):
+            for kind in ("修改", "限制"):
+                with self.subTest(raw=raw, kind=kind):
+                    held, _ = self.patch(raw, old, kind, 行为="按钮改成绿色", 验收="按钮显示绿色")
+                    self.assertEqual(held["behavior"], old["behavior"])
+                    self.assertTrue(held["question"] or raw in held["non_goals"])
+
+    def test_constraint_identity_is_not_substring_matching(self):
+        for prior, keep in (("不要改按钮颜色", "不要改按钮"), ("不要改按钮", "不要改按钮颜色")):
+            old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符",
+                       non_goals=prior)
+            for count in ("10", "20"):
+                with self.subTest(count=count, prior=prior):
+                    raw = f"最多{count}个字符，{keep}"
+                    changed, _ = self.patch(raw, old, "限制")
+                    self.assertEqual(changed["non_goals"].split("；"), [prior, keep])
+                    self.assertIn(count + "个字符", changed["behavior"])
+                    self.assertIsNone(self.patch(raw, changed, "限制")[0])
+
+        raw = "不要改按钮颜色，不要改按钮"
+        both, _ = self.patch(raw, CARD, "限制", 限制=raw)
+        self.assertEqual(both["non_goals"], "不改布局；不要改按钮颜色；不要改按钮")
+        kept, _ = self.patch("取消不要改按钮的限制", both, "限制")
+        self.assertEqual(kept["non_goals"], "不改布局；不要改按钮颜色")
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

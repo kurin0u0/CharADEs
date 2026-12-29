@@ -20,13 +20,18 @@ try:
     f.act("select", file=APP)
     phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个",
-                    "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议"])
+                    "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
+                    "改成二十个", "改成十八个", "标题改成十二个字"])
     question = "任务名称最多几个字符？"
     def model(*args, **kwargs):
         raise AssertionError("Unexpected dialogue or manual draft")
     def clarify(notes, previous, scope, turn):
         assert scope == APP and f.lab.task is None and not f.query.called
         text, = notes
+        if text == "标题改成十二个字":
+            return dict(reversed(list(previous.items()))), "没有匹配的字段。", None
+        if text == "改成二十个":
+            raise ValueError("synthetic model failure")
         if previous is None:
             assert text == "限制新增任务名称的长度"
             card = dict(scope=scope, goal=text, behavior="", non_goals="不改布局",
@@ -43,6 +48,11 @@ try:
         elif text == "改成十六个":
             assert previous["behavior"] == "最多14个字符"
             limit = 16
+        elif text == "改成十八个":
+            if previous["behavior"] == "最多18个字符":
+                return None, "无需重复修改。", None
+            assert previous["behavior"] == "最多16个字符"
+            limit = 18
         elif text == "十个字符":
             assert previous["question"] == question
             limit = 10
@@ -51,7 +61,7 @@ try:
             limit = 12
         behavior = f"最多{limit}个字符"
         return dict(previous, behavior=behavior, acceptance=f"拒绝{limit+1}个字符",
-                    question=""), behavior, None
+                    question=""), "已订正。" if limit == 12 else behavior, None
     model.draft = model
     model.clarify = clarify
     with ProjectServer(f.lab, lambda pcm: next(phrases), model,
@@ -88,7 +98,10 @@ async function test(p, url) {
         queued();
         await hold;
       }
-      if (actions.length === 7) return route.abort();
+      if (actions.length === 7) {
+        await route.fetch(); // Server wrote a card. Only the acknowledgement was lost.
+        return route.abort();
+      }
     }
     return route.continue();
   });
@@ -119,6 +132,11 @@ async function test(p, url) {
   await p.goto(url);
   const field = id => p.locator("#"+id);
   const see = (id, hasText) => field(id).filter({hasText}).waitFor();
+  const pair = async (raw, label) => {
+    assert.equal(await field("rtOriginal").isVisible(), !!label);
+    assert.equal(await field("rtResult").textContent(), label);
+    assert.equal(await field("rtHeard").textContent(), raw);
+  };
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
@@ -143,6 +161,8 @@ async function test(p, url) {
   await say();
   await see("question","任务名称最多几个字符");
   await p.waitForFunction(() => window.spoken.some(text => text.includes("最多几个字符")));
+  await pair("限制新增任务名称的长度","待补充");
+  await see("rtReply","任务名称最多几个字符");
   assert(!(await state()).actions.includes("approve"));
   // A speaker transient crosses the onset threshold but is not a new turn.
   await p.evaluate(() => {
@@ -158,16 +178,23 @@ async function test(p, url) {
   await say();
   await see("spec","最多10个字符");
   await field("approve:enabled").waitFor();
+  await pair("十个字符","本机理解");
+  await see("rtReply","最多10个字符");
   assert(await p.evaluate(() => window.stopped.some(text => text.includes("最多几个字符"))));
   const first = await state();
   assert.equal(first.spec.question,"");
   assert.equal(first.worktree,"");
   await say();
   await see("rtReply","建议标出输入上限");
+  await pair("你觉得呢","未更新");
   assert.deepEqual((await state()).spec,first.spec);
   await say();
   await see("spec","最多12个字符");
   await field("approve:enabled").waitFor();
+  await pair("改成十二个","本机理解");
+  await see("rtDetail","最多12个字符");
+  await field("rtRetry").click();
+  await pair("","");
   const updated = await state();
   assert.deepEqual(updated.previous,first.spec);
   assert.deepEqual(updated.spec,{...first.spec,behavior:"最多12个字符",acceptance:"拒绝13个字符"});
@@ -175,6 +202,7 @@ async function test(p, url) {
   for (const text of ["确认","提交","现在什么进度"]) {
     await say();
     await see("rtHeard",text);
+    await pair(text,"");
   }
   const last = await state();
   assert.equal(last.revision,updated.revision);
@@ -185,19 +213,27 @@ async function test(p, url) {
   await say();
   try {
     await started;
+    await pair("十四个字符","待处理");
     await say();
+    await pair("改成十六个","待处理");
     assert.equal(actions.length, 5);
   } finally { release(); }
   await see("spec","最多16个字符");
+  await pair("改成十六个","本机理解");
+  await see("rtReply","最多16个字符");
   assert.equal(actions.length, 6);
   await field("approve:enabled").waitFor();
   // A lost receipt must never cause another implicit model call.
   await say();
   await field("rtOrganize:enabled").waitFor();
+  await pair("改成十八个","未核实");
+  await see("spec","最多18个字符");
+  assert.equal(await field("rtDetail").textContent(),"");
   assert.equal(await field("approve").isEnabled(),false);
   assert.equal(actions.length,7);
   await field("rtEnd").click();
   await field("rtMic:enabled").waitFor();
+  await pair("","");
   for (const id of ["rtHeard","rtReply","rtCaption","rtNotes"]) {
     assert.equal(await field(id).textContent(),"");
   }
@@ -214,6 +250,7 @@ async function test(p, url) {
     await field("rtAuto").check();
     await field("rtMic:enabled").click();
     await field("rtLevel").waitFor();
+    await pair("","");
     await say();
     await p.waitForFunction(i => window.spoken.filter(line => line.includes("先试试")).length === i,n);
     await say(n === 2);
@@ -266,6 +303,21 @@ async function test(p, url) {
   await see("rtReplay","打断朗读");
   assert.equal(actions.length,11);
   await p.evaluate(() => line.onend());
+  await p.waitForFunction(() => fixture.track.enabled);
+  await say();
+  await field("rtOrganize:enabled").waitFor();
+  await pair("改成二十个","整理失败");
+  await field("rtClear").click();
+  await pair("","");
+  // Consultation preserves both the previous transcript and the card, even
+  // if the same words happened to be spoken again.
+  await say();
+  await see("rtReply","无需重复修改");
+  await pair("改成十八个","未更新");
+  await p.waitForFunction(() => fixture.track.enabled);
+  await say();
+  await see("rtReply","没有匹配的字段");
+  await pair("标题改成十二个字","未更新");
   await field("rtEnd").click();
   await field("rtMic:enabled").waitFor();
   await p.evaluate(() => line.onend());

@@ -5,6 +5,7 @@ function setupRealtime({token, request, render, write, poll}) {
   const el = id => document.getElementById(id);
   const panel = el("rtPanel"), start = el("rtStart"), end = el("rtEnd"), canvas = el("rtFrame");
   const heard = el("rtHeard"), reply = el("rtReply"), latency = el("rtLatency"), scope = el("rtScope");
+  const original = el("rtOriginal"), result = el("rtResult"), detail = el("rtDetail");
   const tts = makeDialogueSpeaker();
   const progress = makeSpokenProgress(tts);
   const mic = el("rtMic"), level = el("rtLevel"), announce = el("voiceProgress");
@@ -95,6 +96,30 @@ function setupRealtime({token, request, render, write, poll}) {
     }
   }
 
+  // Labels describe a single ordinary final, never a caption or an approval.
+  // Row identity distinguishes two utterances with exactly the same words.
+  function comparison(job, row = null, label = "", extra = "") {
+    job.displayed = row;
+    job.displayRevision = label ? state.revision : null;
+    original.hidden = !row;
+    result.textContent = label || (row ? "待处理" : "");
+    detail.textContent = extra;
+  }
+
+  function describe(job, pending) {
+    const card = state.spec;
+    if (state.phase !== "AWAITING_APPROVAL" || !card || state.transcript !== pending.text ||
+        card.scope !== state.selected.join("\n") ||
+        Object.keys(card).every(key => pending.before?.[key] === card[key])) {
+      comparison(job, pending.row, "未更新");
+      return;
+    }
+    const value = card.question || card.behavior;
+    // The regular reply often already contains the question or the behavior.
+    comparison(job, pending.row, card.question ? "待补充" : "本机理解",
+      state.clarification.includes(value) ? "" : value);
+  }
+
   function record(job, text) {
     if (job.notes.length >= 12) {
       reply.textContent = "已满 12 句，这句未加入。请先整理或清空。";
@@ -108,6 +133,7 @@ function setupRealtime({token, request, render, write, poll}) {
     rows.append(label);
     rows.scrollTop = rows.scrollHeight;
     job.notes.push({text, box, label});
+    if (job.auto) comparison(job, job.notes.at(-1));
     reply.textContent = "已记下，请继续说。";
   }
 
@@ -118,18 +144,32 @@ function setupRealtime({token, request, render, write, poll}) {
     panel.dataset.auto = String(!!job?.auto);
     el("rtLedger").hidden = !job?.notes;
     if (!job?.notes) return;
+    if (job.displayRevision != null && state.revision !== job.displayRevision) {
+      comparison(job);
+      heard.textContent = reply.textContent = "";
+    }
     const pending = job.submitting;
-    if (pending && state.revision > pending.revision && !["SPEC_DRAFTING","STOPPING"].includes(state.phase)) {
+    // write() may refresh state after losing a receipt. A poll alone can't
+    // attribute that card or its reply to this request.
+    if (pending && (!job.auto || pending.accepted) && state.revision > pending.revision &&
+        !["SPEC_DRAFTING","STOPPING"].includes(state.phase)) {
       job.submitting = null;
       const received = job.auto ? state.clarification && state.revision === pending.revision+2 :
         state.phase === "AWAITING_APPROVAL" && state.transcript === pending.text;
       if (received && !state.error) {
         for (const row of job.notes.splice(0, pending.count)) row.label.remove();
-        if (job.auto) respond(job, state.clarification);
-        else reply.textContent = "已整理，请核对 Spec。可继续口述订正。";
+        if (!job.auto) reply.textContent = "已整理，请核对 Spec。可继续口述订正。";
+        else if (job.displayed === pending.row) {
+          if (pending.row) describe(job, pending);
+          respond(job, state.clarification);
+        }
       } else if (job.auto) {
         job.held = true;
-        reply.textContent = "本轮未更新，请核对记录后重试或清空。";
+        if (job.displayed === pending.row) {
+          const failed = state.error && state.revision === pending.revision+2;
+          if (pending.row) comparison(job, pending.row, failed ? "整理失败" : "未更新");
+          reply.textContent = "请核对记录后重试或清空。";
+        }
       }
     }
     const notes = selected(job), size = Array.from(notes.join("")).length;
@@ -152,7 +192,7 @@ function setupRealtime({token, request, render, write, poll}) {
       job.hands && !state.selected.length && !job.notes.length ? state.location?.candidates?.length ?
         "查看下方候选，可说“选第一个”或“取消选择”" : "说说你的需求，我会在本机定位相关文件" :
       job.auto && !job.notes.length ? latest?.question ? "等待补充" :
-        latest ? "当前方案 · " + latest.behavior : "说说你想改什么" :
+        latest ? "请核对下方 Spec" : "说说你想改什么" :
       "已选 " + notes.length + " / " + job.notes.length + " 句 · " + size + " 字";
     if (job.auto && !job.held && !organize.disabled && !job.scheduled) {
       job.scheduled = true;
@@ -165,15 +205,21 @@ function setupRealtime({token, request, render, write, poll}) {
 
   async function submitNotes(job) {
     if (!job?.notes || !valid(job) || organize.disabled) return;
-    const notes = selected(job);
-    job.submitting = {revision:state.revision, count:job.notes.length, text:notes.join("\n")};
+    const notes = selected(job), text = notes.join("\n");
+    const row = job.displayed?.box.checked ? job.displayed : null;
+    if (job.auto && (job.displayed !== row || job.displayRevision != null)) comparison(job, row);
+    const pending = job.submitting = {revision:state.revision, count:job.notes.length, text, row,
+      before:state.spec};
     job.held = false;
-    if (!await write(draftAction(job), {notes}) && valid(job)) {
+    pending.accepted = await write(draftAction(job), {notes});
+    if (!valid(job) || job.submitting !== pending) return;
+    if (!pending.accepted) {
       job.held = true;
       job.submitting = null;
-      reply.textContent = "请核对记录和当前 Spec，未自动重试。";
-      render();
+      if (row && job.displayed === row) comparison(job, row, "未核实");
+      if (!job.auto || job.displayed === row) reply.textContent = "请核对记录和当前 Spec，未自动重试。";
     }
+    render();
   }
   organize.onclick = event => { if (event.isTrusted) submitNotes(session); };
   clear.onclick = event => {
@@ -181,6 +227,7 @@ function setupRealtime({token, request, render, write, poll}) {
     rows.replaceChildren();
     session.notes.length = 0;
     session.held = false;
+    comparison(session);
     heard.textContent = reply.textContent = "";
     render();
   };
@@ -334,6 +381,7 @@ function setupRealtime({token, request, render, write, poll}) {
     job.listening = job.over = false;
     job.overlaps = 0;
     job.note = "";
+    comparison(job);
     clearFrame();
     heard.textContent = latency.textContent = scope.textContent = "";
     reply.textContent = "已丢弃当前这句，请重新说。";
@@ -524,6 +572,7 @@ function setupRealtime({token, request, render, write, poll}) {
     rows.replaceChildren();
     el("rtCount").textContent = "";
     job.pending = job.notes = job.submitting = null;
+    comparison(job);
     message = reason;
     clearInterval(job.timer);
     clearTimeout(job.resumeTimer);
@@ -642,6 +691,7 @@ function setupRealtime({token, request, render, write, poll}) {
   async function sendTurn(job, {pcm, when, partial, ...identity}) {
     if (!valid(job)) return;
     job.last = identity.number;
+    comparison(job);
     const turn = job.turn = {...identity, abort:new AbortController()};
     const current = () => valid(job) && job.turn === turn;
     turn.timer = setTimeout(() => {
@@ -753,7 +803,8 @@ function setupRealtime({token, request, render, write, poll}) {
               latency.textContent = "首段 " + first + " ms";
             }
             reply.textContent += data.delta;
-            reply.parentElement.scrollTop = reply.parentElement.scrollHeight;
+            const box = reply.closest(".rt-text");
+            box.scrollTop = box.scrollHeight;
           } else if (data.done && first && heard.textContent) {
             complete = true;
             if (!turn.possibleEcho && Array.from(heard.textContent).length <= 500) job.note = heard.textContent;
@@ -912,6 +963,7 @@ function setupRealtime({token, request, render, write, poll}) {
           job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
           if (overlap) job.lastOverlap = now;
           if (job.hands && (!job.start || overlap)) clearChallenge(job);
+          comparison(job);
           if (!job.notes) interrupt(job);
           else if (tts.active) progress.interrupt();
           clearFrame();
