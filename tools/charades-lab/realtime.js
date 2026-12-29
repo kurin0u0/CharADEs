@@ -11,6 +11,79 @@ function setupRealtime({token, request, render, write, poll}) {
   const hint = el("rtHint"), db = el("rtDb"), submit = el("rtSubmit"), test = el("rtTest");
   const probe = el("rtProbe"), devices = el("rtDevices"), device = el("rtDevice"), source = el("rtSource");
   const retry = el("rtRetry"), read = el("rtRead");
+  const pace = el("rtPause"), live = el("rtLive"), caption = el("rtCaption");
+  function clearCaption() {
+    live.hidden = true;
+    caption.textContent = "";
+  }
+
+  // Partials share the final turn number but can never enter its event parser.
+  function startCaption(job) {
+    const number = ++job.sequence;
+    const abort = new AbortController();
+    let pending = [], size = 0, index = 0, busy = false;
+    const label = el("rtCaptionLabel");
+    live.hidden = false;
+    caption.textContent = "";
+    label.textContent = "实时字幕 · 待校对";
+    const current = () => !abort.signal.aborted && valid(job);
+    function stop() {
+      abort.abort();
+      pending = [];
+      size = 0;
+    }
+    function fail() {
+      if (!current()) return;
+      stop();
+      label.textContent = "实时字幕暂停 · 说完后仍会校对";
+    }
+    async function send() {
+      busy = true;
+      const body = new Blob(pending);
+      pending = [];
+      size = 0;
+      const timer = setTimeout(fail,3000);
+      try {
+        const data = await request("/realtime/caption", {
+          method:"POST", redirect:"error", signal:abort.signal, body,
+          headers:{"Content-Type":"application/octet-stream","X-Lab-Session":job.sid,
+            "X-Lab-Turn":String(number),"X-Lab-Chunk":String(++index)},
+        });
+        if (!current()) return;
+        if (typeof data.caption !== "string") return fail();
+        if (caption.textContent !== data.caption) {
+          caption.textContent = data.caption;
+          caption.scrollTop = caption.scrollHeight;
+        }
+      } catch { fail(); }
+      finally {
+        clearTimeout(timer);
+        busy = false;
+        if (size && current()) send();
+      }
+    }
+    return {
+      push(data) {
+        if (!current()) return;
+        size += data.byteLength;
+        if (size > 64000) return fail();
+        pending.push(data);
+        if (!busy) send();
+      },
+      finish() {
+        stop();
+        label.textContent = "本机正在校对…";
+        job.stream = null;
+        return number;
+      },
+      discard() {
+        stop();
+        job.stream = null;
+        if (index) post("cancel",{session:job.sid, turn:number}).catch(() => {});
+      },
+    };
+  }
+
   function forgetDevices() {
     devices.hidden = true;
     source.textContent = "";
@@ -77,6 +150,8 @@ function setupRealtime({token, request, render, write, poll}) {
     // Keep this grant and track, discard the current utterance and late worklet
     // messages. Never retry an HTTP request or cancel the background task.
     interrupt(job);
+    job.stream?.discard();
+    clearCaption();
     job.audio.pause(true);
     job.audio.pause(false);
     if (!valid(job)) return;
@@ -141,6 +216,8 @@ function setupRealtime({token, request, render, write, poll}) {
     clearInterval(job.timer);
     clearTimeout(job.stopProbe);
     interrupt(job);
+    job.stream?.discard();
+    clearCaption();
     job.audio?.close();
     if (!devices.hidden) source.textContent = "麦克风已关闭";
     job.video?.close();
@@ -225,8 +302,9 @@ function setupRealtime({token, request, render, write, poll}) {
   async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
+    job.last = job.stream?.finish() ?? job.last+1;
     const turn = job.turn = {
-      number:++job.last, revision:job.revision, version:job.version, abort:new AbortController(),
+      number:job.last, revision:job.revision, version:job.version, abort:new AbortController(),
     };
     const current = () => valid(job) && job.turn === turn;
     turn.timer = setTimeout(() => {
@@ -269,6 +347,7 @@ function setupRealtime({token, request, render, write, poll}) {
           const data = JSON.parse(lines.slice(0,split));
           lines = lines.slice(split+1);
           if (data.error || complete) throw Error();
+          if (!turn.transcribed) clearCaption();
           if (partial) {
             if (typeof data.partial !== "string") throw Error();
             complete = true;
@@ -314,7 +393,7 @@ function setupRealtime({token, request, render, write, poll}) {
             reply.parentElement.scrollTop = reply.parentElement.scrollHeight;
           } else if (data.done && first && heard.textContent) {
             complete = true;
-            if (!turn.possibleEcho) job.note = heard.textContent;
+            if (!turn.possibleEcho && Array.from(heard.textContent).length <= 500) job.note = heard.textContent;
             const t = data.tokens;
             if (t) latency.textContent += " · " + t.input_tokens + " 输入 / " + t.output_tokens + " 输出 token";
           } else throw Error();
@@ -334,7 +413,7 @@ function setupRealtime({token, request, render, write, poll}) {
       clearTimeout(turn.timer);
       if (job.turn === turn) {
         job.turn = null;
-        if (session === job) render();
+        if (session === job) { clearCaption(); render(); }
       }
     }
   }
@@ -350,7 +429,7 @@ function setupRealtime({token, request, render, write, poll}) {
     test.textContent = "试听本机语音";
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
-      deadline:performance.now()+300000, last:0, opening:true};
+      deadline:performance.now()+300000, last:0, sequence:0, opening:true};
     read.checked = true;
     message = "";
     rollback = null;
@@ -378,10 +457,15 @@ function setupRealtime({token, request, render, write, poll}) {
       hint.textContent = "正在等待第一帧音频…";
       let low = 0;
       const local = job.provider === "local";
-      const seconds = local ? LOCAL_TURN_SECONDS : 8;
+      const streaming = local && !!state.stream_notes && !job.probe;
+      const seconds = streaming ? STREAM_TURN_SECONDS : local ? LOCAL_TURN_SECONDS : 8;
+      const pauseMs = Number(pace.value);
+      const timing = !streaming ? "停顿约半秒自动转写" :
+        pauseMs ? "停顿 " + pauseMs/1000 + " 秒后校对" : "点「说完了」收尾";
       job.audio = openDialogueMic({
         onLost, adaptive:local, probe:job.probe,
         device:local ? device.value : "",
+        pauseMs, onChunk:streaming ? data => job.stream?.push(data) : undefined,
         onLevel(rms, duration, quietMs, rearming) {
           if (!valid(job)) return;
           const value = Math.round(20*Math.log10(rms));
@@ -397,8 +481,10 @@ function setupRealtime({token, request, render, write, poll}) {
             const elapsed = Math.min(duration/1000,seconds);
             hint.textContent = job.over ? "请先停顿，下一句将单独识别。" :
               (elapsed.toFixed(1) + " / " + seconds + " 秒 · ") +
-              (quietMs ? "正在判断停顿…" : local && elapsed >= seconds-10 ?
-                "接近上限，请停顿或点「说完了」" : "停顿约半秒自动转写");
+              (local && elapsed >= seconds-10 ? "接近上限，请点「说完了」" :
+                streaming && quietMs && pauseMs ? "等待续说 · " +
+                  Math.max(0,(pauseMs-quietMs)/1000).toFixed(1) + " 秒" :
+                !streaming && quietMs ? "正在判断停顿…" : timing);
           } else if (job.last) {
             hint.textContent = "麦克风正在听 · 可随时插话";
           } else if (low >= 30) {
@@ -428,6 +514,7 @@ function setupRealtime({token, request, render, write, poll}) {
           if (overlap) job.lastOverlap = now;
           interrupt(job);
           clearFrame();
+          if (streaming) job.stream = startCaption(job);
           job.listening = true;
           job.over = false;
           job.revision = state.revision;
@@ -470,7 +557,7 @@ function setupRealtime({token, request, render, write, poll}) {
         return;
       }
       reply.textContent = (audioOnly ? "只听语音，不看画面。" : "可以问画面里的细节。") +
-        "停顿后显示转写并朗读回答。直接插话可打断，说“先停下”停止后台任务。";
+        timing + "。直接插话可打断，说“先停下”停止后台任务。";
       render();
     } catch {
       finish(job,"开启失败，请核对预览、权限和模型服务。");
@@ -519,6 +606,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const cloud = next.realtime === "openai";
     panel.hidden = !vision && !local;
     if (panel.hidden) return;
+    el("rtPace").hidden = !next.stream_notes || !!job;
     el("rtProgress").hidden = !local;
     if (local) {
       el("rtCue").textContent = progress.sync(next, blocked() || !!job?.turn || offline);
@@ -544,7 +632,9 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtConsent").textContent = cloud ?
       "发送至 OpenAI，按 API 用量计费。包含本句音频、本句转写、可见时的一张预览帧、最近三轮问答文字、阶段和版号。共享当前标签并授权麦克风，最多 5 分钟，编码时继续采集。请取得相关人员同意，避免展示隐私或密钥。" :
       "检测只在页面内测 5 秒音量，自动关麦。只开麦不共享画面。" + (vision ? "看图对话另需共享当前标签，每句只取一张可见预览帧。" : "") +
-      "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机，每句最多 " + LOCAL_TURN_SECONDS + " 秒，超长仅转写前段。请取得相关人员同意。";
+      "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机。" +
+      (next.stream_notes ? "边说边显示临时字幕，收尾后分段校对，每轮最多 180 秒。" : "每句最多 60 秒。") +
+      "超长仅转写前段。请取得相关人员同意。";
     if (local && !next.iteration && allowed("select")) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
     }

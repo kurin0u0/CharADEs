@@ -383,3 +383,40 @@ test("TTS releases on exceptions and missing start or completion callbacks", asy
   assert.equal(timers.size,0);
   mic.close();
 });
+
+test("stream once through a thinking pause, keep the full turn and respect manual mode", async () => {
+  const packets = [];
+  const a = rig({adaptive:true,onChunk:data=>packets.push(Buffer.from(data))});
+  await a.mic.ready;
+  a.frames(60,0); a.frames(50,0.25); a.frames(75,0);
+  assert.deepEqual(a.calls,["voice"]);
+  assert.ok(packets.length>2);
+  a.frames(80,-0.25); a.frames(119,0);
+  assert.equal(a.calls.length,1);
+  a.frames(1,0);
+  assert.equal(a.calls.length,2);
+  const all = Buffer.concat(packets);
+  assert.deepEqual(all.subarray(0,a.calls[1].bytes.length),a.calls[1].bytes);
+  assert.equal(a.calls[1].bytes.length,(60+50+75+80+8)*640);
+  a.mic.close();
+  const b = rig({adaptive:true,onChunk:()=>{},pauseMs:0});
+  await b.mic.ready;
+  b.frames(20,0.2); b.frames(310,0); b.frames(30,0.2);
+  assert.deepEqual(b.calls,["voice"]);
+  b.mic.submit(); b.mic.submit();
+  assert.equal(b.calls[1].bytes.length,360*640);
+  assert.equal(b.calls.length,2);
+  b.mic.close();
+});
+
+test("streaming 180s limit includes pre-roll separately, overflow never becomes a command", async () => {
+  const a = rig({adaptive:true,onChunk:()=>{},pauseMs:5000});
+  await a.mic.ready;
+  a.frames(70,0); a.frames(9000,0.18); a.frames(249,0);
+  assert.equal(a.calls.length,1);
+  a.frames(1,0);
+  assert.equal(a.calls[1].bytes.length,5803520);
+  a.frames(9001,0.18); a.mic.submit(); a.frames(250,0);
+  assert.deepEqual(a.calls.slice(2),["voice","long"]);
+  a.mic.close();
+});

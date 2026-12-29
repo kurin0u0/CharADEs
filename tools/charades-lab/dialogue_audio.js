@@ -1,12 +1,16 @@
 "use strict";
 
-const LOCAL_TURN_SECONDS = 60;
+const LOCAL_TURN_SECONDS = 60, STREAM_TURN_SECONDS = 180;
 
 // Mono, 16 kHz. Split variable AudioWorklet messages into 20 ms RMS windows.
 // Keep a longer local pre-roll for quiet prefixes such as "不要" before a control.
-function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, adaptive = false}) {
+function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, adaptive = false,
+                      onChunk, pauseMs = 2400}) {
   const size = 320, pre = adaptive ? 60 : 10, onset = 3, tail = 8;
-  const limit = adaptive ? LOCAL_TURN_SECONDS * 50 : 400;
+  const stream = adaptive && !!onChunk;
+  const limit = stream ? STREAM_TURN_SECONDS*50 : adaptive ? LOCAL_TURN_SECONDS*50 : 400;
+  const silence = stream ? (pauseMs ? pauseMs/20 : Infinity) : 26;
+  let sent = 0;
   const pcm = new Uint8Array((pre + limit + tail) * size * 2);
   const view = new DataView(pcm.buffer);
   let pos = 0, energy = 0, loud = 0, quiet = 0, first = -1, last = 0, lastMs = 0, stopped = false;
@@ -18,7 +22,7 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, ad
   let trigger = 0.012, release = 0.008, rearm = 0;
   function reset() {
     pcm.fill(0);
-    pos = energy = loud = quiet = last = lastMs = 0;
+    sent = pos = energy = loud = quiet = last = lastMs = 0;
     first = -1;
     confirmed = overlap = false;
     voiced = 0;
@@ -85,8 +89,18 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, ad
       last = frame;
       lastMs = time;
       quiet = 0;
-    } else if (++quiet === 26) {
-      if (!confirmed) return reset();
+    } else {
+      ++quiet;
+      if (!confirmed && quiet >= 26) return reset();
+    }
+    // Stream pre-roll once, then only new windows. A slow caption request
+    // cannot stall capture or consume the final PCM buffer.
+    if (stream && confirmed && frame <= first + limit && frame - sent >= 12) {
+      onChunk(pcm.slice(sent * size * 2,pos * 2).buffer);
+      sent = frame;
+      if (stopped) return;
+    }
+    if (confirmed && quiet >= (last - first > limit ? Math.min(silence,120) : silence)) {
       // Only local ASR may recover a prefix, through a separate display-only path.
       if (last - first > limit) {
         const prefix = adaptive ? pcm.slice(0,(first + limit) * size * 2).buffer : null;

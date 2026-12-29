@@ -97,6 +97,7 @@ class ProjectLab:
         self.lock = threading.RLock()
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
+        self.stream_notes = False
         self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
         self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
@@ -214,6 +215,8 @@ class ProjectLab:
             if self.realtime:
                 live["realtime"] = self.realtime
                 if self.realtime == "local":
+                    if self.stream_notes:
+                        live["stream_notes"] = True
                     live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""

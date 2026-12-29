@@ -8,6 +8,7 @@ import time
 
 from provider import Cancelled, LabError
 from serve import unique_fields
+from streaming_asr import MAX_PCM, finalize
 from visual import encode_png
 
 SHORT_PCM = 8 * 16000 * 2
@@ -72,12 +73,16 @@ class Turn:
 class Room:
     """Own one browser grant. No decoding, model or socket I/O under the project lock."""
 
-    def __init__(self, lab, decode, model):
+    def __init__(self, lab, decode, model, *, captions=None):
         self.lab, self.decode, self.model = lab, decode, model
         self.lock = threading.RLock()
         self.timer = self.turn = self.sid = self.task = self.scope = None
         self.history = []
         self.shutdown = False
+        self.captions = captions
+        self.caption_lock = threading.Lock()
+        self.caption_number = 0
+        self.feed = None
 
     def snapshot(self, revision=None, *, audio_only=False):
         lab = self.lab
@@ -127,7 +132,8 @@ class Room:
             self.task, self.scope = task, scope
             self.sid = sid = secrets.token_hex(24)
             self.deadline = time.monotonic() + 300
-            self.last = 0
+            self.caption_number = self.last = 0
+            self.feed = None
             self.timer = threading.Timer(300, self.close, (self.sid,))
             self.timer.daemon = True
             self.timer.start()
@@ -148,6 +154,7 @@ class Room:
                 self.timer.cancel()
             active = self.turn
             self.timer = self.sid = self.task = self.scope = self.turn = None
+            self.feed = None
             self.history.clear()
         if active:
             active.cancel()
@@ -158,10 +165,48 @@ class Room:
                 return
             # Cancellation may beat the corresponding request to the server.
             self.last = max(self.last, number)
+            if number >= self.caption_number:
+                self.feed = None
             if not self.turn or self.turn.number > number:
                 return
             active, self.turn = self.turn, None
         active.cancel()
+
+    def caption(self, sid, number, index, pcm):
+        """A best-effort side channel. Final ASR and close never wait for it."""
+        if not self.captions or self.lab.realtime != "local" or not self.caption_lock.acquire(False):
+            raise LabError("字幕暂不可用。")
+        try:
+            self.invalidate()
+            with self.lock:
+                if sid != self.sid or number <= self.last or number < self.caption_number:
+                    raise LabError("字幕已失效。")
+                if number > self.caption_number:
+                    if index != 1:
+                        raise LabError("首包缺失。")
+                    self.caption_number = number
+                    self.feed = None
+                    self.chunk = self.received = 0
+                if index != self.chunk + 1 or self.received + len(pcm) > MAX_PCM:
+                    raise LabError("字幕顺序或长度无效。")
+                self.chunk = index
+                self.received += len(pcm)
+                feed, self.feed = self.feed, None
+            if index == 1:
+                feed = self.captions()
+            if feed is None:
+                raise LabError("字幕已中断。")
+            text = feed(pcm)
+            self.invalidate()
+            with self.lock:
+                if sid != self.sid or number <= self.last:
+                    raise LabError("字幕已取消。")
+                self.feed = feed
+                return text[:1500]
+        except Exception as exc:  # Keep recognition errors private.
+            raise LabError("临时字幕不可用。") from exc
+        finally:
+            self.caption_lock.release()
 
     def begin(self, sid, number, revision, *, has_frame=False):
         with self.lock:
@@ -179,8 +224,10 @@ class Room:
                 or self.scope != scope
                 or time.monotonic() >= self.deadline
                 or number <= self.last
+                or number < self.caption_number
             ):
                 raise LabError("本轮对话已失效。")
+            self.feed = None
             previous = self.turn
             self.turn = turn = Turn(number)
             self.last = number
@@ -212,13 +259,17 @@ class Room:
         limit.start()
         try:
             self.check(turn)
-            text = self.decode(pcm).strip()
+            maximum = 1500 if self.captions else 500
+            if self.captions:
+                text = finalize(pcm, self.decode, lambda: self.check(turn))
+            else:
+                text = self.decode(pcm).strip()
             self.check(turn)
             if partial:
                 # An incomplete utterance never reaches commands, history or the model.
-                send({"partial": text if len(text) <= 500 and text.isprintable() else ""})
+                send({"partial": text if len(text) <= maximum and text.isprintable() else ""})
                 return
-            if not text or len(text) > 500 or not text.isprintable():
+            if not text or len(text) > maximum or not text.isprintable():
                 send({"control": "unclear"})
                 return
             control = command(text)
@@ -276,12 +327,22 @@ def handle(handler):
     """Same origin loopback only. A turn is PCM followed by tightly packed RGB."""
     room = handler.server.room
     op = handler.path.removeprefix("/realtime/")
-    mime = "application/octet-stream" if op == "turn" else "application/json"
+    mime = "application/octet-stream" if op in {"caption", "turn"} else "application/json"
     if not room or not handler.valid_write(mime):
         return handler.reply(403, {"error": "未授权。"})
     try:
         if "Content-Encoding" in handler.headers:
             raise ValueError
+        if op == "caption":
+            (sid,) = handler.headers.get_all("X-Lab-Session", [])
+            number, index = handler._number("X-Lab-Turn"), handler._number("X-Lab-Chunk")
+            if not _sid(sid) or not number or not index:
+                raise ValueError
+            pcm = handler.body(64000)
+            if len(pcm) % 2:
+                raise ValueError
+            text = room.caption(sid, number, index, pcm)
+            return handler.reply(200, {"caption": text})
         if op == "turn":
             (sid,) = handler.headers.get_all("X-Lab-Session", [])
             number, revision, width, height = (
@@ -301,7 +362,8 @@ def handle(handler):
             flags = handler.headers.get_all("X-Lab-Partial", [])
             if flags and (not local or size or flags != ["1"]):
                 raise ValueError
-            body = handler.body((LOCAL_PCM if local else SHORT_PCM) + size)
+            limit = (MAX_PCM if room.captions else LOCAL_PCM) if local else SHORT_PCM
+            body = handler.body(limit + size)
             n = len(body) - size
             if n <= 0 or n % 2:
                 raise ValueError
