@@ -89,6 +89,30 @@ class DialogueSpecTests(unittest.TestCase):
         different, _ = self.speak("保存链接的文字改成确认", first, None)
         self.assertNotIn("蓝色", different["behavior"])
 
+    def test_spoken_prefixes_never_eat_the_start_of_a_control_name(self):
+        for label, kind, suffix in [
+            ("再试", "button", "按钮"),
+            ("请假", "button", "按钮"),
+            ("只读", "field", "输入框"),
+            ("把手", "link", "链接"),
+            ("将军", "button", "按钮"),
+        ]:
+            focus = {"kind": kind, "label": label}
+            name = label + suffix
+            pointed, _ = self.speak(f"把这个{suffix}改成蓝色", focus=focus)
+            for lead in ("把", "请把", "不对，帮我将", "再把", "请，帮我把"):
+                with self.subTest(name=name, lead=lead):
+                    card, _ = self.speak(f"{lead}{name}改成蓝色", focus=None)
+                    self.assertEqual(card["goal"], "调整" + name)
+                    self.assertFalse(card["question"])
+            named, _ = self.speak(f"{name}的文字改成确认", pointed, focus)
+            self.assertEqual(named["goal"], "调整" + name)
+            self.assertIn("蓝色", named["behavior"])
+            self.assertIn("确认", named["behavior"])
+            if label[0] in "再只请":
+                direct, _ = self.speak(f"{name}改成蓝色", focus=None)
+                self.assertEqual(direct["goal"], "调整" + name)
+
     def test_interaction_matches_conditions_and_checks_outcomes(self):
         for text, trigger, expected in [
             (

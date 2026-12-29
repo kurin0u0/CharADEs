@@ -108,6 +108,27 @@ def _target_key(target):
     return target.replace("「", "").replace("」", "")
 
 
+def _instruction(text, focus, pending):
+    """Consume a single lead-in, never scan again inside a control name."""
+    if focus and text.startswith(focus["label"] + KINDS[focus["kind"]]):
+        return text
+    if _slots(pending) and text.startswith(
+        _target_key(pending["goal"].removeprefix("调整"))
+    ):
+        return text
+    text = re.sub(r"^不对[，, ]*", "", text)
+    # 把 / 将 ends the lead-in. Everything after it can be part of the label.
+    lead = re.match(r"^(?:(?:请|帮我|再|只)[，, ]*){0,4}(?:把|将)[，, ]*", text)
+    if lead:
+        return text[lead.end() :]
+    # Without a marker, keep a name such as 请假按钮 or 只读输入框 intact.
+    return re.sub(
+        rf"^(?:请|帮我|再|只){{1,4}}(?:[，, ]+|(?={SET}|点击|双击|点按|如果|在.+(?:显示|增加|添加)))",
+        "",
+        text,
+    )
+
+
 def respond(transcript, focus, *, scope, applied, pending, diff, iteration):
     """Return a card and local reply, or no state change for informational turns."""
     text = transcript.strip(" ，。！？,.!?")
@@ -154,7 +175,7 @@ def respond(transcript, focus, *, scope, applied, pending, diff, iteration):
         "",
         text,
     )
-    text = re.sub(r"^(?:不对|请|只|再|帮我|把|将|[，, ])+", "", text)
+    text = _instruction(text, focus, pending)
     if "保留" in text or "不变" in text:
         return ask("需要保留哪个部分？请把要改的内容单独说一遍。")
     interaction = _interaction(text, focus)
