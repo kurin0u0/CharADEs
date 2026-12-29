@@ -65,14 +65,19 @@
 #rtCaptionLabel { font-size: .78rem; color: var(--accent) }
 #rtCaption { margin-top: 3px; line-height: 1.45; max-height: 4.35em; overflow: auto; overflow-wrap: anywhere; font-size: 1.04rem }
 
-#rtMode { display: inline-flex; margin: 6px 0 6px 12px; gap: 6px; align-items: center; flex-wrap: wrap }
+#rtMode, #rtAutoMode { display: inline-flex; margin: 6px 0 6px 12px; gap: 6px; align-items: center; flex-wrap: wrap }
 #rtLedger { padding: 9px 0; border-top: 1px solid #c4d6cb; margin-top: 5px }
 #rtLedger small { display: block; margin-top: 6px; line-height: 1.45 }
 #rtNotes { max-height: min(18vh, 9rem); overflow-y: auto; margin-bottom: 4px }
 #rtNotes label { display: flex; gap: 8px; align-items: baseline; padding: 5px; line-height: 1.5; overflow-wrap: anywhere }
-#rtLedger input, #rtMode input { accent-color: var(--accent) }
+#rtLedger input, #rtMode input, #rtAutoMode input { accent-color: var(--accent) }
 #rtLedger .rt-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
 #rtCount { margin-right: auto }
 #rtPanel #rtOrganize { color: white; background: var(--accent) }
 #rtPanel:has(#rtLedger:not([hidden])) { position: static }
 #heard { white-space: pre-wrap }
+
+#rtAutoMode { font-weight: 600; cursor: pointer }
+#rtAutoMode:has(:checked) { color: #085846; text-decoration: underline; text-underline-offset: 4px }
+#rtPanel[data-auto=true] #rtReply { font-weight: 600; color: #064d41 }
+#rtPanel[data-auto=true] #rtCount { line-height: 1.55; overflow-wrap: anywhere }

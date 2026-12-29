@@ -48,7 +48,9 @@ def note_command(text):
     # SenseVoice can render the identical spoken syllables 一下 as 以下.
     if phrase in {"整理一下方案", "整理以下方案"}:
         return "organize"
-    if phrase.removeprefix("请") in {"批准", "批准执行", "批准修改", "提交", "提交代码", "确认提交", "运行候选"}:
+    if phrase.removeprefix("请") in {
+        "批准", "批准执行", "批准修改", "确认", "开干", "确认执行", "提交", "提交代码", "确认提交", "运行候选",
+    }:
         return "ignored"
     return command(text)
 
@@ -90,6 +92,7 @@ class Room:
         self.history = []
         self.shutdown = False
         self.captions = captions
+        self.clear_reply = getattr(lab, "clear_clarification", None)
         self.caption_lock = threading.Lock()
         self.caption_number = 0
         self.feed = None
@@ -139,6 +142,8 @@ class Room:
         with self.lock:
             if self.shutdown or self.sid:
                 raise LabError("已有实时对话，请先结束。")
+            if self.clear_reply:
+                self.clear_reply()
             self.task, self.scope = task, scope
             self.sid = sid = secrets.token_hex(24)
             self.deadline = time.monotonic() + 300
@@ -160,6 +165,8 @@ class Room:
                 self.shutdown = True
             elif sid != self.sid:
                 return
+            if self.clear_reply:
+                self.clear_reply()
             if self.timer:
                 self.timer.cancel()
             active = self.turn

@@ -175,6 +175,7 @@ class ProjectServer(LocalServer):
             raise ValueError("流式字幕仅支持本机模式。")
         lab.stream_notes = captions is not None
         lab.local_draft = getattr(model, "draft", None) if lab.stream_notes else None
+        lab.clarifier = getattr(model, "clarify", None) if lab.stream_notes else None
         capture = lab.visual or lab.dialogue or lab.realtime
         self.room = None
         super().__init__(lab, VisualHandler if capture else ProjectHandler)

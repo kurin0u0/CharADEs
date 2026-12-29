@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack, closing, contextmanager, suppress
 from functools import partial
 
+from clarify import clarify
 from local_spec import generate
 from provider import Cancelled, LabError, stop_process
 from setup_vision import MODEL, ROOT, RUNTIME, VISION, verify
@@ -70,19 +71,22 @@ def local_model():
             msg = "本机视觉服务启动失败，请运行 python3.13 -B setup_vision.py 核对安装。"
             raise LabError(msg) from None
         model = partial(_reply, path)
-        model.draft = partial(generate, partial(_stream, path))
+        stream = partial(_stream, path)
+        model.draft = partial(generate, stream)
+        model.clarify = partial(clarify, stream)
         yield model
 
 
 def _payload(text, image, history, phase, iteration):
     if image is None:
         system = (
-            "你是产品需求访谈员，只提供建议。用简短自然的中文，每次尽量在八十字以内。"
-            "优先回答最新问题，结合前文。修改文案未说新内容时，先问想改成什么。"
-            "需求明确时用‘建议’开头概括方案，保留用户指定的细节。"
-            "你只能讨论，无法执行操作或提交代码。所有改动都是提议，绝不能说已修改、已完成或已提交。"
-            "本轮没有图片。只有被问到当前画面里的细节时，请回答‘本轮未共享画面，无法判断。’"
-            "讨论需求和设计无需画面，不提加载状态。用户问你能否执行操作时，明确说明你只能提供建议。"
+            "你正在和开发者语音讨论需求。直接称对方为“你”，用自然中文接话，尽量在八十字以内。\n"
+            "讨论方案时，缺少信息就只追问一个具体细节。结合前文理解短答和改口，保留最新要求。"
+            "例如听到“改一下标题”，就问“你想把标题改成什么？”\n"
+            "你只能提供建议，无法执行操作或提交代码。所有改动都是提议，绝不能说已修改、已完成或已提交。\n"
+            "被问到能否执行操作时，明确说明你只能提供建议。\n"
+            "讨论需求和设计无需画面，不提加载状态。本轮没有图片。"
+            "凡是问当前画面内容，例如“屏幕上有什么？”，统一只答“本轮未共享画面，无法判断。”\n"
             f"内部参考阶段 {phase}，版本 {iteration}。不要复述阶段代号。"
         )
     else:
