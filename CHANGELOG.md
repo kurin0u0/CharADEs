@@ -19,6 +19,7 @@
 
 - 新增[语音与语境理解契约](docs/mandarin-asr/spec-astra.md)、配对评测、部署与回退计划（#58，节点 `mandarin-asr`）
 - 新增中文定稿的口语短答、订正和保留项校对，展示本轮理解与追问，提供[本机配对评测](docs/mandarin-asr/evaluation-astra.md)（#60，节点 `mandarin-asr`）
+- 新增[独立复听契约](docs/adr/0020-local-acoustic-relisten-astra.md)、固定验证句、准入和回退条件（#61，节点 `mandarin-asr`）
 
 ## 2026-12-29 · 预览入口与提交反馈 · Astra
 

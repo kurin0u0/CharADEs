@@ -16,3 +16,9 @@
 - Owner 本轮指定文档先行和串行 PR。Astra 承担契约、实现、验证及交付。Antigravity Neon XHigh 独立审阅。触及模型、评测及批准边界时增加独立复核。采用既有两方日常流程，未组织三份独立提案。
 
 [AC](ac-astra.md) · [测试设计](tdd-astra.md) · [交互与 HLD](hld-astra.md) · [LLD](lld-astra.md) · [API 影响](api-astra.md) · [ADR 0019](../adr/0019-local-speech-context-astra.md)
+
+## 第二轮 · 声学复听
+
+[#61](https://github.com/kurin0u0/CharADEs/issues/61) 继续现有节点。[ADR 0020](../adr/0020-local-acoustic-relisten-astra.md) 定义复听边界。希望用户按平时的语速说话，减少短句开头漏字、改口漏数和不同发音造成的误听。在已有文件选区的自动澄清中，比较两个本机识别器。原文始终可核对，二次理解继续生效。识别器对数字或否定判断冲突时拒绝静默改写，用户可直接再说。口音适应从支持不同中文发音的模型和跨音色验证入手，不采集训练语音。
+
+新增路径以 `--mandarin-relisten` 开启，依赖 `--realtime local --stream-notes`。不影响流式字幕、普通聊天、定位、手动记录、长句分段、批准口令、执行和提交。本机试用不代表已对所有口音生效。

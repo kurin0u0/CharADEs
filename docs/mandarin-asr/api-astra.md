@@ -1,6 +1,6 @@
 # API 影响
 
-沿用[流式字幕](../03-specs/api/stream-notes-api-astra.md)、[澄清](../03-specs/api/spec-conversation-api-astra.md)与[语音批准](../03-specs/api/hands-free-api-astra.md)。本契约不增加公开字段、状态码、数据库、存储项、联网目的地或本机授权。
+沿用[流式字幕](../03-specs/api/stream-notes-api-astra.md)、[澄清](../03-specs/api/spec-conversation-api-astra.md)与[语音批准](../03-specs/api/hands-free-api-astra.md)。第一轮不增加公开字段、状态码、数据库、存储项、联网目的地或本机授权。
 
 | 入口 | 本轮约束 |
 | --- | --- |
@@ -11,3 +11,7 @@
 | `POST /realtime/confirm` | 保留原动作、绑定、时效和一次性证明。语义推理无法签发或消费凭据 |
 
 本机推理输入与离线评测输出不是客户端授权依据。如需改变线上协议先重新评审契约。
+
+## 第二轮 · 可选普通口述证据
+
+启用 `--mandarin-relisten` 时，沿用请求和原始 `heard`，仅普通 `done` 可附加 `relisten`。结构和降级见[流式协议](../03-specs/api/stream-notes-api-astra.md)。现有控制、回执、权限及存储协议不变。自动澄清实际采用的文本仍按 `notes` 提交，`transcript` 与提交值一致，原话和复听的对照仅保留在当前临时界面。
