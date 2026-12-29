@@ -1,6 +1,7 @@
 """Local project entry point. The repository is selected only at launch."""
 
 import argparse
+import json
 import time
 import webbrowser
 from pathlib import Path
@@ -10,7 +11,7 @@ from project import ProjectLab
 from project_git import Project
 from project_vite import check_runtime, configure
 from provider import LabError
-from serve import LocalServer
+from serve import LocalServer, unique_fields
 from speech_server import SpeechHandler, load_decoder
 from visual import MAX_EDGE
 
@@ -28,6 +29,10 @@ class ProjectHandler(SpeechHandler):
         "/": ("project.html", "text/html"),
         "/project.js": ("project.js", "text/javascript"),
         "/visual.js": ("visual.js", "text/javascript"),
+        "/dialogue.js": ("dialogue.js", "text/javascript"),
+        "/dialogue_audio.js": ("dialogue_audio.js", "text/javascript"),
+        "/dialogue_frame.js": ("dialogue_frame.js", "text/javascript"),
+        "/dialogue.css": ("dialogue.css", "text/css"),
         "/project.css": ("project.css", "text/css"),
         "/style.css": ("style.css", "text/css"),
         "/mic.js": ("mic.js", "text/javascript"),
@@ -45,7 +50,9 @@ class VisualHandler(ProjectHandler):
         return int(value)
 
     def do_POST(self):
-        if self.path != "/visual-draft":
+        if self.server.lab.dialogue and self.path in {"/dialogue", "/utterance"}:
+            return self._dialogue()
+        if self.path != "/visual-draft" or not self.server.lab.visual:
             return super().do_POST()
         if not self.valid_write("application/octet-stream"):
             return self.reply(403, {"error": "请求来源或图像类型无效。"})
@@ -71,10 +78,62 @@ class VisualHandler(ProjectHandler):
             return self.reply(409, {"error": str(exc)})
         self.reply(200, state)
 
+    def _dialogue(self):
+        speech = self.path == "/utterance"
+        if not self.valid_write("application/octet-stream" if speech else "application/json"):
+            return self.reply(403, {"error": "请求来源或内容类型无效。"})
+        try:
+            if "Content-Encoding" in self.headers:
+                raise ValueError
+            revision = self._number("X-Lab-Revision")
+            if speech:
+                pcm = self.body(256000)
+                if len(pcm) % 2:
+                    raise ValueError
+                result = self.server.lab.utterance(revision, pcm, self.server.decode)
+            else:
+                data = json.loads(self.body(8192).decode(), object_pairs_hook=unique_fields)
+                text, focus = dialogue_input(data)
+                result = self.server.lab.converse(revision, text, focus)
+        except (ValueError, RecursionError, TimeoutError):
+            return self.reply(400, {"error": "对话内容或版本格式无效。"})
+        except LabError as exc:
+            return self.reply(409, {"error": str(exc)})
+        self.server.touched = time.monotonic()
+        self.reply(200, result)
+
+
+def dialogue_input(data):
+    def valid(value, limit):
+        return (
+            isinstance(value, str) and value.isprintable() and 0 < len(value) <= limit and value.strip()
+        )
+
+    if not isinstance(data, dict) or set(data) != {"transcript", "context"}:
+        raise ValueError
+    text, context = data["transcript"], data["context"]
+    if (
+        not valid(text, 500)
+        or not isinstance(context, dict)
+        or set(context) != {"width", "height", "focus"}
+    ):
+        raise ValueError
+    if not all(type(n) is int and 1 <= n <= 640 for n in (context["width"], context["height"])):
+        raise ValueError
+    focus = context["focus"]
+    if focus is not None and not (
+        isinstance(focus, dict)
+        and set(focus) == {"kind", "label"}
+        and focus["kind"] in ("button", "heading", "link", "field")
+        and valid(focus["label"], 48)
+    ):
+        raise ValueError
+    return text.strip(), focus
+
 
 class ProjectServer(LocalServer):
     def __init__(self, lab, decode):
-        super().__init__(lab, VisualHandler if lab.visual else ProjectHandler)
+        super().__init__(lab, VisualHandler if lab.visual or lab.dialogue else ProjectHandler)
         self.decode = decode
         lab.origin = self.origin
         # Periodic health checks must not extend an idle preview indefinitely.
@@ -90,6 +149,7 @@ def main(argv=None):
         help="可信本地 Git 仓库根目录，默认使用 CharADEs",
     )
     parser.add_argument("--no-open", action="store_true", help="仅打印地址，不打开浏览器")
+    parser.add_argument("--dialogue", action="store_true", help="允许在 Vite 预览中开启本机实时语音对话")
     parser.add_argument(
         "--visual", action="store_true", help="允许框选一帧，单独确认后交给 Codex 生成 Spec"
     )
@@ -103,6 +163,8 @@ def main(argv=None):
     if args.edit_api is not None and (not args.edit_api or args.stack is None):
         parser.error("--edit-api 需要 --stack 和非空的仓库相对路径。")
     directory = args.vite if args.stack is None else args.stack
+    if args.dialogue and directory is None:
+        parser.error("--dialogue 需要 --vite 或 --stack。")
     try:
         project = Project(args.repo.expanduser(), web=True, dynamic=directory is not None)
         if directory is not None:
@@ -110,7 +172,7 @@ def main(argv=None):
             check_runtime(stack=args.stack is not None)
     except LabError as exc:
         parser.error(str(exc))
-    lab = ProjectLab(project, visual=args.visual)
+    lab = ProjectLab(project, visual=args.visual, dialogue=args.dialogue)
     try:
         try:
             decode = load_decoder()

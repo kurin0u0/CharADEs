@@ -19,6 +19,7 @@
 
 - 节点文档：[live-dialogue](docs/live-dialogue/spec-astra.md)
 - 新增：实时对话的采集范围、语音轮次、增量 Spec 和时延验收契约（#26）。
+- 新增：可选实时对话在本机断句、取预览帧、核对累计 Diff 并更新增量 Spec，保留编码、运行和提交确认。补充 CI，并修正重复请求头测试对已关闭连接的多余 shutdown（#27）。
 
 ## 2026-12-29 · 框选画面生成 Spec · Astra
 

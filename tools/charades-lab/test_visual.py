@@ -80,8 +80,12 @@ class VisualHTTPTests(ProjectHTTPFixture):
                     conn.putheader(name, value)
                 if key:
                     conn.putheader(key, fields[key])
-                conn.endheaders(RGB if key else RGB[:-1])
-                conn.sock.shutdown(1)
+                # Duplicate headers fail before the server reads the body. Only a
+                # short read requires the client to signal EOF on a live socket.
+                conn.endheaders()
+                if key is None:
+                    conn.send(RGB[:-1])
+                    conn.sock.shutdown(1)
                 with conn.getresponse() as response:
                     self.assertEqual(response.status, 400)
             finally:
