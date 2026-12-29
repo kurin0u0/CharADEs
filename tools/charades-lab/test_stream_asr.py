@@ -156,3 +156,12 @@ class StreamASR(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install(root)
             self.assertEqual(marker.read_text(), "not a model")
+            from setup_captions import FILES
+            link = root / next(iter(FILES))
+            link.symlink_to(marker)
+            with self.assertRaisesRegex(ValueError, "普通文件"):
+                install(root)
+            with self.assertRaisesRegex(ValueError, "目录"):
+                alias = root / "alias"
+                alias.symlink_to(root)
+                install(alias)

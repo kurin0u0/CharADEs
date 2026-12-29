@@ -24,7 +24,7 @@ FILES = {
 
 
 def verify(root):
-    if not root.is_dir(follow_symlinks=False):
+    if root.is_symlink() or not root.is_dir():
         raise ValueError("缺少字幕模型目录。")
     for name, digest in FILES.items():
         _verify(root / name, digest)
