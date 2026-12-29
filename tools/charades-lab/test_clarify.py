@@ -1,0 +1,162 @@
+"""Conversation gate over authenticated loopback, with no subscription or live devices."""
+
+import json
+import threading
+import unittest
+from unittest.mock import Mock
+
+from clarify import ASK_LIMIT, LABELS, dialogue_payload, resolve, upper_bound
+from test_project_http import ProjectHTTPFixture
+
+CARD = {
+    "goal": "新增任务", "behavior": "最多十个字符", "acceptance": "超长有提示",
+    "non_goals": "不改布局", "scope": "app.py", "question": "",
+}
+
+
+class Conversation(ProjectHTTPFixture):
+    def setUp(self):
+        super().setUp()
+        self.action("select", file="app.py")
+        self.action("clarify", notes=["增加限制"], status=409)
+        self.lab.realtime = "local"
+        self.lab.stream_notes = True
+        self.ask = self.lab.clarifier = Mock()
+
+    def finish(self):
+        self.lab.worker.join(3)
+        self.assertFalse(self.lab.worker.is_alive())
+        self.assertIsNone(self.lab.task)
+        self.draft.assert_not_called()
+        self.edit.assert_not_called()
+        self.assertFalse((self.home / "worktrees").exists())
+        return self.lab.state()
+
+    def say(self, words, result, answer):
+        self.ask.return_value = result, answer, None
+        reply = self.action("clarify", notes=[words])
+        self.assertEqual(reply["actions"], ["stop"])
+        state = self.finish()
+        self.assertEqual(state["clarification"], answer)
+        return state
+
+    def test_question_answer_and_revision(self):
+        q = "上限是多少？"
+        ask = dict(CARD, behavior="", question=q)
+        original = self.say("限制任务名称长度", ask, q)
+        self.assertNotIn("approve", original["actions"])
+        self.action("approve", status=409)
+        first = self.say("十个字符", CARD, "请核对")
+        self.assertEqual(first["previous"], ask)
+        self.assertEqual(self.ask.call_args.args[:3], (["十个字符"], ask, "app.py"))
+        self.assertIn("approve", first["actions"])
+        updated = self.say("改成十二", dict(CARD, behavior="最多十二个字符"), "已更新")
+        self.assertEqual(updated["previous"], CARD)
+        self.action("approve", revision=first["revision"], status=409)
+        self.assertEqual(updated["spec"]["non_goals"], CARD["non_goals"])
+        chat = self.say("你觉得呢", None, "建议保留提示")
+        for key in ("spec", "previous", "transcript", "phase"):
+            self.assertEqual(chat[key], updated[key])
+        self.assertEqual(self.action("reset")["clarification"], "")
+
+    def test_chat_alone_cannot_start_work(self):
+        state = self.say("你好", None, "你好，想改哪里？")
+        self.assertIsNone(state["spec"])
+        self.assertNotIn("approve", state["actions"])
+        self.assertEqual(state["phase"], "IDLE")
+        for text in ("提交", "批准", "确认", "开干", "停止任务", "", "坏\n句子"):
+            self.action("clarify", notes=[text], status=409)
+        self.action("clarify", notes=["新需求"], scope="other.py", status=409)
+        self.action("clarify", notes=["新需求"], approve=True, status=409)
+        self.assertEqual(self.ask.call_count, 1)
+
+    def test_cancel_failure_and_wrong_scope_preserve_card(self):
+        first = self.say("限制为十个字符", CARD, "核对上限")
+        entered, stopped = threading.Event(), threading.Event()
+
+        def delayed(notes, previous, scope, turn):
+            turn.interrupt(stopped.set)
+            entered.set()
+            stopped.wait(3)
+            return dict(previous, goal="迟到"), "过时答复", None
+
+        self.ask.side_effect = delayed
+        self.action("clarify", notes=["改成二十"])
+        self.assertTrue(entered.wait(2))
+        self.action("approve", status=409)
+        self.action("clarify", notes=["不能并发"], status=409)
+        self.action("stop")
+        self.assertTrue(stopped.wait(1))
+        result = self.finish()
+        self.assertEqual(result["spec"], first["spec"])
+        self.assertFalse(result["clarification"])
+        self.ask.side_effect = None
+        for bad in (dict(CARD, scope="other.py"), dict(CARD, acceptance="")):
+            self.ask.return_value = bad, "伪造的回答", None
+            self.action("clarify", notes=["修改"])
+            result = self.finish()
+            self.assertEqual(result["spec"], first["spec"])
+            self.assertTrue(result["error"])
+            self.assertFalse(result["clarification"])
+            self.assertIn("clarify", result["actions"])
+
+
+class Intent(unittest.TestCase):
+    def patch(self, raw, previous=None, kind="修改", **delta):
+        model = dict.fromkeys(LABELS, "")
+        model.update(类型=kind, **delta)
+        return resolve(json.dumps(model), [raw], previous, "app.py")
+
+    def test_numbers_are_not_invented_or_left_in_unrelated_fields(self):
+        q, text = self.patch("给任务加个长度限制", 行为="限制为20字", 验收="20字", 限制="20字")
+        self.assertEqual(text, ASK_LIMIT)
+        self.assertNotIn("20", str(q))
+        self.assertIn(ASK_LIMIT, json.loads(dialogue_payload(["十个字符"], q))["messages"][-1]["content"])
+        first, _ = self.patch("十个字符", q)
+        repeated = dict(first, goal="任务限十个字符")
+        self.assertEqual(upper_bound("改成十二个", repeated)["goal"], "任务限十二个字符")
+        second, _ = self.patch("超过上线时返回422，保留输入", first)
+        self.assertIn("超过上限", second["behavior"])
+        updated, _ = self.patch("改成十二个", second, 行为="最多十个字符", 限制="最多十个字符")
+        self.assertNotIn("十个字符", str(updated))
+        self.assertIn("十二个字符", updated["acceptance"])
+        self.assertIn("422", updated["behavior"])
+        self.assertIn("保留输入", updated["behavior"])
+        self.assertFalse(updated["question"])
+        for raw in ("至少5个字", "1个字或2个字", "不是十二个", "别改成23个字符"):
+            self.assertIsNone(upper_bound(raw, q))
+            self.assertTrue(self.patch(raw, q, 行为="猜测", 验收="猜测")[0]["question"])
+
+    def test_short_replies_and_ambiguity(self):
+        title, _ = self.patch("修改标题", kind="追问", 目标="修改标题", 回答="想改为什么？")
+        named, _ = self.patch("项目工作台", title, kind="追问")
+        self.assertIn("项目工作台", named["acceptance"])
+        self.assertFalse(named["question"])
+        old = dict(CARD, goal="改按钮", behavior="按钮改为蓝色", acceptance="蓝色按钮可点击")
+        new, _ = self.patch("不对换成绿色", old, kind="修改", 行为="蓝色")
+        self.assertNotIn("蓝色", str(new))
+        self.assertEqual(new["acceptance"], "绿色按钮可点击")
+        self.assertEqual(new["non_goals"], old["non_goals"])
+        uncertain, _ = self.patch("换成绿色", dict(old, behavior="蓝色按钮和红色标题"))
+        self.assertTrue(uncertain["question"])
+        self.assertEqual(self.patch("谢谢", new)[0], None)
+        self.assertIsNone(self.patch("你觉得呢", new, "咨询", 目标="覆盖", 回答="我已经提交")[0])
+
+    def test_additions_and_protected_limits(self):
+        keep, _ = self.patch("保留输入框", CARD, "限制", 行为="删除输入框")
+        self.assertEqual(keep["behavior"], CARD["behavior"])
+        self.assertEqual(keep["non_goals"], "不改布局；保留输入框")
+        more, _ = self.patch("再加字数提示", keep, "补充", 行为="显示字数", 验收="看见字数")
+        self.assertIn("显示字数", more["behavior"])
+        self.assertIn(CARD["behavior"], more["behavior"])
+
+    def test_schema_and_model_data_boundary(self):
+        req = json.loads(dialogue_payload(["短答"], CARD))
+        self.assertNotIn("app.py", str(req))
+        self.assertTrue(req["response_format"]["json_schema"]["strict"])
+        valid = json.dumps(dict.fromkeys(LABELS, "修改"), ensure_ascii=False)
+        for bad in ("null", "{}", valid[:-1]+', "scope":"foo"}',
+                    valid[:-1]+', "行为":"bad"}', valid.replace("修改", "x"*65),
+                    valid.replace("修改", "授权")):
+            with self.assertRaises(ValueError):
+                resolve(bad, ["改按钮"], CARD, "app.py")

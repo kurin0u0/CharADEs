@@ -48,7 +48,9 @@ def note_command(text):
     # SenseVoice can render the identical spoken syllables 一下 as 以下.
     if phrase in {"整理一下方案", "整理以下方案"}:
         return "organize"
-    if phrase.removeprefix("请") in {"批准", "批准执行", "批准修改", "提交", "提交代码", "确认提交", "运行候选"}:
+    if phrase.removeprefix("请") in {
+        "批准", "批准执行", "批准修改", "确认", "开干", "确认执行", "提交", "提交代码", "确认提交", "运行候选",
+    }:
         return "ignored"
     return command(text)
 

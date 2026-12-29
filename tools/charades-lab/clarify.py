@@ -1,0 +1,257 @@
+"""Create a checked change to the current Spec from final local speech."""
+
+import json
+import re
+
+from local_spec import card_payload, validate_notes
+from project_model import FIELDS, _card
+from serve import unique_fields
+
+LABELS = ("类型", "目标", "行为", "限制", "验收", "回答")
+PROMPT = """用简洁中文记录用户最新一句需求的增量。仅讨论，不能执行任务。
+类型有六种：
+追问：用户没说要改成怎样，回答问一个问题，例如“想改标题”需要追问具体标题。
+咨询：用户聊天、提问或确认，只回答不记录。
+限制：只提出不改什么，不改变行为。
+修改：新需求、回答上轮追问。
+补充：在之前的需求上增加细节，只写新增部分。
+订正：用户改口，用新值替代冲突旧值。
+没有变化的字段一律填空字符串，只输出 JSON。行为写实际修改效果，验收写能看到的结果。
+示例
+用户：改下导航
+{"类型":"追问","目标":"修改导航","行为":"","限制":"","验收":"","回答":"想调整哪个导航项，改成什么样？"}
+用户：把首页链接改为工作台
+{"类型":"修改","目标":"修改首页链接","行为":"首页链接改为工作台","限制":"","验收":"看到工作台链接","回答":""}
+用户：保留现在的字号
+{"类型":"限制","目标":"","行为":"","限制":"保留现在的字号","验收":"","回答":""}
+用户：不对，改成主页
+{"类型":"订正","目标":"","行为":"首页链接改为主页","限制":"","验收":"看到主页链接","回答":""}
+用户：点击后打开个人主页
+{"类型":"补充","目标":"","行为":"点击后打开个人主页","限制":"","验收":"点击链接进入个人主页","回答":""}
+用户：你觉得怎么样
+{"类型":"咨询","目标":"","行为":"","限制":"","验收":"","回答":"主页简洁明了，便于用户找到入口。"}
+示例结束。"""
+
+TYPES = ("咨询", "追问", "修改", "订正", "补充", "限制")
+BOUNDARY = re.compile(
+    r"^(?:请|只要|但是|嗯|就|还有|记得|，|\s)*(?:保留|不改|不要改|别改|别动|不要动|保持|禁止)"
+)
+LIMIT = re.compile(
+    r"长度限制|限制.{0,10}长度|字数上限|最大长度|字符上限|最多.{0,3}个字"
+)
+N = r"(?:[1-9][0-9]{0,4}|[一二三四五六七八九十百千两][零一二三四五六七八九十百千两]{0,6})"
+COUNT = re.compile(rf"{N}\s*个?字(?:符)?")
+UPPER = re.compile(
+    rf"(?:不对[，, ]*)?(?:改成|改为|换成|调整为|先?限制为)?(?:最多允许|最多|不超过|上限为?)?"
+    rf"\s*(?P<limit>{N})\s*(?:个(?:字符?)?|字符?)?(?P<tail>[，,；。 ]*(?:超[过出限长]|多[了于]).+)?"
+)
+ASK_LIMIT = "最多允许多少个字符？"
+DEFAULT = "不改无关功能"
+
+
+def upper_bound(raw, old):
+    # Only in the context of a pending length question or an existing max.
+    current = re.fullmatch(rf"最多({N})个字符(.*)", old["behavior"])
+    if old["question"] != ASK_LIMIT and (not current or old["question"]):
+        return None
+    # In length discussions SenseVoice sometimes renders 上限 as 上线.
+    # Keep the original transcript intact, normalize only this condition.
+    raw = re.sub(r"^超过上线(?=时|后|就|则)", "超过上限", raw)
+    limit = UPPER.fullmatch(raw)
+    if limit and len(COUNT.findall(raw)) <= 1:
+        if (
+            current
+            and not COUNT.search(raw)
+            and not re.search("最多|上限|改成|改为|调整为", raw)
+        ):
+            return None
+        value = limit["limit"]
+        tail = limit["tail"] or (current[2] if current else "")
+    elif current and re.match(
+        r"(?:超[过出限长]|多[了于])(?:上限)?(?:时|后|就|则|要|的)", raw
+    ):
+        value = current[1]
+        tail = "，" + raw
+    else:
+        return None
+    behavior = "最多" + value + "个字符" + tail
+    goal = old.get("goal", "")
+    if current and current[1] != value:
+        # A model-generated goal can repeat the old bound. Never leave two
+        # incompatible values on the card after a short correction.
+        goal = COUNT.sub(
+            lambda m: m[0].replace(current[1], value, 1)
+            if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0]) else m[0], goal
+        )
+    return dict(
+        old, goal=goal, behavior=behavior, acceptance="检查输入上限，" + behavior, question=""
+    )
+
+
+# A short correction with a single referent should not regenerate unrelated
+# clauses. If several colours are present, ask which one the speaker means.
+COLOR = r"[深浅亮暗]?[红橙黄绿青蓝紫黑白灰粉棕金银]色"
+
+
+def color_patch(raw, old):
+    change = re.fullmatch(
+        rf"(?:不对[，, ]*)?(?:还是|就)?(?:改成|换成|改为|用)({COLOR})吧?", raw
+    )
+    if not change or old["question"]:
+        return None
+    colors = set(re.findall(COLOR, old["behavior"]))
+    if not colors:
+        return None
+    if len(colors) != 1:
+        return dict(old, question="想把哪个元素换成" + change[1] + "？")
+    before = colors.pop()
+    if before in old["non_goals"]:
+        return dict(old, question="新颜色与保留项可能冲突，具体要改哪一处？")
+    return dict(
+        old,
+        **{
+            key: old[key].replace(before, change[1])
+            for key in ("goal", "behavior", "acceptance")
+        },
+    )
+
+
+def dialogue_payload(turns, previous):
+    req = json.loads(card_payload(turns))
+    context = "；".join(
+        previous[k]
+        for k in FIELDS[:4]
+        if previous and previous[k] and previous[k] != DEFAULT
+    )
+    text = (
+        ("已知需求：" + context + "\n" if context else "")
+        + ("上轮追问：" + previous["question"] + "\n" if previous and previous["question"] else "")
+        + "用户：" + "。".join(turns)
+    )
+    req["messages"] = [
+        {"role": "system", "content": PROMPT},
+        {"role": "user", "content": text},
+    ]
+    schema = req["response_format"]["json_schema"]["schema"]
+    schema.update(
+        properties={
+            key: {"type": "string", "maxLength": 64}
+            if index
+            else {"type": "string", "enum": list(TYPES)}
+            for index, key in enumerate(LABELS)
+        },
+        required=list(LABELS),
+    )
+    return json.dumps(req).encode()
+
+
+def append(before, extra):
+    if not before or before in extra:
+        return extra
+    if not extra or extra in before:
+        return before
+    return before + "；" + extra
+
+
+def resolve(content, turns, previous, scope):
+    result = json.loads(content, object_pairs_hook=unique_fields)
+    if (
+        not isinstance(result, dict)
+        or set(result) != set(LABELS)
+        or not all(
+            isinstance(v, str) and len(v) <= 64 and v.isprintable()
+            for v in result.values()
+        )
+        or result["类型"] not in TYPES
+    ):
+        raise ValueError
+    kind, answer = result["类型"], result["回答"].strip()
+    old = previous or dict.fromkeys(FIELDS, "")
+    delta = {
+        k: result[label].strip() for k, label in zip(FIELDS, LABELS[1:], strict=True)
+    }
+    raw = "。".join(turns).strip().rstrip("。")
+    corrected = upper_bound(raw, old) or color_patch(raw, old)
+    if re.fullmatch(
+        r"(嗯|好|好的|可以|行|就这样|这样可以|没问题|对的|没错|谢谢|明白了|，|,| )+",
+        raw,
+    ):
+        return None, "我先保留当前方案。"
+    if re.fullmatch(r"(算了|别改了|我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
+        return None, "我会等你继续，当前方案不变。"
+    if kind == "咨询" and not corrected:
+        if re.search(r"确认|提交|执行|批准|已改|已经|开始编码", answer):
+            return None, "我只负责讨论方案，编码和提交需要在页面单独批准。"
+        return None, answer or "我先保留当前方案。"
+
+    spec = {k: delta[k] or old[k] for k in FIELDS}
+    ask = (answer or "具体希望改成什么样？") if kind == "追问" else ""
+    if kind == "补充" and old["behavior"]:
+        for key in ("behavior", "acceptance"):
+            spec[key] = append(old[key], delta[key])
+        spec["goal"] = old["goal"] or delta["goal"]
+    if kind == "限制" or (BOUNDARY.match(raw) and not re.search(r"[，。、,；]", raw)):
+        spec = dict(old)
+        prior = "" if old["non_goals"] == DEFAULT else old["non_goals"]
+        spec["non_goals"] = append(prior, raw)
+        ask = old["question"]
+    elif delta["non_goals"] and not re.search(
+        "保持|保留|不改|不要|禁止|不动|别动|不变", raw
+    ):
+        spec["non_goals"] = old["non_goals"]
+    # Do not let an inferred upper bound (or a stale copy in another field)
+    # survive a question which the user has yet to answer.
+    if corrected:
+        spec, ask = corrected, corrected["question"]
+    elif (
+        LIMIT.search(raw)
+        and not COUNT.search(raw)
+        and not re.search(r"下限|至少|最小|不要|去掉|取消", raw)
+    ):
+        spec = dict(old, goal=old["goal"] or raw)
+        ask = ASK_LIMIT
+    elif old["question"] == ASK_LIMIT and not re.search(r"取消|去掉", raw):
+        if kind != "限制":
+            spec = dict(old)
+        ask = ASK_LIMIT
+    elif (
+        old["question"]
+        and "标题" in old["goal"]
+        and not old["behavior"]
+        and re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff]{2,16}", raw)
+        and not re.search(
+            r"怎么|可以|不要|不改|不对|什么|换|吗|呢|保留|取消|算了|等等|再想|不确定|以后",
+            raw,
+        )
+    ):
+        title = re.sub("^(?:就叫|叫做|改成|改为|叫)", "", raw)
+        if title:
+            spec = dict(
+                old, behavior="标题改为" + title, acceptance="显示标题“" + title + "”"
+            )
+            ask = ""
+    elif (
+        previous
+        and delta["behavior"]
+        and not delta["acceptance"]
+        and kind != "限制"
+        and not ask
+    ):
+        ask = "改完后，怎样验证这个效果？"
+    spec["non_goals"] = spec["non_goals"] or DEFAULT
+    if not ask and not all(spec[k] for k in FIELDS[:4]):
+        ask = "想改成什么样，怎样判断改好了？"
+    if previous and not ask and all(old[k] == spec[k] for k in FIELDS[:4]):
+        ask = "方案没有变化，请再说一次需要改动的地方。"
+    spec.update(question=ask, scope=scope)
+    _card(spec, scope)
+    return spec, ask or "草稿已更新。" + spec["behavior"][:80] + "。请核对。"
+
+
+def clarify(stream, turns, previous, scope, turn):
+    validate_notes(turns)
+    if previous:
+        _card(previous, scope)
+    data = dialogue_payload(turns, previous)
+    spec, answer = resolve("".join(stream(turn, data)), turns, previous, scope)
+    return spec, answer, turn.usage

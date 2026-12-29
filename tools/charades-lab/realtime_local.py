@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack, closing, contextmanager, suppress
 from functools import partial
 
+from clarify import clarify
 from local_spec import generate
 from provider import Cancelled, LabError, stop_process
 from setup_vision import MODEL, ROOT, RUNTIME, VISION, verify
@@ -70,7 +71,9 @@ def local_model():
             msg = "本机视觉服务启动失败，请运行 python3.13 -B setup_vision.py 核对安装。"
             raise LabError(msg) from None
         model = partial(_reply, path)
-        model.draft = partial(generate, partial(_stream, path))
+        stream = partial(_stream, path)
+        model.draft = partial(generate, stream)
+        model.clarify = partial(clarify, stream)
         yield model
 
 

@@ -1,0 +1,215 @@
+// Exercise automatic end-of-speech, the local clarification loop and approval gates.
+// Real loopback HTTP and DOM. All media, voices and model outputs are synthetic.
+"use strict";
+const assert = require("node:assert/strict");
+const {spawn} = require("node:child_process");
+const {once} = require("node:events");
+const {chromium} = require("playwright-core");
+
+const fixture = String.raw`
+from project import ProjectLab
+from project_server import ProjectServer
+from test_vite_flow import APP, ViteFlowTests
+
+f = ViteFlowTests()
+try:
+    f.setUp()
+    f.query.side_effect = AssertionError("Unexpected Codex call")
+    f.lab = ProjectLab(f.project, realtime="local")
+    f.addCleanup(f.lab.close)
+    f.act("select", file=APP)
+    phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
+                    "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个"])
+    question = "任务名称最多几个字符？"
+    def model(*args, **kwargs):
+        raise AssertionError("Unexpected dialogue or manual draft")
+    def clarify(notes, previous, scope, turn):
+        assert scope == APP and f.lab.task is None and not f.query.called
+        text, = notes
+        if previous is None:
+            assert text == "限制新增任务名称的长度"
+            card = dict(scope=scope, goal=text, behavior="", non_goals="不改布局",
+                        acceptance="", question=question)
+            return card, question, None
+        if text == "你觉得呢":
+            assert previous["behavior"] == "最多10个字符"
+            return None, "建议标出输入上限。", None
+        if text == "十四个字符":
+            assert previous["behavior"] == "最多12个字符"
+            limit = 14
+        elif text == "改成十六个":
+            assert previous["behavior"] == "最多14个字符"
+            limit = 16
+        elif text == "十个字符":
+            assert previous["question"] == question
+            limit = 10
+        else:
+            assert text == "改成十二个" and previous["behavior"] == "最多10个字符"
+            limit = 12
+        behavior = f"最多{limit}个字符"
+        return dict(previous, behavior=behavior, acceptance=f"拒绝{limit+1}个字符",
+                    question=""), behavior, None
+    model.draft = model
+    model.clarify = clarify
+    with ProjectServer(f.lab, lambda pcm: next(phrases), model,
+                       captions=lambda: lambda pcm: "批准执行") as server:
+        print(server.origin + "/", flush=True)
+        server.serve_forever()
+except KeyboardInterrupt:
+    pass
+finally:
+    f.doCleanups()
+`;
+
+async function test(p, url) {
+  const actions = [], turns = [], errors = [];
+  p.setDefaultTimeout(12000);
+  p.on("pageerror", error => errors.push(error.message));
+  let release, queued;
+  const hold = new Promise(done => { release = done; });
+  const started = new Promise(done => { queued = done; });
+  await p.route("**/*", async route => {
+    const req = route.request();
+    if (!req.url().startsWith(url)) {
+      errors.push("unexpected origin");
+      return route.abort();
+    }
+    if (req.url() === url+"realtime/turn") {
+      const h = req.headers();
+      turns.push([h["x-lab-notes"], h["x-lab-width"], h["x-lab-height"]]);
+    }
+    if (req.url() === url+"action") {
+      actions.push(req.postDataJSON());
+      if (actions.at(-1).action !== "clarify") return route.abort();
+      if (actions.length === 5) {
+        queued();
+        await hold;
+      }
+      if (actions.length === 7) return route.abort();
+    }
+    return route.continue();
+  });
+  await require("./speech_fixture.cjs")(p);
+  await p.addInitScript(() => {
+    window.AudioWorkletNode = class extends AudioWorkletNode {
+      constructor(...args) { super(...args); window.input = this.port; }
+    };
+    window.spoken = [];
+    window.stopped = [];
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    let current;
+    Object.defineProperty(window, "speechSynthesis", {value:{
+      getVoices: () => [{lang:"zh-CN",localService:true}],
+      speak(line) {
+        window.spoken.push(line.text);
+        current = line;
+        line.onstart();
+        // Keep the first question audible until the user interrupts it.
+        if (window.spoken.length > 1) { current = null; line.onend(); }
+      },
+      cancel() {
+        if (current) { window.stopped.push(current.text); current = null; }
+      },
+    }});
+  });
+  await p.goto(url);
+  const field = id => p.locator("#"+id);
+  const see = (id, hasText) => field(id).filter({hasText}).waitFor();
+  const state = () => p.evaluate(async () => (await fetch("/state", {
+    headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
+  })).json());
+  const say = async () => {
+    const before = actions.length;
+    await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*17).fill(.18)}));
+    await see("rtCaption","批准执行");
+    assert.equal(actions.length,before);
+    assert.equal(await p.locator("#approve:enabled:visible").count(),0);
+    // Push the selected pause in PCM time. No manual submit or organize command.
+    await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*125)}));
+    await p.locator('#rtPanel[data-status="ready"]').waitFor();
+  };
+  await p.evaluate(() => { fixture.mode = "play"; });
+  await field("rtPause").selectOption("2400");
+  await field("rtAuto").check();
+  assert.equal(await field("rtCollect").isChecked(),false);
+  await field("rtMic").click();
+  await field("rtLevel").waitFor();
+
+  await say();
+  await see("question","任务名称最多几个字符");
+  await p.waitForFunction(() => window.spoken.some(text => text.includes("最多几个字符")));
+  assert(!(await state()).actions.includes("approve"));
+  await say();
+  await see("spec","最多10个字符");
+  await field("approve:enabled").waitFor();
+  assert(await p.evaluate(() => window.stopped.some(text => text.includes("最多几个字符"))));
+  const first = await state();
+  assert.equal(first.spec.question,"");
+  assert.equal(first.worktree,"");
+  await say();
+  await see("rtReply","建议标出输入上限");
+  assert.deepEqual((await state()).spec,first.spec);
+  await say();
+  await see("spec","最多12个字符");
+  await field("approve:enabled").waitFor();
+  const updated = await state();
+  assert.deepEqual(updated.previous,first.spec);
+  assert.deepEqual(updated.spec,{...first.spec,behavior:"最多12个字符",acceptance:"拒绝13个字符"});
+
+  for (const text of ["确认","提交","现在什么进度"]) {
+    await say();
+    await see("rtHeard",text);
+  }
+  const last = await state();
+  assert.equal(last.revision,updated.revision);
+  assert.equal(last.phase,"AWAITING_APPROVAL");
+  assert.equal(last.worktree,"");
+  assert.equal(last.commit,"");
+  // Delay dispatch while the user continues. The new answer belongs to the next revision.
+  await say();
+  try {
+    await started;
+    await say();
+    assert.equal(actions.length, 5);
+  } finally { release(); }
+  await see("spec","最多16个字符");
+  assert.equal(actions.length, 6);
+  await field("approve:enabled").waitFor();
+  // A lost receipt must never cause another implicit model call.
+  await say();
+  await field("rtOrganize:enabled").waitFor();
+  assert.equal(await field("approve").isEnabled(),false);
+  assert.equal(actions.length,7);
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  for (const id of ["rtHeard","rtReply","rtCaption","rtNotes"]) {
+    assert.equal(await field(id).textContent(),"");
+  }
+  assert.equal(await p.evaluate(() => fixture.track.readyState),"ended");
+  assert.deepEqual(turns,Array(10).fill(["1","0","0"]));
+  const notes = ["限制新增任务名称的长度","十个字符","你觉得呢","改成十二个","十四个字符","改成十六个","改成十八个"];
+  assert.equal(actions.length,notes.length);
+  actions.forEach((data,i) => {
+    assert(Number.isInteger(data.revision) && (!i || actions[i-1].revision < data.revision));
+    assert.deepEqual(data,{action:"clarify",revision:data.revision,notes:[notes[i]]});
+  });
+  assert.deepEqual(errors,[]);
+  console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
+}
+
+(async () => {
+  const server = spawn("python3",["-B","-c",fixture],{cwd:__dirname,stdio:["ignore","pipe","inherit"]});
+  const exited = once(server,"exit");
+  let browser;
+  try {
+    const [data] = await Promise.race([once(server.stdout,"data"),exited]);
+    const url = String(data).trim();
+    assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
+    await test(await browser.newPage(),url);
+  } finally {
+    server.kill("SIGINT");
+    await browser?.close();
+    await exited;
+  }
+})().catch(err => { console.error(err); process.exitCode=1; });

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from dialogue_spec import respond
 from local_spec import DraftTurn, validate_notes
 from project_git import validate_selection
-from project_model import draft, edit, validate_spec
+from project_model import _card, draft, edit, validate_spec
 from project_preview import render_preview
 from project_vite import Vite
 from provider import Cancelled, ExitUnconfirmed, LabError
@@ -99,7 +99,7 @@ class ProjectLab:
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
         self.stream_notes = False
-        self.local_draft = None
+        self.local_draft = self.clarifier = None
         self.realtime = realtime if self.vite and realtime in ("local", "openai") else ""
         self.stack = bool(vars(project).get("stack"))
         self.api_entry = getattr(vars(project).get("stack"), "api_entry", "")
@@ -127,6 +127,7 @@ class ProjectLab:
         self.preview = ""
         self.applied = None
         self.phase = "IDLE"
+        self.clarification = ""
         self.error = self.transcript = self.diff = self.commit = ""
         self.previous = self.spec = self.task = self.worker = None
         self.epoch = time.monotonic()
@@ -145,6 +146,12 @@ class ProjectLab:
     def _emit(self, message):
         self.events.append({"message": message, "ms": round(1000 * (time.monotonic() - self.epoch))})
 
+    def _local_actions(self):
+        if not self.stream_notes or self.realtime != "local":
+            return []
+        return [name for name, fn in (("local_spec", self.local_draft), ("clarify", self.clarifier))
+                if callable(fn)]
+
     def _actions(self):
         if self.keep or self.closing.is_set() or self._offline():
             return []
@@ -158,8 +165,8 @@ class ProjectLab:
                 not self.api_entry or (self.api_entry in self.selected and len(self.selected) > 1)
             ):
                 allowed.append("listen")
-                if self.local_draft and self.phase != "TRANSCRIBED":
-                    allowed.append("local_spec")
+                if self.phase != "TRANSCRIBED":
+                    allowed.extend(self._local_actions())
                 if self.realtime == "local" and self.phase == "IDLE" and not self.iteration:
                     allowed.append("note")
             if self.phase == "TRANSCRIBED":
@@ -183,8 +190,7 @@ class ProjectLab:
                 allowed.extend(("listen", "commit"))
                 if self.realtime and self.runtime and self.runtime.url and self.task.can_discard:
                     allowed.append("note")
-                    if self.local_draft:
-                        allowed.append("local_spec")
+                    allowed.extend(self._local_actions())
                     if self.snapshot is not None:
                         allowed.append("undo")
             elif self.iteration and self.task.can_discard:
@@ -223,6 +229,8 @@ class ProjectLab:
                 if self.realtime == "local":
                     if self.stream_notes:
                         live["stream_notes"] = True
+                        if self.clarifier:
+                            live["clarification"] = self.clarification
                     live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
@@ -357,7 +365,7 @@ class ProjectLab:
                 fields.add("files" if "files" in data else "file")
             elif kind == "note":
                 fields.add("text")
-            elif kind == "local_spec":
+            elif kind in ("local_spec", "clarify"):
                 fields.add("notes")
             if (
                 not isinstance(kind, str)
@@ -395,9 +403,10 @@ class ProjectLab:
                 self.phase = "LISTENING"
             elif kind == "cancel":
                 self.phase = "IDLE"
-            elif kind == "local_spec":
+            elif kind in ("local_spec", "clarify"):
                 validate_notes(data["notes"])
-                self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase))
+                self.clarification = ""
+                self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase, kind))
             elif kind == "draft":
                 self._launch("SPEC_DRAFTING", image=image)
             elif kind == "approve":
@@ -550,9 +559,18 @@ class ProjectLab:
         try:
             self._checkpoint()
             if local:
-                notes, _ = proposal
+                notes, origin, mode = proposal
                 previous = self.spec or self.applied or self.previous
-                spec, usage = self.local_draft(notes, copy.deepcopy(previous), self.scope, self.cancel)
+                args = (notes, copy.deepcopy(previous), self.scope, self.cancel)
+                answer = ""
+                if mode == "clarify":
+                    spec, answer, usage = self.clarifier(*args)
+                    if not isinstance(answer, str) or not answer.strip() or len(answer) > 600 or not answer.isprintable():
+                        raise ValueError
+                    if spec is not None:
+                        _card(spec, self.scope)
+                else:
+                    spec, usage = self.local_draft(*args)
             elif stage == "SPEC_DRAFTING":
                 spec, usage = self._draft(image)
             elif undo is not None:
@@ -592,6 +610,12 @@ class ProjectLab:
                 self._checkpoint()
                 if stage == "SPEC_DRAFTING":
                     if local:
+                        self.clarification = answer
+                        if spec is None and mode == "clarify":
+                            self.phase = origin
+                            self._emit("已回答，方案保持不变。")
+                            self._complete(stage, usage)
+                            return
                         self.previous = previous
                         self.transcript = "\n".join(notes)
                     self.spec = spec

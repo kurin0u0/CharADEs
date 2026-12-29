@@ -35,7 +35,7 @@ const trustMessage = s => s.api_entry ?
   "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
   : trustNote;
 const workingPhases = new Set(["EXECUTING","SPEC_DRAFTING","RUNNING_PREVIEW","STOPPING"]);
-const protectedActions = new Set(["local_spec","run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
+const protectedActions = new Set(["clarify","local_spec","run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
@@ -286,7 +286,8 @@ function render() {
   $("repo").title = s.repo;
   $("base").textContent = "HEAD " + s.base.slice(0,8);
   showSelection(s);
-  $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : s.stream_notes && realtime.active ? "本次整理的原话" : "最长 8 秒";
+  $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : s.stream_notes ?
+    (realtime.active ? "本次整理的原话" : "单次录音 8 秒 · 只开麦每轮 180 秒") : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
   const hint = missingSide ? "请先选好前端和后端文件。" : settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
@@ -305,6 +306,7 @@ function render() {
   dialogue.sync(s, offline, busy);
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
+    attention && realtime.auto ? "直接回答追问，方案会随口述更新。" :
     attention && s.stream_notes && realtime.active ? "继续口述补充信息，再整理 Spec 核对。" :
     attention ? dialogue.active ? "直接口述补充信息，再核对修改后的卡片。" :
       "点“口述修订”补充以上信息，重新生成后再确认。" :

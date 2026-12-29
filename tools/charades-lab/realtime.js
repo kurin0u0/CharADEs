@@ -16,7 +16,19 @@ function setupRealtime({token, request, render, write, poll}) {
   const selected = job => job.notes.filter(row => row.box.checked).map(row => row.text);
   const hasNotes = action => !!(session?.notes && (session.notes.length || session.turn || session.pending) &&
     ["approve", "commit", "run"].includes(action));
-  collect.onchange = render;
+  const auto = el("rtAuto"), tips = el("rtTips"), manualTips = tips.textContent;
+  collect.onchange = () => { if (collect.checked) auto.checked = false; render(); };
+  auto.onchange = () => { if (auto.checked) collect.checked = false; render(); };
+
+  function respond(job, text) {
+    if (!valid(job) || job.listening || job.turn || job.pending || job.notes.length) return;
+    reply.textContent = text;
+    const unsafe = /先停下|停止|取消编码|结束对话|退出对话|回滚|回退|撤销|批准|确认|开干|提交|运行候选|整理[一以]下方案/.test(normalized(text));
+    if (read.checked && !unsafe && !job.echo) {
+      job.spoken = normalized(text);
+      progress.answer(text);
+    }
+  }
 
   function record(job, text) {
     if (job.notes.length >= 12) {
@@ -36,32 +48,58 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function syncNotes(job, busy) {
     el("rtMode").hidden = !state.stream_notes || !!job;
+    el("rtAutoMode").hidden = !state.stream_notes || !("clarification" in state) || !!job;
+    panel.dataset.auto = String(!!job?.auto);
     el("rtLedger").hidden = !job?.notes;
     if (!job?.notes) return;
     const pending = job.submitting;
     if (pending && state.revision > pending.revision && !["SPEC_DRAFTING","STOPPING"].includes(state.phase)) {
-      if (state.phase === "AWAITING_APPROVAL" && !state.error && state.transcript === pending.text) {
-        for (const row of job.notes.splice(0, pending.count)) row.label.remove();
-        reply.textContent = "已整理，请核对 Spec。可继续口述订正。";
-      }
       job.submitting = null;
+      const received = job.auto ? state.clarification && state.revision === pending.revision+2 :
+        state.phase === "AWAITING_APPROVAL" && state.transcript === pending.text;
+      if (received && !state.error) {
+        for (const row of job.notes.splice(0, pending.count)) row.label.remove();
+        if (job.auto) respond(job, state.clarification);
+        else reply.textContent = "已整理，请核对 Spec。可继续口述订正。";
+      } else if (job.auto) {
+        job.held = true;
+        reply.textContent = "本轮未更新，请核对记录后重试或清空。";
+      }
     }
     const notes = selected(job), size = Array.from(notes.join("")).length;
     const hold = busy || !!job.submitting;
+    const ready = allowed(job.auto ? "clarify" : "local_spec");
     for (const row of job.notes) row.box.disabled = hold;
     clear.disabled = hold || !job.notes.length || !!job.turn || job.listening;
-    organize.disabled = hold || blocked() || !!job.turn || !!job.pending || !allowed("local_spec") ||
+    organize.disabled = hold || blocked() || !!job.turn || !!job.pending || !ready ||
       !notes.length || size > 2400;
+    if (job.auto && size > 2400) job.held = true;
+    organize.hidden = job.auto && !job.held;
+    clear.hidden = job.auto && !job.notes.length;
+    organize.textContent = job.auto ? "继续澄清" : "整理 Spec";
+    tips.textContent = job.auto ? "完整口述自动更新下方 Spec。可直接回答或改口，只有点击批准才交给 Codex。" : manualTips;
+    const latest = state.spec;
     el("rtCount").textContent = job.submitting ? "本机整理中…" : size > 2400 ? "超过 2400 字，请取消部分勾选" :
-      !allowed("local_spec") ? "请先选齐文件并等待任务结束" :
+      !ready ? "请先选齐文件并等待任务结束" :
+      job.auto && !job.notes.length ? latest?.question ? "等待补充" :
+        latest ? "当前方案 · " + latest.behavior : "说说你想改什么" :
       "已选 " + notes.length + " / " + job.notes.length + " 句 · " + size + " 字";
+    if (job.auto && !job.held && !organize.disabled && !job.scheduled) {
+      job.scheduled = true;
+      queueMicrotask(() => {
+        job.scheduled = false;
+        if (session === job && !job.held) submitNotes(job);
+      });
+    }
   }
 
   async function submitNotes(job) {
     if (!job?.notes || !valid(job) || organize.disabled) return;
     const notes = selected(job);
     job.submitting = {revision:state.revision, count:job.notes.length, text:notes.join("\n")};
-    if (!await write("local_spec", {notes}) && valid(job)) {
+    job.held = false;
+    if (!await write(job.auto ? "clarify" : "local_spec", {notes}) && valid(job)) {
+      job.held = true;
       job.submitting = null;
       reply.textContent = "请核对记录和当前 Spec，未自动重试。";
       render();
@@ -72,6 +110,7 @@ function setupRealtime({token, request, render, write, poll}) {
     if (!event.isTrusted || clear.disabled || !session?.notes) return;
     rows.replaceChildren();
     session.notes.length = 0;
+    session.held = false;
     heard.textContent = reply.textContent = "";
     render();
   };
@@ -446,9 +485,10 @@ function setupRealtime({token, request, render, write, poll}) {
               const now = performance.now();
               const phrase = normalized(data.heard);
               const prefix = turn.overlaps && phrase && normalized(reply.textContent).startsWith(phrase);
-              turn.possibleEcho = !!prefix;
+              turn.possibleEcho = !!(prefix || (job.auto && turn.overlaps && phrase &&
+                (job.spoken?.includes(phrase) || (job.spoken && phrase.includes(job.spoken)))));
               if (read.checked && (job.overlaps >= 2 ||
-                  prefix || (phrase && phrase === normalized(heard.textContent) && now - job.heardAt < 8000))) {
+                  turn.possibleEcho || (phrase && phrase === normalized(heard.textContent) && now - job.heardAt < 8000))) {
                 job.echo = true;
                 read.checked = false;
                 showVoice();
@@ -465,6 +505,8 @@ function setupRealtime({token, request, render, write, poll}) {
             if (unclear) heard.textContent = "";
             if (job.notes && (turn.possibleEcho || turn.overlaps)) {
               reply.textContent = "疑似回声，未执行。";
+            } else if (job.auto && data.control === "organize") {
+              reply.textContent = "方案会随口述更新，请核对下方 Spec。";
             } else if (job.notes && data.control === "organize") {
               turn.organize = turn.transcribed && turn.revision === state.revision;
             } else control(job, turn, data);
@@ -492,7 +534,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (!complete || lines) throw Error();
       if (job.notes) {
         if (turn.note) {
-          if (turn.possibleEcho || turn.overlaps) reply.textContent = "疑似回声，未记入需求。";
+          if (turn.possibleEcho || (!job.auto && turn.overlaps)) reply.textContent = "疑似回声，未记入需求。";
           else record(job, turn.note);
         }
         return;
@@ -537,8 +579,9 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, sequence:0, opening:true};
-    if (state.stream_notes && collect.checked && button === mic) job.notes = [];
-    read.checked = !job.notes;
+    job.auto = !!(state.stream_notes && auto.checked && button === mic && "clarification" in state);
+    if (state.stream_notes && (collect.checked || job.auto) && button === mic) job.notes = [];
+    read.checked = job.auto || !job.notes;
     message = "";
     rollback = null;
     job.timer = setInterval(() => tick(job), 500);
@@ -594,7 +637,7 @@ function setupRealtime({token, request, render, write, poll}) {
                   Math.max(0,(pauseMs-quietMs)/1000).toFixed(1) + " 秒" :
                 !streaming && quietMs ? "正在判断停顿…" : timing);
           } else if (job.notes) {
-            hint.textContent = "只记需求 · 说完可说“整理一下方案”";
+            hint.textContent = job.auto ? "可以直接说需求、补充或改口。" : "只记需求 · 说完可说“整理一下方案”";
           } else if (job.last) {
             hint.textContent = "麦克风正在听 · 可随时插话";
           } else if (low >= 30) {
@@ -730,13 +773,13 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
       speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
-    start.hidden = !!job || !vision || (next.stream_notes && collect.checked);
+    start.hidden = !!job || !vision || (next.stream_notes && (collect.checked || auto.checked));
     probe.hidden = mic.hidden = !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
     el("rtReading").hidden = retry.hidden = !local || !job || job.probe || job.opening;
     if (job?.notes) {
-      el("rtReading").hidden = true;
+      el("rtReading").hidden = !job.auto || job.opening;
       announce.disabled = true;
     }
     submit.hidden = !local || !job?.listening || job.over;
@@ -750,6 +793,9 @@ function setupRealtime({token, request, render, write, poll}) {
       "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机。" +
       (next.stream_notes ? "边说边显示临时字幕，收尾后分段校对，每轮最多 180 秒。" : "每句最多 60 秒。") +
       "超长仅转写前段。请取得相关人员同意。";
+    if (next.stream_notes && auto.checked) {
+      el("rtConsent").textContent += "完整发言将自动在本机更新需求，可朗读追问。批准编码后才向 Codex 发送卡片与选中的源码。";
+    }
     if (local && !next.iteration && allowed("select")) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
     }
@@ -774,6 +820,7 @@ function setupRealtime({token, request, render, write, poll}) {
   return {
     sync, blocked, hasNotes,
     get active() { return !!session; },
+    get auto() { return !!session?.auto; },
     get inputDevice() { return state?.realtime === "local" ? device.value : ""; },
     beforeAction(action) {
       if (["listen","discard","reset","select"].includes(action)) quiet();
