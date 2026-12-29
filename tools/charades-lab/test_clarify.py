@@ -189,7 +189,7 @@ class Intent(unittest.TestCase):
     def test_focused_limit_preserves_other_clauses(self):
         old = dict(CARD, behavior="新增任务后显示剩余数", acceptance="新增后剩余数加一")
         question, _ = self.patch("再给任务名称加个长度限制", old, "补充", 行为="限制二十个字")
-        self.assertEqual(question["question"], ASK_LIMIT)
+        self.assertEqual(question["question"], "任务名称" + ASK_LIMIT)
         first, _ = self.patch("十个字符", question)
         self.assertIn("十个字符", first["behavior"])
         second, _ = self.patch("超过时显示错误", first)
@@ -202,6 +202,28 @@ class Intent(unittest.TestCase):
             self.assertIn("十二个字符", last[key])
             self.assertIn("显示错误", last[key])
             self.assertNotIn("十个字符", last[key])
+
+    def test_each_limit_belongs_to_its_own_field(self):
+        title = "任务名称最多十个字符"
+        original = dict(CARD, behavior=title, acceptance="核对" + title)
+        waiting, _ = self.patch("再给备注加个长度限制", original, "追问", 回答="备注的上限是多少？")
+        self.assertIn("备注", waiting["question"])
+        self.assertEqual(waiting["behavior"], title)
+        added, _ = self.patch("二十个字符", waiting, 行为="任务名称最多二十个字符")
+        for key in ("behavior", "acceptance"):
+            self.assertIn(title, added[key])
+            self.assertIn("备注最多二十个字符", added[key])
+        self.assertFalse(added["question"])
+        ask, _ = self.patch("改成十个字符", added)
+        self.assertTrue(ask["question"])
+        self.assertEqual(ask["behavior"], added["behavior"])
+        same, _ = self.patch("备注改成十个字符", ask)
+        self.assertFalse(same["question"])
+        revised, _ = self.patch("备注改成十五个字符", same)
+        for key in ("behavior", "acceptance"):
+            self.assertIn(title, revised[key])
+            self.assertIn("备注最多十五个字符", revised[key])
+            self.assertNotIn("备注最多十个字符", revised[key])
 
     def test_shared_colour_and_followup_do_not_clear_approval_gate(self):
         for behavior in ("按钮蓝色；标题蓝色", "按钮蓝色；标题红色", "按钮和标题都是蓝色"):

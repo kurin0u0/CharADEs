@@ -52,41 +52,93 @@ DEFAULT = "不改无关功能"
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
 
 
+ASK_FIELD = "要修改哪一个长度上限？"
+FIELD = r"[a-zA-Z0-9_\u4e00-\u9fff]{1,32}"
+FIELD_CHANGE = re.compile(
+    rf"(?:把|将)?(?P<name>{FIELD}?)(?:的?(?:字数|长度)?上限)?(?P<edit>(?:改成|改为|换成|调整为|限制为).+)"
+)
+
+
+def limit_question(raw, old):
+    if not old["goal"]:
+        return ASK_LIMIT  # the initial goal already records the subject
+    name = re.fullmatch(
+        rf"(?:请|再|另外|同时|也|帮我)*(?:给|为|把|限制)?({FIELD}?)(?:的|也)?(?:增加|加上|加个|加一个|设置|设个|加)?"
+        r"(?:长度限制|字数上限|最大长度|字符上限|长度)",
+        raw,
+    )
+    if name and name[1] not in ("加", "加个", "加一个", "设置", "增加", "再", "也"):
+        return name[1] + ASK_LIMIT
+    return ASK_FIELD if BOUND.search(old["behavior"]) else ASK_LIMIT
+
+
 def upper_bound(raw, old):
-    # Edit only the bound and its overflow condition, never the whole field.
-    bounds = list(BOUND.finditer(old["behavior"]))
-    if old["question"] != ASK_LIMIT and (not bounds or old["question"]):
+    # A new question names its field. A correction must identify one
+    # existing bound. Repeated numbers on different fields are independent.
+    question = old["question"]
+    pending = question.endswith(ASK_LIMIT)
+    if question and not pending and question != ASK_FIELD:
         return None
-    current = bounds[0] if len(bounds) == 1 else None
+    if not pending and not question and not BOUND.search(old["behavior"]):
+        return None
+    target = question.removesuffix(ASK_LIMIT) if pending else ""
+    if re.search(r"别|不要|不想|不用|不需要|不是|取消|去掉", raw):
+        return None
+    named = FIELD_CHANGE.fullmatch(raw)
+    if named and named["name"] not in ("不对", "先", "还是"):
+        if COUNT.search(named["name"]):
+            return None
+        if target and target != named["name"]:
+            return dict(old)
+        target, raw = named["name"], named["edit"]
+    elif question == ASK_FIELD:
+        if re.fullmatch(FIELD, raw) and raw in old["behavior"] and not COUNT.search(raw):
+            return dict(old, question=raw + ASK_LIMIT)
+        return dict(old)
+    bounds = list(BOUND.finditer(old["behavior"]))
+    if not target and not pending and len(bounds) == 1:
+        # Capture the explicit field, if any, even for a bare “改成十二个”.
+        prefix = re.split(r"[，。；,;]", old["behavior"][:bounds[0].start()])[-1]
+        if re.fullmatch(FIELD, prefix):
+            target = prefix
+    if target:
+        matches = [m for m in bounds if re.split(r"[，。；,;]", old["behavior"][:m.start()])[-1] == target]
+    else:
+        matches = bounds
+    current = matches[0] if len(matches) == 1 else None
     raw = re.sub(r"^超过上线(?=时|后|就|则)", "超过上限", raw)
     limit = UPPER.fullmatch(raw)
     if limit and len(COUNT.findall(raw)) <= 1:
-        if len(bounds) > 1:
-            return dict(old, question="要修改哪一个长度上限？")
-        if current and not COUNT.search(raw) and not re.search("最多|上限|改成|改为|调整为", raw):
+        if len(matches) > 1 or (target and not matches and not pending):
+            return dict(old, question=ASK_FIELD)
+        if current and not pending and not COUNT.search(raw) and not re.search("最多|上限|改成|改为|调整为", raw):
             return None
         value = limit["limit"]
         tail = limit["tail"] or (current[2] if current else "")
-    elif current and re.match(
-        r"(?:超[过出限长]|多[了于])(?:上限)?(?:时|后|就|则|要|的)", raw
-    ):
+    elif re.match(r"(?:超[过出限长]|多[了于])(?:上限)?(?:时|后|就|则|要|的)", raw):
+        if not current:
+            return dict(old, question=question or ASK_FIELD)
         value = current[1]
         tail = "，" + raw
     else:
         return None
 
-    rule = "最多" + value + "个字符" + (tail or "")
+    rule = target + "最多" + value + "个字符" + (tail or "")
     spec = dict(old, question="")
     if not current:
-        spec["behavior"] = append(old["behavior"], rule)
-        spec["acceptance"] = append(old["acceptance"], "检查输入上限，" + rule)
+        spec["behavior"] = "；".join(filter(None, (old["behavior"], rule)))
+        spec["acceptance"] = "；".join(filter(None, (old["acceptance"], "检查输入上限，" + rule)))
         return spec
-    spec["behavior"] = old["behavior"].replace(current[0], rule, 1)
+    before = target + current[0]
+    start = current.start() - len(target)
+    spec["behavior"] = old["behavior"][:start] + rule + old["behavior"][current.end():]
     for key in ("goal", "acceptance"):
         field = old[key]
-        if current[0] in field:
-            spec[key] = field.replace(current[0], rule, 1)
-        else:
+        if field.count(before) > 1:
+            return dict(old, question="验收或目标中有重复的上限，具体要改哪一处？")
+        if before in field:
+            spec[key] = field.replace(before, rule, 1)
+        elif not target and len(bounds) == 1 and len(COUNT.findall(field)) == 1:
             spec[key] = COUNT.sub(
                 lambda m: m[0].replace(current[1], value, 1)
                 if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0]) else m[0], field
@@ -255,11 +307,10 @@ def resolve(content, turns, previous, scope):
         and not re.search(r"下限|至少|最小|不要|去掉|取消", raw)
     ):
         spec = dict(old, goal=old["goal"] or raw)
-        ask = ASK_LIMIT
-    elif old["question"] == ASK_LIMIT and not re.search(r"取消|去掉", raw):
-        if kind != "限制":
-            spec = dict(old)
-        ask = ASK_LIMIT
+        ask = limit_question(raw, old)
+    elif old["question"].endswith(ASK_LIMIT) and not re.search(r"取消|去掉", raw):
+        spec = dict(old)
+        ask = old["question"]
     elif (
         old["question"]
         and "标题" in old["goal"]
