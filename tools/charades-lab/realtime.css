@@ -58,3 +58,9 @@
 #rtPanel #rtSubmit { color: white; background: var(--accent) }
 #rtPanel #rtRetry:not([hidden]) + #rtSubmit[hidden] { display: inline-block !important; visibility: hidden }
 #rtPanel:has(#rtProgress:not([hidden])) ~ #workspace :is(#stage,#note,#card,#candidateTitle) { scroll-margin-top: 310px }
+
+#rtPace { display: inline-flex; align-items: center; gap: 9px; margin: 6px 0; flex-wrap: wrap }
+#rtPause { max-width: 100%; padding: 5px; border: 1px solid #9bb7ac; border-radius: 6px; background: white; color: inherit }
+#rtLive { margin: 6px 0; padding: 7px 12px; background: white; border-left: 3px solid var(--accent); border-radius: 4px }
+#rtCaptionLabel { font-size: .78rem; color: var(--accent) }
+#rtCaption { margin-top: 3px; line-height: 1.45; max-height: 4.35em; overflow: auto; overflow-wrap: anywhere; font-size: 1.04rem }

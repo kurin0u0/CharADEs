@@ -163,7 +163,10 @@ def dialogue_input(data):
 
 
 class ProjectServer(LocalServer):
-    def __init__(self, lab, decode, model=None):
+    def __init__(self, lab, decode, model=None, *, captions=None):
+        if captions is not None and lab.realtime != "local":
+            raise ValueError("流式字幕仅支持本机模式。")
+        lab.stream_notes = captions is not None
         capture = lab.visual or lab.dialogue or lab.realtime
         self.room = None
         super().__init__(lab, VisualHandler if capture else ProjectHandler)
@@ -176,7 +179,7 @@ class ProjectServer(LocalServer):
                     return decode(pcm)
 
             self.decode = recognize
-            self.room = realtime.Room(lab, recognize, model)
+            self.room = realtime.Room(lab, recognize, model, captions=captions)
         lab.origin = self.origin
         # Periodic health checks must not extend an idle preview indefinitely.
         self.touch_on_state = not lab.vite
@@ -239,7 +242,10 @@ def main(argv=None):
         metavar="FILE",
         help="与 --stack 同用，选择允许编辑的 Web API 入口",
     )
+    parser.add_argument("--stream-notes", action="store_true", help="启用本机流式字幕与思考停顿")
     args = parser.parse_args(argv)
+    if args.stream_notes and args.realtime != "local":
+        parser.error("--stream-notes 需要 --realtime local。")
     if args.edit_api is not None and (not args.edit_api or args.stack is None):
         parser.error("--edit-api 需要 --stack 和非空的仓库相对路径。")
     directory = args.vite if args.stack is None else args.stack
@@ -277,7 +283,15 @@ def launch(args, directory, parser, model):
             decode = load_decoder()
         except (ImportError, OSError, ValueError, RuntimeError):
             parser.error("无法加载本机 SenseVoice，请按 README 核对语音环境。")
-        with ProjectServer(lab, decode, model) as server:
+        captions = None
+        if args.stream_notes:
+            from streaming_asr import load_captions
+
+            try:
+                captions = load_captions()
+            except (ImportError, OSError, ValueError, RuntimeError):
+                parser.error("字幕模型不可用，请先运行 python3.13 -B setup_captions.py。")
+        with ProjectServer(lab, decode, model, captions=captions) as server:
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
             if lab.stack:

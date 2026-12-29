@@ -29,7 +29,7 @@ PACKAGES = {
 
 
 def _verify(path, expected):
-    if not path.is_file(follow_symlinks=False):
+    if path.is_symlink() or not path.is_file():
         raise ValueError(f"缺少普通文件 {path}")
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != expected:

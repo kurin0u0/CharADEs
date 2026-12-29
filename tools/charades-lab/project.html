@@ -73,12 +73,23 @@
         <select id="rtDevice" autocomplete="off"><option value="">浏览器默认</option></select>
         <span id="rtSource"></span>
       </div>
+      <label id="rtPace" hidden>等我想一想
+        <select id="rtPause">
+          <option value="2400">停顿 2.4 秒后收尾</option>
+          <option value="5000">停顿 5 秒后收尾</option>
+          <option value="0">只在点「说完了」时收尾</option>
+        </select>
+      </label>
       <div id="rtInput" hidden>
         <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
         <span id="rtDb" class="mono"></span>
         <span id="rtHint"></span>
         <button id="rtRetry" type="button" hidden>重新听</button>
         <button id="rtSubmit" hidden>说完了</button>
+      </div>
+      <div id="rtLive" hidden>
+        <strong id="rtCaptionLabel">实时字幕 · 待校对</strong>
+        <div id="rtCaption" dir="auto"></div>
       </div>
       <p id="rtConsent"></p>
       <div id="rtProgress" hidden>
