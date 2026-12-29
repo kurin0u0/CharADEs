@@ -23,3 +23,7 @@
 ## #65 对照回执
 
 [流式协议](../03-specs/api/stream-notes-api-astra.md) 新增可选 `X-Lab-ASR-Check` 和只读结果 `asr_check`。已选区的明确首选模式可返回 `asr_match`，仅表示两份转写是否逐字相同。保留 `relisten` 原有语义。
+
+## 第三轮
+
+沿用 [流式协议](../03-specs/api/stream-notes-api-astra.md) 的鉴权与本机处理边界。为无文件聊天和单次补答增加可选头，复听段数、待补问题与复原文本只属于当前轮。既有 `/action`、`/realtime/confirm`、授权凭据及 Spec 格式不变。

@@ -28,3 +28,9 @@
 4. 不动 #48。关闭复听开关即可停用第二个解码器。若需回退工具，用本轮前 `1fce6df` 另起副本，保留用户对话和工作区。
 
 #62 已合入 `a987eb8`。实现单 #63 的[声学对照](../mandarin-asr/acoustic-evaluation-astra.md)分开记录原始定稿、复听与实际采用。安装和启动见[本机操作](../../tools/charades-lab/README.md)。首选识别器需要在每次开麦前单独选择。
+
+## 第三轮 · #67
+
+契约经两份独立审阅和 CI 合入后再开实现单。Astra 负责主实现、测试与交付。Antigravity Neon XHigh 独立审阅，Claude 周额度不足时采用 Owner 指定的独立 Neon XHigh 替补。每个 PR 修订后再次审阅当前 head，批准后重跑 CI。保留 GitHub 与 connector bot 回执。
+
+合并后从干净版本另起独立 nodefun 副本，用本机模型与 Chrome 核对 A7–A9。新入口沿用 `--realtime local --stream-notes --mandarin-relisten`。只看转写可关闭对话。关闭复听开关恢复单一识别器。若发生授权或错误拼接问题，停止新入口、保留工作区，用 `38b9ad2` 在新副本验证回退。#48 和原试用副本不动。M5 仅由本人另行参与。
