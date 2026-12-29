@@ -90,8 +90,9 @@
         本次允许语音确认 · 自动定位文件并追问
       </label>
       <label id="rtPreferMode" hidden><input type="checkbox" id="rtPreferASR" autocomplete="off">
-        本次普通口述优先用 FireRedASR2 · 不影响文件定位或批准，听错可直接改口
+        本次普通口述优先用 FireRedASR2 · 说完自动复听
       </label>
+      <div id="rtASRStatus" role="status" hidden></div>
       <section id="rtLedger" hidden aria-label="未整理的口述">
         <div id="rtNotes"></div>
         <div class="rt-tools">
@@ -105,7 +106,7 @@
         <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
         <span id="rtDb" class="mono"></span>
         <span id="rtHint"></span>
-        <button id="rtRetry" type="button" hidden>重新听</button>
+        <button id="rtRetry" type="button" hidden>丢弃重说</button>
         <button id="rtSubmit" hidden>说完了</button>
       </div>
       <div id="rtLive" hidden>

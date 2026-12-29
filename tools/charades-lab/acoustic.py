@@ -103,7 +103,8 @@ class Listener:
         self.decode = decode
         self.slot = threading.Lock()
 
-    def compare(self, pcm, first, cancelled, *, prefer=False):
+    def read(self, pcm, first, cancelled):
+        """Return a safe second reading, independent of any adoption policy."""
         if (
             len(pcm) > MAX_AUDIO
             or excluded(first)
@@ -118,7 +119,9 @@ class Listener:
             nonlocal result
             try:
                 if not cancelled.is_set():
-                    result = decide(first, self.decode(pcm), prefer=prefer)
+                    second = self.decode(pcm)
+                    if not excluded(second):
+                        result = second
             except Exception:  # noqa: BLE001 - never log private inference failures
                 result = None
             finally:

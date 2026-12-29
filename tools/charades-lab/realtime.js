@@ -21,7 +21,10 @@ function setupRealtime({token, request, render, write, poll}) {
   const auto = el("rtAuto"), tips = el("rtTips"), manualTips = tips.textContent;
   const hands = el("rtHandsFree"), challenge = el("rtChallenge"), voiceHint = el("rtVoiceAction");
   const prefer = el("rtPreferASR"), preference = el("rtPreferMode");
+  const asrStatus = el("rtASRStatus");
+  const emptyProject = () => state.phase === "IDLE" && !state.selected.length;
   let preferOnce = false;
+  prefer.onchange = () => render();
   prefer.onclick = event => {
     if (!event.isTrusted || preference.hidden || session) return event.preventDefault();
     preferOnce = prefer.checked;
@@ -169,6 +172,26 @@ function setupRealtime({token, request, render, write, poll}) {
     reply.textContent = "已记下，请继续说。";
   }
 
+  function syncASR(job) {
+    let status = "";
+    const chosen = job ? job.preferASR : preferOnce && !preference.hidden;
+    if (job ? job.check : chosen && auto.checked && emptyProject()) {
+      status = "FireRedASR2 · 仅试用转写，不更新 Spec。说一句短话，停顿或点「说完了」。" +
+        (job ? "要改项目，请结束对话后先选齐文件。" : "要改项目，请先选齐文件再开麦。");
+    } else if (chosen) {
+      status = (job ? job.hands : hands.checked) && !state.selected.length ?
+        "先用原始转写定位文件。定位完成后，普通短句自动复听。" :
+        !allowed("clarify") && state.phase === "IDLE" ?
+          "文件还没选齐，请先选择前端和后端文件。" :
+          job?.asrStatus || "FireRedASR2 · 自动澄清时复听普通短句。";
+    } else if (!job && !preference.hidden && auto.checked && emptyProject()) {
+      status = "未选文件。勾选 FireRedASR2 可直接试用转写。要更新 Spec，请先选齐文件。";
+    }
+    if (status && chosen) status += " 复听限 12 秒内的整段音频。";
+    asrStatus.hidden = !status;
+    if (status !== asrStatus.textContent) asrStatus.textContent = status;
+  }
+
   function syncNotes(job, busy) {
     el("rtMode").hidden = !state.stream_notes || !!job;
     el("rtAutoMode").hidden = !state.stream_notes || !("clarification" in state) || !!job;
@@ -178,8 +201,9 @@ function setupRealtime({token, request, render, write, poll}) {
     if (preference.hidden) preferOnce = false;
     prefer.checked = preferOnce;
     panel.dataset.auto = String(!!job?.auto);
-    el("rtLedger").hidden = !job?.notes;
-    if (!job?.notes) return;
+    syncASR(job);
+    el("rtLedger").hidden = !job?.notes || job.check;
+    if (!job?.notes || job.check) return;
     if (job.displayRevision != null && state.revision !== job.displayRevision) {
       comparison(job);
       heard.textContent = reply.textContent = "";
@@ -240,7 +264,7 @@ function setupRealtime({token, request, render, write, poll}) {
   }
 
   async function submitNotes(job) {
-    if (!job?.notes || !valid(job) || organize.disabled) return;
+    if (!job?.notes || job.check || !valid(job) || organize.disabled) return;
     const notes = selected(job), action = draftAction(job);
     const row = job.displayed?.box.checked ? job.displayed : null;
     if (job.auto && (job.displayed !== row || job.displayRevision != null)) comparison(job, row);
@@ -435,6 +459,7 @@ function setupRealtime({token, request, render, write, poll}) {
     comparison(job);
     clearFrame();
     heard.textContent = latency.textContent = scope.textContent = "";
+    job.asrStatus = "";
     reply.textContent = "已丢弃当前这句，请重新说。";
     render();
   };
@@ -510,7 +535,7 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function syncApproval(job) {
     const panel = el("rtApproval");
-    panel.hidden = !state.hands_free || !job || job.probe || job.opening;
+    panel.hidden = !state.hands_free || !job || job.probe || job.opening || job.check;
     if (panel.hidden) return;
     panel.classList.toggle("inactive", !job.hands);
     if (!job.hands) {
@@ -762,7 +787,8 @@ function setupRealtime({token, request, render, write, poll}) {
         "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
       turn.sent = true;
       turn.authorized = !partial && pcm.byteLength <= 8*32000 && !!eligible(job, turn);
-      const usePreferred = job.preferASR && !partial && pcm.byteLength <= 12*32000 &&
+      const short = !partial && pcm.byteLength <= 12*32000;
+      const usePreferred = job.preferASR && !job.check && short &&
         !job.notes.length && !job.submitting && !job.challenge && !job.pending && !job.listening &&
         allowed("clarify") && sameSelection(job, turn);
       const result = await fetch("/realtime/turn", {
@@ -770,6 +796,7 @@ function setupRealtime({token, request, render, write, poll}) {
         headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
           ...(partial ? {"X-Lab-Partial":"1"} : job.notes ? {"X-Lab-Notes":"1"} : {}),
           ...(usePreferred ? {"X-Lab-Prefer-ASR":"1"} : {}),
+          ...(job.check && !partial ? {"X-Lab-ASR-Check":"1"} : {}),
           ...(turn.authorized ? {"X-Lab-Voice":"1"} : {}),
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
@@ -811,6 +838,7 @@ function setupRealtime({token, request, render, write, poll}) {
             receipt = data;
           } else if (data.heard) {
             turn.transcribed = true;
+            if (job.check && (job.pending || job.listening)) continue;
             if (job.provider === "local") {
               // Even long echo fragments can pass the voice detector. Break
               // the output→input cycle without silencing the user's mic.
@@ -840,7 +868,9 @@ function setupRealtime({token, request, render, write, poll}) {
             // spoke. Overlap alone must not swallow a genuine stop or end.
             const interrupted = job.auto && turn.transcribed &&
               (data.control === "stop" || data.control === "end");
-            if (job.notes && (turn.possibleEcho || (turn.overlaps && !interrupted))) {
+            if (job.check && data.control !== "end") {
+              reply.textContent = unclear ? "没有听清，请再说一遍。" : "仅试用转写，控制口令未执行。";
+            } else if (job.notes && (turn.possibleEcho || (turn.overlaps && !interrupted))) {
               reply.textContent = "疑似回声，未执行。";
             } else if (job.auto && data.control === "organize") {
               reply.textContent = "方案会随口述更新，请核对下方 Spec。";
@@ -851,6 +881,26 @@ function setupRealtime({token, request, render, write, poll}) {
           } else if (job.notes) {
             if (!data.done || !turn.transcribed) throw Error();
             complete = true;
+            if (job.check) {
+              // The two readings can only be displayed. Even fallback, a long
+              // turn, or an obsolete check must never enter the notes queue.
+              if (job.pending || job.listening || turn.revision !== state.revision) continue;
+              const other = data.asr_check;
+              if (other != null && (!short || typeof other !== "string" ||
+                  !other.trim() || Array.from(other).length > 500)) throw Error();
+              const same = other === heard.textContent;
+              comparison(job, null, !short ? "超过 12 秒，未复听" :
+                !other ? "本句仅有原始转写" : same ? "两份转写一致" : "两份转写有差异",
+                "", same ? "" : other);
+              original.hidden = false;
+              continue;
+            }
+            if (job.preferASR && !job.pending && !job.listening && state.selected.length) {
+              job.asrStatus = !short ? "本段音频超过 12 秒，未复听。" :
+                !usePreferred ? "本句未使用首选模式。" : data.asr_match === true ?
+                "FireRedASR2 已复听，两份转写一致。" : data.asr_match === false ?
+                "FireRedASR2 已复听，两份转写有差异。" : "本句没有可用的复听结果。";
+            }
             turn.note = heard.textContent;
             if (job.auto && data.relisten != null) {
               const {text, decision} = data.relisten;
@@ -931,8 +981,9 @@ function setupRealtime({token, request, render, write, poll}) {
     job.hands = !!(state.hands_free && state.stream_notes && hands.checked && button === mic);
     job.auto = job.hands || !!(state.stream_notes && auto.checked && button === mic && "clarification" in state);
     job.preferASR = job.auto && preferOnce && prefer.checked && state.mandarin_relisten;
+    job.check = !!(job.preferASR && !job.hands && emptyProject());
     if (state.stream_notes && (collect.checked || job.auto) && button === mic) job.notes = [];
-    read.checked = job.auto || !job.notes;
+    read.checked = !job.check && (job.auto || !job.notes);
     message = "";
     rollback = null;
     job.timer = setInterval(() => tick(job), 500);
@@ -979,7 +1030,7 @@ function setupRealtime({token, request, render, write, poll}) {
             job.peak = Math.max(job.peak,rms);
             hint.textContent = "请对着麦克风说话 · 只测音量，不转写";
           } else if (rearming) {
-            hint.textContent = "请先停顿。若一直无法继续，请点「重新听」。";
+            hint.textContent = "请先停顿。若一直无法继续，请点「丢弃重说」。";
           } else if (job.listening && duration) {
             const elapsed = Math.min(duration/1000,seconds);
             hint.textContent = job.over ? "请先停顿，下一句将单独识别。" :
@@ -989,7 +1040,8 @@ function setupRealtime({token, request, render, write, poll}) {
                   Math.max(0,(pauseMs-quietMs)/1000).toFixed(1) + " 秒" :
                 !streaming && quietMs ? "正在判断停顿…" : timing);
           } else if (job.notes) {
-            hint.textContent = job.auto ? "可以直接说需求、补充或改口。" : "只记需求 · 说完可说“整理一下方案”";
+            hint.textContent = job.check ? "直接说一句，结束后自动对照。" :
+              job.auto ? "可以直接说需求、补充或改口。" : "只记需求 · 说完可说“整理一下方案”";
           } else if (job.last) {
             hint.textContent = "麦克风正在听 · 可随时插话";
           } else if (low >= 30) {
@@ -1026,6 +1078,8 @@ function setupRealtime({token, request, render, write, poll}) {
           job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
           if (overlap) job.lastOverlap = now;
           if (job.hands && (!job.start || overlap)) clearChallenge(job);
+          job.asrStatus = "";
+          if (job.check) heard.textContent = reply.textContent = "";
           comparison(job);
           if (!job.notes) interrupt(job);
           else if (tts.active) progress.interrupt();
@@ -1073,7 +1127,8 @@ function setupRealtime({token, request, render, write, poll}) {
         render();
         return;
       }
-      reply.textContent = (audioOnly ? "只听语音，不看画面。" : "可以问画面里的细节。") +
+      reply.textContent = job.check ? timing + "，只显示当前句。试用期间不会回答或执行指令。" :
+        (audioOnly ? "只听语音，不看画面。" : "可以问画面里的细节。") +
         timing + "。直接插话可打断，说“先停下”停止后台任务。";
       render();
     } catch {
@@ -1104,7 +1159,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const changed = state && state.voice_scope !== next.voice_scope;
     state = next;
     const vision = usable(next), audio = audioAllowed(next);
-    const lost = session && (session.provider !== next.realtime ||
+    const lost = session && (session.provider !== next.realtime || (session.check && !emptyProject()) ||
       (session.audioOnly ? !audio || session.scope !== next.voice_scope :
         !vision || session.branch !== next.branch || next.dev_url !== session.url || session.frame !== el("live")));
     if (changed || offline || document.hidden || !navigator.onLine) {
@@ -1127,11 +1182,11 @@ function setupRealtime({token, request, render, write, poll}) {
     if (panel.hidden) return;
     el("rtPace").hidden = !next.stream_notes || !!job;
     syncNotes(job, busy || offline || locked);
-    el("rtProgress").hidden = !local;
+    el("rtProgress").hidden = !local || !!job?.check;
     if (local) {
       el("rtCue").textContent = progress.sync(next, !!job?.notes || blocked() || !!job?.turn || offline);
       announce.disabled = offline || next.phase === "LISTENING";
-      el("rtSpeakerMode").hidden = !!job && (job.probe || !!job.notes && !job.auto);
+      el("rtSpeakerMode").hidden = !!job && (job.probe || job.check || !!job.notes && !job.auto);
       read.disabled = external.disabled = !!job?.protected;
       replay.hidden = !job || (!job.protected && !canReplay(job));
       replay.textContent = job?.protected ? "打断朗读" : "完整重听";
@@ -1142,8 +1197,9 @@ function setupRealtime({token, request, render, write, poll}) {
       job.turn ? "processing" : "ready";
     panel.dataset.status = status;
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
-      speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
-    el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
+      speaking:"正在听…",processing:job?.turn?.transcribed && !job.notes ? "正在回答…" :
+        "正在本机转写…",ready:"麦克风已开启"}[status];
+    el("rtModel").textContent = job?.check ? "SenseVoice + FireRedASR2 · 本机" : cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
     if (next.hands_free && job && !job.probe && !job.opening) {
       el("rtModel").textContent += job.hands ? " · 语音确认已开启" : " · 未开启语音确认";
     }
@@ -1159,7 +1215,7 @@ function setupRealtime({token, request, render, write, poll}) {
       el("rtStatus").textContent = "外放保护 · 暂停收音";
     }
     if (job?.notes) {
-      el("rtReading").hidden = !job.auto || job.opening;
+      el("rtReading").hidden = !job.auto || job.opening || job.check;
       announce.disabled = true;
     }
     submit.hidden = !local || !job?.listening || job.over;
@@ -1177,7 +1233,7 @@ function setupRealtime({token, request, render, write, poll}) {
       el("rtConsent").textContent += "本次纯语音允许审批。可留空文件范围，在本机定位并起草 Spec。每次先说动作，再复述动作和屏幕数字。编码会把 Spec 和所选源码发给 Codex 订阅。" +
         (next.api_entry ? "运行前须核对候选 Diff 和完整 API。" : "编码后将运行本机项目。") +
         "提交仅写入本地任务分支。语音无法鉴别说话人，请在安静、可信的环境中使用。";
-    } else if (next.stream_notes && auto.checked) {
+    } else if (next.stream_notes && auto.checked && allowed("clarify")) {
       el("rtConsent").textContent += "完整发言将自动在本机更新需求，可朗读追问。批准编码后才向 Codex 发送卡片与选中的源码。";
     }
     if (next.hands_free && !hands.checked && availableAction()) {
@@ -1186,6 +1242,7 @@ function setupRealtime({token, request, render, write, poll}) {
     if (local && !next.iteration && allowed("select") && !hands.checked) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
     }
+    if (!job && preferOnce && auto.checked && emptyProject()) mic.textContent = "只开麦 · 试用复听";
     end.hidden = !job;
     end.textContent = job?.probe ? "取消检测" : "结束对话";
     if (!job) el("rtTime").textContent = "";

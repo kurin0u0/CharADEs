@@ -166,6 +166,7 @@ class LocalTurns(unittest.TestCase):
 
     def setUp(self):
         voice.VoiceSessions.setUp(self)
+        self.check_headers = {"X-Lab-Notes": "1", "X-Lab-ASR-Check": "1"}
         self.lab.stream_notes = True
         self.lab.selected = ["form.tsx"]
         self.room.captions = Mock()
@@ -176,6 +177,110 @@ class LocalTurns(unittest.TestCase):
 
     def send(self, i=1, pcm=b"00"):
         return self.turn(self.sid, i, audio=pcm, **{"X-Lab-Notes": "1"})
+
+    def test_blank_project_comparison_is_display_only_and_per_turn(self):
+        self.lab.selected = []
+        for n, second in enumerate(("十个字符", "十个字福", "十五个字符"), 1):
+            self.second.return_value = second
+            heard, done = self.turn(self.sid, n, **self.check_headers)
+            self.assertEqual(heard["heard"], "十个字福")
+            self.assertEqual(done, {"done": True, "tokens": None, "asr_check": second})
+        self.assertEqual(self.send(4)[-1], {"done": True, "tokens": None})
+        self.assertEqual(self.second.call_count, 3)
+        self.assertFalse(self.room.history)
+        self.assertIsNone(self.room.approval)
+        self.model.assert_not_called()
+
+    def test_check_header_requires_local_notes_and_an_idle_blank_project(self):
+        headers = self.check_headers
+        self.turn(self.sid, status=409, **headers)
+        self.lab.selected = []
+        self.turn(self.sid, status=400, **{"X-Lab-ASR-Check": "1"})
+        for key, value in (
+            ("X-Lab-ASR-Check", "0"),
+            ("x-lab-asr-check", "1"),
+            ("X-Lab-Voice", "1"),
+            ("X-Lab-Prefer-ASR", "1"),
+            ("X-Lab-Partial", "1"),
+        ):
+            self.turn(self.sid, status=400, **(headers | {key: value}))
+        self.turn(self.sid, status=400, frame=True, **headers)
+        self.lab.phase = "SPEC_DRAFTING"
+        self.turn(self.sid, status=409, **headers)
+        self.lab.phase = "IDLE"
+        self.room.close(self.sid)
+        self.lab.hands_free = True
+        authorized = self.grant(hands_free=True)
+        self.turn(authorized, status=409, **headers)
+        self.room.relisten = None
+        self.turn(authorized, status=400, **headers)
+        self.decode.assert_not_called()
+        self.second.assert_not_called()
+
+    def test_check_skips_controls_overruns_and_unsafe_alternatives(self):
+        self.lab.selected = []
+        for n, text in enumerate(("确认提交", "先停下", "回滚", "整理一下方案"), 1):
+            self.decode.return_value = text
+            self.assertEqual(
+                self.turn(self.sid, n, **self.check_headers), [{"control": "ignored"}]
+            )
+        plain = {"done": True, "tokens": None}
+        self.decode.return_value = "一二三四"
+        self.assertEqual(
+            self.turn(self.sid, 5, **self.check_headers), [{"control": "ignored"}]
+        )
+        self.decode.return_value = "十个字符"
+        self.assertEqual(
+            self.turn(
+                self.sid, 6, audio=bytes(acoustic.MAX_AUDIO + 2), **self.check_headers
+            )[-1],
+            plain,
+        )
+        self.second.assert_not_called()
+        for n, text in enumerate(("确认编码", "回滚", "４３２１", "", "字" * 501), 7):
+            self.second.return_value = text
+            self.assertEqual(self.turn(self.sid, n, **self.check_headers)[-1], plain)
+        self.second.side_effect = RuntimeError("private")
+        self.assertEqual(self.turn(self.sid, 12, **self.check_headers)[-1], plain)
+        self.decode.return_value = "结束对话"
+        self.assertEqual(
+            self.turn(self.sid, 13, **self.check_headers)[-1]["control"], "end"
+        )
+        self.assertIsNone(self.room.approval)
+        self.model.assert_not_called()
+
+    def test_check_suppresses_late_selection_and_cancellation(self):
+        def select(_):
+            self.lab.selected.append("form.tsx")
+            return "十个字符"
+
+        def cancel(_):
+            self.room.cancel(self.sid, 2)
+            return "十个字符"
+
+        self.lab.selected = []
+        self.second.side_effect = select
+        self.assertEqual(self.turn(self.sid, **self.check_headers)[-1], {"error": True})
+        self.lab.selected = []
+        self.second.side_effect = cancel
+        self.assertEqual(
+            self.turn(self.sid, 2, **self.check_headers)[-1], {"error": True}
+        )
+
+    def test_only_valid_preferred_readings_report_exact_match(self):
+        headers = {"X-Lab-Notes": "1", "X-Lab-Prefer-ASR": "1"}
+        self.second.return_value = self.decode.return_value
+        done = self.turn(self.sid, **headers)[-1]
+        self.assertEqual(done, {"done": True, "tokens": None, "asr_match": True})
+        self.second.return_value = "十个字符"
+        done = self.turn(self.sid, 2, **headers)[-1]
+        self.assertIs(done["asr_match"], False)
+        self.assertEqual(done["relisten"]["decision"], "use")
+        self.assertNotIn("asr_match", self.send(3)[-1])
+        self.second.return_value = "确认提交"
+        self.assertEqual(
+            self.turn(self.sid, 4, **headers)[-1], {"done": True, "tokens": None}
+        )
 
     def test_preference_is_strict_and_one_utterance_only(self):
         headers = {"X-Lab-Notes": "1", "X-Lab-Prefer-ASR": "1"}
