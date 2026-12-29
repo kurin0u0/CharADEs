@@ -6,6 +6,8 @@ const {once} = require("node:events");
 const {chromium} = require("playwright-core");
 
 const fixture = String.raw`
+import signal
+import threading
 from project import ProjectLab
 from project_server import ProjectServer
 from test_vite_flow import APP, CARD, ViteFlowTests
@@ -34,7 +36,13 @@ try:
     with ProjectServer(f.lab, lambda pcm: next(phrases), model,
                        captions=lambda: lambda pcm: "整理一下方案") as server:
         print(server.origin + "/", flush=True)
-        server.serve_forever()
+        # Raising KeyboardInterrupt while ThreadingMixIn starts a request
+        # thread can strand the test process in server_close().
+        done = threading.Event()
+        signal.signal(signal.SIGINT, lambda *_: done.set())
+        server.timeout = 0.2
+        while not done.is_set():
+            server.handle_request()
 except KeyboardInterrupt:
     pass
 finally:
@@ -170,6 +178,7 @@ async function test(p, url) {
   } finally {
     server.kill("SIGINT");
     await browser?.close();
-    await exited;
+    const [code] = await exited;
+    assert.equal(code, 0, "fixture failed during shutdown");
   }
 })().catch(err => { console.error(err); process.exitCode=1; });

@@ -13,3 +13,7 @@
 - 沿用每句必填的 X-Lab-Session、X-Lab-Turn 和 X-Lab-Revision。页面在开口时固定版本。语音授权只允许在版本仍相同且无排队口述、回声或待处理记录的完整 notes 轮附 X-Lab-Voice 为 1。其他轮次不能产生挑战或凭据。
 - 首句签发 challenge 时冻结 session、voice_scope、revision、阶段、action 和轮号。第二句必须是下一轮，逐项与首句和项目当前状态核对，proof 继承同一组绑定并绑定第二句轮号。confirm 重新核对这组绑定与当前 actions，禁止把 rev 1 的挑战或凭据带到 rev 2。追问未解决、版本变化、凭据失效或重复消费都拒绝执行，confirm 返回 409。
 - locate 每次最多展示三个候选项。前端候选和联调 API 的最终组合仍受原选区校验约束。
+
+## 返回字段
+
+`location.candidates` 和 `location.reasons` 为 file、reason 字符串组成的数组，分别描述待选项和已选项。没有匹配时继续处于 IDLE。挑战的 code 为四位数字字符串，保留前导零。proof 为 48 个小写十六进制字符。审批事件是独立的终止事件，无 heard、音频或助手正文。不能确认的口令只提示忽略或未听清，不会替用户重试。消费成功返回原项目操作的状态快照。

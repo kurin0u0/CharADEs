@@ -17,8 +17,13 @@ function setupRealtime({token, request, render, write, poll}) {
   const hasNotes = action => !!(session?.notes && (session.notes.length || session.turn || session.pending) &&
     ["approve", "commit", "run"].includes(action));
   const auto = el("rtAuto"), tips = el("rtTips"), manualTips = tips.textContent;
-  collect.onchange = () => { if (collect.checked) auto.checked = false; render(); };
-  auto.onchange = () => { if (auto.checked) collect.checked = false; render(); };
+  const hands = el("rtHandsFree"), challenge = el("rtChallenge"), voiceHint = el("rtVoiceAction");
+  const modes = [collect, auto, hands];
+  for (const mode of modes) mode.onchange = () => {
+    if (mode.checked) for (const other of modes) if (other !== mode) other.checked = false;
+    render();
+  };
+  const draftAction = job => job.hands && !state.selected.length ? "locate" : job.auto ? "clarify" : "local_spec";
 
   function respond(job, text) {
     if (!valid(job) || job.listening || job.turn || job.pending || job.notes.length) return;
@@ -49,6 +54,7 @@ function setupRealtime({token, request, render, write, poll}) {
   function syncNotes(job, busy) {
     el("rtMode").hidden = !state.stream_notes || !!job;
     el("rtAutoMode").hidden = !state.stream_notes || !("clarification" in state) || !!job;
+    el("rtHandsMode").hidden = !state.hands_free || !!job;
     panel.dataset.auto = String(!!job?.auto);
     el("rtLedger").hidden = !job?.notes;
     if (!job?.notes) return;
@@ -68,7 +74,7 @@ function setupRealtime({token, request, render, write, poll}) {
     }
     const notes = selected(job), size = Array.from(notes.join("")).length;
     const hold = busy || !!job.submitting;
-    const ready = allowed(job.auto ? "clarify" : "local_spec");
+    const ready = allowed(draftAction(job));
     for (const row of job.notes) row.box.disabled = hold;
     clear.disabled = hold || !job.notes.length || !!job.turn || job.listening;
     organize.disabled = hold || blocked() || !!job.turn || !!job.pending || !ready ||
@@ -77,10 +83,14 @@ function setupRealtime({token, request, render, write, poll}) {
     organize.hidden = job.auto && !job.held;
     clear.hidden = job.auto && !job.notes.length;
     organize.textContent = job.auto ? "继续澄清" : "整理 Spec";
-    tips.textContent = job.auto ? "完整口述自动更新下方 Spec。可直接回答或改口，只有点击批准才交给 Codex。" : manualTips;
+    tips.textContent = job.hands ? "可直接补充或改口。待处理的口述会阻止批准。结束对话会撤销语音授权。" :
+      job.auto ? "完整口述自动更新下方 Spec。可直接回答或改口，只有点击批准才交给 Codex。" : manualTips;
     const latest = state.spec;
     el("rtCount").textContent = job.submitting ? "本机整理中…" : size > 2400 ? "超过 2400 字，请取消部分勾选" :
+      job.hands && !ready ? job.notes.length ? "有未处理的口述，请核对记录" : "等待下一轮" :
       !ready ? "请先选齐文件并等待任务结束" :
+      job.hands && !state.selected.length && !job.notes.length ? state.location?.candidates?.length ?
+        "查看下方候选，可说“选第一个”或“取消选择”" : "说说你的需求，我会在本机定位相关文件" :
       job.auto && !job.notes.length ? latest?.question ? "等待补充" :
         latest ? "当前方案 · " + latest.behavior : "说说你想改什么" :
       "已选 " + notes.length + " / " + job.notes.length + " 句 · " + size + " 字";
@@ -98,7 +108,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const notes = selected(job);
     job.submitting = {revision:state.revision, count:job.notes.length, text:notes.join("\n")};
     job.held = false;
-    if (!await write(job.auto ? "clarify" : "local_spec", {notes}) && valid(job)) {
+    if (!await write(draftAction(job), {notes}) && valid(job)) {
       job.held = true;
       job.submitting = null;
       reply.textContent = "请核对记录和当前 Spec，未自动重试。";
@@ -252,6 +262,7 @@ function setupRealtime({token, request, render, write, poll}) {
     if (!event.isTrusted || retry.hidden || !job || !valid(job)) return;
     // Keep this grant and track, discard the current utterance and late worklet
     // messages. Never retry an HTTP request or cancel the background task.
+    clearChallenge(job);
     interrupt(job);
     job.pending = null;
     job.stream?.discard();
@@ -287,6 +298,89 @@ function setupRealtime({token, request, render, write, poll}) {
   const usable = s => s.realtime && s.iteration && s.dev_url && s.phase !== "IDLE" && canTalk(s);
   const audioAllowed = s => s.realtime === "local" && s.voice_scope && canTalk(s);
 
+  const commands = {approve:"确认编码", run:"确认运行", commit:"确认提交"};
+  function availableAction() {
+    if (state.phase === "AWAITING_APPROVAL" && allowed("approve") && state.spec && !state.spec.question) return "approve";
+    if (state.phase === "AWAITING_RUN" && allowed("run") && state.candidate && !el("candidate").hidden) return "run";
+    if (state.phase === "PREVIEW_ALIGN" && allowed("commit") && state.diff && state.dev_url &&
+        el("live")?.src === state.dev_url) return "commit";
+    return "";
+  }
+
+  function readyAction(job, turn) {
+    if (!job.hands || job.locked || job.echo || tts.recent || blocked() || rollback !== null ||
+        job.pending || job.submitting || job.notes.length || (job.turn && job.turn !== turn)) return "";
+    return availableAction();
+  }
+
+  function clearChallenge(job) {
+    job.challenge = null;
+    challenge.hidden = true;
+    challenge.textContent = "";
+  }
+
+  function voiceInstruction(job) {
+    if (job.challenge) return "30 秒内，下一句复述完整口令，数字逐位读。";
+    if (job.echo) return "疑似回声，语音确认已暂停。请戴耳机后重新勾选朗读回答。";
+    if (job.notes.length && allowed("run")) return "有未处理记录，请先清空或拒绝候选。";
+    if (job.notes.length || job.submitting) return "还有待处理的口述，暂不接受确认。";
+    if (state.spec?.question) return "请先回答追问。";
+    if (!state.selected.length) return state.location?.candidates?.length ?
+      "核对下方候选，可说“选第一个”或“取消选择”。" : "直接说需求，本机自动定位文件并追问。";
+    switch (readyAction(job)) {
+      case "approve":
+        return "核对 Spec 和全部文件，允许发送源码至 Codex 订阅" + (state.api_entry ? "" : "并运行项目") + "后说“确认编码”。";
+      case "run": return "核对本轮 Diff 和完整 API，允许本机执行后说“确认运行”。";
+      case "commit": return "核对预览和累计 Diff，满意后说“确认提交”，仅写入本地任务分支。";
+      default: return "等待任务就绪或语音结束。";
+    }
+  }
+
+  function syncApproval(job) {
+    el("rtApproval").hidden = !job?.hands || job.opening;
+    if (!job?.hands || job.opening) return;
+    const pending = job.challenge;
+    if (pending && (pending.revision !== state.revision || pending.action !== availableAction() ||
+        performance.now() >= pending.until)) {
+      clearChallenge(job);
+      reply.textContent = "上次确认已失效，请重新核对。";
+    }
+    const text = "语音确认 · rev " + state.revision + "　" + voiceInstruction(job);
+    if (voiceHint.textContent !== text) voiceHint.textContent = text;
+  }
+
+  // The first syllables and the final response must belong to the same
+  // idle review. A queued utterance can refine the Spec, never approve it.
+  function eligible(job, turn) {
+    const start = turn.start;
+    return start && !turn.overlaps && !turn.possibleEcho && start.action === readyAction(job, turn) &&
+      start.revision === turn.revision && turn.revision === state.revision &&
+      start.challenge === job.challenge && (!start.challenge || performance.now() < start.challenge.until);
+  }
+
+  function finishApproval(job, turn, receipt) {
+    const pending = job.challenge;
+    const displayed = pending && !challenge.hidden && pending.number+1 === turn.number;
+    const ok = receipt && turn.authorized && eligible(job, turn) &&
+      turn.start.action === receipt.action;
+    clearChallenge(job);
+    if (!receipt) return;
+    heard.textContent = "";
+    if (ok && receipt.control === "challenge" && !pending) {
+      job.challenge = {action:receipt.action, revision:turn.revision, number:turn.number, until:performance.now()+30000};
+      challenge.textContent = commands[receipt.action] + " " + receipt.code;
+      challenge.hidden = false;
+      reply.textContent = "请核对屏幕上的操作与数字。";
+    } else if (ok && receipt.control === "confirmed" && displayed && pending.action === receipt.action) {
+      reply.textContent = "正在核对语音确认…";
+      const voice = {session:job.sid, turn:turn.number, revision:turn.revision, proof:receipt.proof};
+      write(receipt.action, {}, voice).then(success => {
+        if (job === session && job.last === turn.number)
+          reply.textContent = success ? "已收到确认。" : "未收到确认回执，请先核对当前状态，不会自动重试。";
+      });
+    } else reply.textContent = "语音确认未通过，请核对当前状态后重新说出动作。";
+  }
+
   function clearFrame() { canvas.width = canvas.height = 0; }
 
   function interrupt(job) {
@@ -316,6 +410,8 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session;
     if (!job) return;
     session = null;
+    if (job.hands) hands.checked = false;
+    clearChallenge(job);
     rows.replaceChildren();
     el("rtCount").textContent = "";
     job.pending = job.notes = job.submitting = null;
@@ -355,6 +451,7 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function tick(job) {
     if (!valid(job)) return;
+    if (job.hands) syncApproval(job);
     const left = Math.max(0, Math.ceil(((job.probeUntil || job.deadline) - performance.now()) / 1000));
     el("rtTime").textContent = Math.floor(left/60) + ":" + String(left%60).padStart(2,"0");
   }
@@ -381,7 +478,11 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function control(job, turn, data) {
     switch (data.control) {
-      case "ignored": reply.textContent = "控制口令不记入需求，请在页面核对后操作。"; break;
+      case "ignored":
+        if (!turn.transcribed) heard.textContent = "";
+        reply.textContent = job.hands ? "口令不匹配或当前不能确认。请核对状态，重新说出动作。" :
+          "控制口令不记入需求，请在页面核对后操作。";
+        break;
       case "end": return finish(job);
       case "status": reply.textContent = (turn.version ? "第 " + turn.version + " 版，" : "") + data.status + "。"; break;
       case "stop":
@@ -410,7 +511,7 @@ function setupRealtime({token, request, render, write, poll}) {
   async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
-    const take = {pcm, when, partial, revision:job.revision, version:job.version,
+    const take = {pcm, when, partial, revision:job.revision, version:job.version, start:job.start,
       number:job.stream?.finish() ?? ++job.sequence, overlaps:job.overlaps};
     if (job.notes && job.turn) {
       // Serialize final recognition without interrupting the next live caption.
@@ -431,7 +532,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (current()) finish(job,"本轮超时，对话已结束。");
     }, 30000);
     render();
-    let first, complete = false, unclear = false;
+    let first, complete = false, unclear = false, receipt;
     try {
       const frame = !partial && job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
@@ -443,10 +544,12 @@ function setupRealtime({token, request, render, write, poll}) {
       scope.textContent = partial ? "超长 · 仅本机转写" : job.audioOnly ? "只开麦 · 未共享画面" :
         "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
       turn.sent = true;
+      turn.authorized = !partial && pcm.byteLength <= 8*32000 && !!eligible(job, turn);
       const result = await fetch("/realtime/turn", {
         method:"POST", redirect:"error", signal:turn.abort.signal, body,
         headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
           ...(partial ? {"X-Lab-Partial":"1"} : job.notes ? {"X-Lab-Notes":"1"} : {}),
+          ...(turn.authorized ? {"X-Lab-Voice":"1"} : {}),
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
       });
@@ -477,7 +580,15 @@ function setupRealtime({token, request, render, write, poll}) {
               "未能恢复超长语句，请分段说。";
             continue;
           }
-          if (data.heard) {
+          if (data.control === "challenge" || data.control === "confirmed") {
+            const validValue = data.control === "challenge" ?
+              typeof data.code === "string" && /^\d{4}$/.test(data.code) :
+              typeof data.proof === "string" && /^[a-f0-9]{48}$/.test(data.proof);
+            if (!validValue || Object.keys(data).length !== 3 || !Object.hasOwn(commands,data.action) ||
+                !job.hands || turn.transcribed) throw Error();
+            complete = true;
+            receipt = data;
+          } else if (data.heard) {
             turn.transcribed = true;
             if (job.provider === "local") {
               // Even long echo fragments can pass the voice detector. Break
@@ -556,8 +667,10 @@ function setupRealtime({token, request, render, write, poll}) {
       if (job.turn === turn) {
         job.turn = null;
         if (session === job) {
+          if (job.hands) finishApproval(job, turn, receipt);
           if (!job.stream) clearCaption();
           render();
+          if (job.challenge) el("rtApproval").scrollIntoView({block:"nearest"});
           if (job.pending) {
             const next = job.pending;
             job.pending = null;
@@ -583,7 +696,8 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, sequence:0, opening:true};
-    job.auto = !!(state.stream_notes && auto.checked && button === mic && "clarification" in state);
+    job.hands = !!(state.hands_free && state.stream_notes && hands.checked && button === mic);
+    job.auto = job.hands || !!(state.stream_notes && auto.checked && button === mic && "clarification" in state);
     if (state.stream_notes && (collect.checked || job.auto) && button === mic) job.notes = [];
     read.checked = job.auto || !job.notes;
     message = "";
@@ -603,6 +717,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (!job.probe) {
         const data = {revision:state.revision,provider:job.provider};
         if (audioOnly) data.audio_only = true;
+        if (job.hands) data.hands_free = true;
         job.grant = post("open",data);
         const grant = await job.grant;
         if (!valid(job)) return;
@@ -661,6 +776,12 @@ function setupRealtime({token, request, render, write, poll}) {
         onCandidate() {
           if (!valid(job)) return false;
           const recent = tts.recent;
+          if (job.hands) {
+            // Freeze at VAD onset, before interrupting speech or a late ASR reply.
+            if (job.turn) job.turn.authorized = false;
+            const action = readyAction(job);
+            job.start = action ? {action, revision:state.revision, challenge:job.challenge} : null;
+          }
           if (tts.active) progress.interrupt();
           return recent;
         },
@@ -669,6 +790,7 @@ function setupRealtime({token, request, render, write, poll}) {
           const now = performance.now();
           job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
           if (overlap) job.lastOverlap = now;
+          if (job.hands && (!job.start || overlap)) clearChallenge(job);
           if (!job.notes) interrupt(job);
           clearFrame();
           if (streaming && !job.pending) job.stream = startCaption(job);
@@ -762,6 +884,8 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session, local = next.realtime === "local";
     const cloud = next.realtime === "openai";
     panel.hidden = !vision && !local;
+    if (job?.hands) job.locked = busy || locked || offline;
+    syncApproval(job);
     if (panel.hidden) return;
     el("rtPace").hidden = !next.stream_notes || !!job;
     syncNotes(job, busy || offline || locked);
@@ -777,7 +901,7 @@ function setupRealtime({token, request, render, write, poll}) {
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
       speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
-    start.hidden = !!job || !vision || (next.stream_notes && (collect.checked || auto.checked));
+    start.hidden = !!job || !vision || (next.stream_notes && modes.some(mode => mode.checked));
     probe.hidden = mic.hidden = !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
@@ -797,10 +921,14 @@ function setupRealtime({token, request, render, write, poll}) {
       "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机。" +
       (next.stream_notes ? "边说边显示临时字幕，收尾后分段校对，每轮最多 180 秒。" : "每句最多 60 秒。") +
       "超长仅转写前段。请取得相关人员同意。";
-    if (next.stream_notes && auto.checked) {
+    if (next.hands_free && hands.checked) {
+      el("rtConsent").textContent += "本次纯语音允许审批。可留空文件范围，在本机定位并起草 Spec。每次先说动作，再复述动作和屏幕数字。编码会把 Spec 和所选源码发给 Codex 订阅。" +
+        (next.api_entry ? "运行前须核对候选 Diff 和完整 API。" : "编码后将运行本机项目。") +
+        "提交仅写入本地任务分支。语音无法鉴别说话人，请在安静、可信的环境中使用。";
+    } else if (next.stream_notes && auto.checked) {
       el("rtConsent").textContent += "完整发言将自动在本机更新需求，可朗读追问。批准编码后才向 Codex 发送卡片与选中的源码。";
     }
-    if (local && !next.iteration && allowed("select")) {
+    if (local && !next.iteration && allowed("select") && !hands.checked) {
       el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
     }
     end.hidden = !job;
@@ -826,11 +954,14 @@ function setupRealtime({token, request, render, write, poll}) {
     get active() { return !!session; },
     get auto() { return !!session?.auto; },
     get inputDevice() { return state?.realtime === "local" ? device.value : ""; },
-    beforeAction(action) {
+    beforeAction(action, voice) {
       if (["listen","discard","reset","select"].includes(action)) quiet();
-      if (!session) return true;
+      if (!session) return !voice;
+      if (voice && (!valid(session) || !session.hands || voice.session !== session.sid ||
+                    voice.turn !== session.last || action !== readyAction(session))) return false;
       if (hasNotes(action) || (action !== "stop" && blocked())) return false;
-      if (["commit","discard","reset","listen","undo","select"].includes(action)) close("对话已结束");
+      clearChallenge(session);
+      if (!voice && ["commit","discard","reset","listen","undo","select"].includes(action)) close("对话已结束");
       else if (action === "note") {
         progress.interrupt();
         session.saved = session.note = "";
