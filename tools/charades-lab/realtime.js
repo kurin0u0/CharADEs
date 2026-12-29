@@ -10,6 +10,7 @@ function setupRealtime({token, request, render, write, poll}) {
   const mic = el("rtMic"), level = el("rtLevel"), announce = el("voiceProgress");
   const hint = el("rtHint"), db = el("rtDb"), submit = el("rtSubmit"), test = el("rtTest");
   const probe = el("rtProbe"), devices = el("rtDevices"), device = el("rtDevice"), source = el("rtSource");
+  const retry = el("rtRetry"), read = el("rtRead");
   function forgetDevices() {
     devices.hidden = true;
     source.textContent = "";
@@ -46,8 +47,17 @@ function setupRealtime({token, request, render, write, poll}) {
   };
   function showVoice() {
     el("rtVoice").textContent = !tts.available ? "未检测到本机中文声音，仅显示文字" :
+      session?.echo ? "可能有回声，已暂停朗读回答。可继续说话。" :
       announce.checked ? "本机中文 · 只播任务阶段" : "本机中文可用";
   }
+  read.onchange = () => {
+    if (!session) return;
+    session.echo = false;
+    session.overlaps = 0;
+    session.heardAt = -Infinity;
+    if (!read.checked) progress.silenceAnswer();
+    showVoice();
+  };
   window.speechSynthesis?.addEventListener?.("voiceschanged", showVoice);
   test.onclick = event => {
     if (!event.isTrusted || test.hidden || session || document.hidden || test.disabled) return;
@@ -60,6 +70,23 @@ function setupRealtime({token, request, render, write, poll}) {
   submit.onclick = event => {
     const job = session;
     if (event.isTrusted && job?.listening && !submit.hidden && valid(job)) job.audio.submit();
+  };
+  retry.onclick = event => {
+    const job = session;
+    if (!event.isTrusted || retry.hidden || !job || !valid(job)) return;
+    // Keep this grant and track, discard the current utterance and late worklet
+    // messages. Never retry an HTTP request or cancel the background task.
+    interrupt(job);
+    job.audio.pause(true);
+    job.audio.pause(false);
+    if (!valid(job)) return;
+    job.listening = job.over = false;
+    job.overlaps = 0;
+    job.note = "";
+    clearFrame();
+    heard.textContent = latency.textContent = scope.textContent = "";
+    reply.textContent = "已丢弃当前这句，请重新说。";
+    render();
   };
 
   function quiet() {
@@ -193,6 +220,8 @@ function setupRealtime({token, request, render, write, poll}) {
     return out;
   }
 
+  function normalized(text) { return text.replace(/[\p{P}\s]/gu,""); }
+
   async function speak(job, pcm, when) {
     if (!valid(job)) return;
     job.listening = false;
@@ -204,7 +233,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (current()) finish(job,"本轮超时，对话已结束。");
     }, 30000);
     render();
-    let first, complete = false;
+    let first, complete = false, unclear = false;
     try {
       const frame = job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
@@ -240,11 +269,30 @@ function setupRealtime({token, request, render, write, poll}) {
           lines = lines.slice(split+1);
           if (data.error || complete) throw Error();
           if (data.heard) {
+            turn.transcribed = true;
+            if (job.provider === "local") {
+              // Even long echo fragments can pass the voice detector. Break
+              // the output→input cycle without silencing the user's mic.
+              const now = performance.now();
+              const phrase = normalized(data.heard);
+              const prefix = job.overlaps && phrase && normalized(reply.textContent).startsWith(phrase);
+              turn.possibleEcho = !!prefix;
+              if (read.checked && (job.overlaps >= 2 ||
+                  prefix || (phrase && phrase === normalized(heard.textContent) && now - job.heardAt < 8000))) {
+                job.echo = true;
+                read.checked = false;
+                showVoice();
+              }
+              job.heardAt = now;
+            }
+            reply.textContent = "";
             heard.textContent = data.heard;
             el("rtStatus").textContent = "正在回答…";
           }
           else if (data.control) {
             complete = true;
+            unclear = data.control === "unclear";
+            if (unclear) heard.textContent = "";
             control(job, turn, data);
             if (!current()) return;
           } else if (typeof data.delta === "string") {
@@ -256,7 +304,7 @@ function setupRealtime({token, request, render, write, poll}) {
             reply.parentElement.scrollTop = reply.parentElement.scrollHeight;
           } else if (data.done && first && heard.textContent) {
             complete = true;
-            job.note = heard.textContent;
+            if (!turn.possibleEcho) job.note = heard.textContent;
             const t = data.tokens;
             if (t) latency.textContent += " · " + t.input_tokens + " 输入 / " + t.output_tokens + " 输出 token";
           } else throw Error();
@@ -266,7 +314,7 @@ function setupRealtime({token, request, render, write, poll}) {
       if (!complete || lines) throw Error();
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
-      if (unsafe) scope.textContent += " · 仅文字";
+      if (unsafe || (job.provider === "local" && (!read.checked || unclear))) scope.textContent += " · 仅文字";
       else progress.answer(reply.textContent, ok => {
         if (!ok && session === job && job.last === turn.number) scope.textContent += " · 语音起播失败，仅文字";
       });
@@ -293,6 +341,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, opening:true};
+    read.checked = true;
     message = "";
     rollback = null;
     job.timer = setInterval(() => tick(job), 500);
@@ -331,7 +380,7 @@ function setupRealtime({token, request, render, write, poll}) {
             job.peak = Math.max(job.peak,rms);
             hint.textContent = "请对着麦克风说话 · 只测音量，不转写";
           } else if (rearming) {
-            hint.textContent = "请先停顿，等待下一句。若环境太吵，请移至安静处。";
+            hint.textContent = "请先停顿。若一直无法继续，请点「重新听」。";
           } else if (job.listening && duration) {
             hint.textContent = job.over ? "超出 8 秒，停顿后请重说。" :
               (duration/1000).toFixed(1) + " 秒 · " + (quietMs ? "正在判断停顿…" : "停顿约半秒自动转写");
@@ -350,8 +399,17 @@ function setupRealtime({token, request, render, write, poll}) {
           submit.hidden = true;
           reply.textContent = "本句已超过 8 秒，请先停顿，再分句说。";
         },
-        onVoice() {
+        onCandidate() {
+          if (!valid(job)) return false;
+          const recent = tts.recent;
+          if (tts.active) progress.interrupt();
+          return recent;
+        },
+        onVoice(overlap) {
           if (!valid(job)) return;
+          const now = performance.now();
+          job.overlaps = overlap ? (now - job.lastOverlap < 8000 ? job.overlaps + 1 : 1) : 0;
+          if (overlap) job.lastOverlap = now;
           interrupt(job);
           clearFrame();
           job.listening = true;
@@ -359,7 +417,8 @@ function setupRealtime({token, request, render, write, poll}) {
           job.revision = state.revision;
           job.version = state.iteration;
           job.note = "";
-          heard.textContent = reply.textContent = latency.textContent = scope.textContent = "";
+          latency.textContent = scope.textContent = "";
+          if (job.provider !== "local") heard.textContent = reply.textContent = "";
           render();
         },
         onTurn:(pcm, when) => speak(job,pcm,when),
@@ -450,12 +509,13 @@ function setupRealtime({token, request, render, write, poll}) {
       job.turn ? "processing" : "ready";
     panel.dataset.status = status;
     el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
-      speaking:"正在听…",processing:heard.textContent ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
+      speaking:"正在听…",processing:job?.turn?.transcribed ? "正在回答…" : "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
     start.hidden = !!job || !vision;
     probe.hidden = mic.hidden = !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
+    el("rtReading").hidden = retry.hidden = !local || !job || job.probe || job.opening;
     submit.hidden = !local || !job?.listening || job.over;
     test.hidden = !!job || !local;
     test.disabled = offline || next.phase === "LISTENING" || announce.checked;

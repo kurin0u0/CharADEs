@@ -2,12 +2,13 @@
 
 // Mono, 16 kHz. Split variable AudioWorklet messages into 20 ms RMS windows.
 // Keep a longer local pre-roll for quiet prefixes such as "不要" before a control.
-function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = false}) {
+function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, adaptive = false}) {
   const size = 320, pre = adaptive ? 60 : 10, onset = 3, limit = 400, tail = 8;
   const pcm = new Uint8Array((pre + limit + tail) * size * 2);
   const view = new DataView(pcm.buffer);
   let pos = 0, energy = 0, loud = 0, quiet = 0, first = -1, last = 0, lastMs = 0, stopped = false;
   let frames = 0, total = 0;
+  let confirmed = false, overlap = false, voiced = 0;
   // Only the local session adapts to soft speech. Estimate the floor from idle
   // windows, then freeze it at onset so a sustained vowel cannot end a turn.
   const idle = [];
@@ -16,6 +17,8 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = fals
     pcm.fill(0);
     pos = energy = loud = quiet = last = lastMs = 0;
     first = -1;
+    confirmed = overlap = false;
+    voiced = 0;
     idle.length = 0;
     trigger = 0.012;
     release = 0.008;
@@ -26,7 +29,7 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = fals
     if (onLevel) {
       total += energy;
       if (++frames === 5) {
-        onLevel(Math.sqrt(total / (frames * size)), first < 0 ? 0 : (frame-first)*20, quiet*20, !!rearm);
+        onLevel(Math.sqrt(total / (frames * size)), confirmed ? (frame-first)*20 : 0, quiet*20, !!rearm);
         frames = total = 0;
         if (stopped) return;
       }
@@ -62,16 +65,25 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = fals
         return;
       }
       first = frame - onset;
-      onVoice();
+      // Stop output promptly, but don't clear the answer or open a new turn on
+      // a click, a short noise burst or the speaker's own first syllable.
+      overlap = adaptive && !!onCandidate?.();
+      voiced = onset - 1;
       if (stopped) return;
     }
     if (rms >= release) {
+      if (!confirmed && ++voiced >= (adaptive ? (overlap ? 11 : 7) : onset)) {
+        confirmed = true;
+        onVoice(overlap);
+        if (stopped) return;
+      }
       // Warn while speaking, but wait for silence before discarding the entire turn.
       if (last - first <= limit && frame - first > limit) onLimit?.();
       last = frame;
       lastMs = time;
       quiet = 0;
     } else if (++quiet === 26) {
+      if (!confirmed) return reset();
       // Never send a truncated command or start a new one inside an overlong utterance.
       if (last - first > limit) {
         reset();
@@ -81,7 +93,7 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, adaptive = fals
     }
   }
   function submit(manual = false) {
-    if (stopped || first < 0 || last <= first || last - first > limit) return;
+    if (stopped || !confirmed || last <= first || last - first > limit) return;
     const end = Math.min(Math.floor(pos / size), last + tail, first + limit);
     const audio = pcm.slice(Math.max(0, end - limit) * size * 2, end * size * 2).buffer;
     const when = lastMs;
@@ -212,7 +224,7 @@ function openDialogueMic(handlers) {
 
 function makeDialogueSpeaker() {
   const tts = window.speechSynthesis;
-  let active, timer;
+  let active, timer, ended = -Infinity;
 
   function localVoice() {
     try {
@@ -227,6 +239,7 @@ function makeDialogueSpeaker() {
   function stop() {
     if (!active) return;
     active = null;
+    ended = performance.now();
     clearTimeout(timer);
     try { tts.cancel(); } catch { /* The browser may have closed the service. */ }
   }
@@ -246,6 +259,7 @@ function makeDialogueSpeaker() {
       else {
         clearTimeout(timer);
         active = null;
+        ended = performance.now();
       }
       onFinish?.(ok);
     }
@@ -276,6 +290,7 @@ function makeDialogueSpeaker() {
   return {
     speak, stop,
     get active() { return !!active; },
+    get recent() { return !!active || performance.now() - ended < 650; },
     get available() { return !!localVoice(); },
   };
 }

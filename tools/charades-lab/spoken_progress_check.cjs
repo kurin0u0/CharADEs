@@ -14,10 +14,14 @@ from provider import Cancelled, LabError
 from test_vite_flow import APP, CARD, ViteFlowTests
 
 f = ViteFlowTests()
-words = iter(["把按钮改成完成", "还有什么建议", "先停下", "本轮验证失败"])
+words = iter(["把按钮改成完成", "还有什么建议", "先停下", "本轮验证失败",
+              "测试开关", "开", "现在什么进度", "", "现在什么进度"])
 
 def model(turn, *, text, phase, iteration, history, image, audio):
     assert image is None and any(audio) and not iteration
+    if text in ("测试开关", "开"):
+        yield "开"
+        return
     if phase == "IDLE":
         assert not history and text in ("把按钮改成完成", "本轮验证失败")
         yield "可以先核对文案。"
@@ -239,6 +243,38 @@ async function check(page,url) {
   await field("rtStatus").filter({hasText:"未获授权"}).waitFor();
   await field("rtMic:enabled").waitFor();
   assert.deepEqual(posts.slice(-2),["open","close"]);
+
+  // Simulate a long echo and a fresh question in the same session. A speech
+  // transition must never rebuild the surrounding project panel or navigate.
+  await page.evaluate(() => { fixture.mode = "play"; });
+  const navigations = [];
+  page.on("framenavigated", frame => navigations.push(frame.url()));
+  const count = posts.length;
+  await click("rtMic");
+  await field("rtLevel").waitFor();
+  await page.evaluate(() => { fixture.journal = document.querySelector("#events").firstChild; });
+  await play();
+  await said("开");
+  await play();
+  await field("rtVoice").filter({hasText:"回声"}).waitFor();
+  assert(!await field("rtRead").isChecked());
+  assert.equal(await page.evaluate(() => fixture.spoken.filter(t => t==="开").length),1);
+  await click("rtRetry");
+  await field("rtReply").filter({hasText:"请重新说"}).waitFor();
+  await play();
+  await field("rtHeard").filter({hasText:"现在什么进度"}).waitFor();
+  assert.deepEqual(posts.slice(count),["open","turn","turn","turn"]);
+  assert(await page.evaluate(() => fixture.journal === document.querySelector("#events").firstChild));
+  assert.deepEqual(navigations,[]);
+  await field("rtRead").check();
+  await play();
+  await field("rtReply").filter({hasText:"没有听清"}).waitFor();
+  assert(!await page.evaluate(() => fixture.spoken.some(s => s.includes("没有听清"))));
+  await play();
+  await field("rtHeard").filter({hasText:"现在什么进度"}).waitFor();
+  await click("rtEnd");
+  await field("rtMic:enabled").waitFor();
+  assert.deepEqual(posts.slice(count),["open","turn","turn","turn","turn","turn","close"]);
   assert.deepEqual(errors,[]);
   console.log("PASS microphone-only before preview, meter, gated note, spoken progress, barge-in, stop and track loss");
 }

@@ -142,6 +142,43 @@ test("manual finish only submits an active complete turn once, never silence, ov
   assert.deepEqual(calls.slice(4),["voice","closed"]);
 });
 
+test("a click followed by thirteen quiet bursts cannot start thirteen additional turns", async () => {
+  const {mic, frames, calls} = rig({adaptive:true});
+  await mic.ready;
+  frames(48,0.0002); frames(28,0.025); mic.submit();
+  for (let i=0; i<13; i++) {
+    frames(56,0.0002); frames(3,0.0021); frames(26,0.0002);
+  }
+  assert.equal(calls.length,2);
+  frames(18,0.035); frames(26,0.0002);
+  assert.equal(calls.length,4);
+  mic.close();
+});
+
+test("barge-in stops playback at 60 ms, rejects the tail, then admits a sustained interruption", async () => {
+  const {mic, speaker, voices, frames, calls} = rig({
+    adaptive:true,
+    onCandidate() {
+      const recent = speaker.recent;
+      speaker.stop();
+      return recent;
+    },
+  });
+  await mic.ready;
+  voices.push({localService:true,lang:"zh-CN"});
+  speaker.speak("开");
+  frames(3,0.03);
+  assert.deepEqual(calls,["silence"]);
+  frames(5,0.03); frames(26,0);
+  assert.deepEqual(calls,["silence"]);
+  speaker.speak("开");
+  frames(11,0.03);
+  assert.deepEqual(calls,["silence","silence","voice"]);
+  frames(26,0);
+  assert.equal(calls.length,4);
+  mic.close();
+});
+
 test("permission and input failures give actionable messages without device details", async () => {
   for (const [name,pattern] of [["NotAllowedError",/未获授权/],["NotFoundError",/找不到/],["NotReadableError",/无法读取/]]) {
     const {mic, waitFor} = rig();
