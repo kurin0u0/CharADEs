@@ -95,3 +95,8 @@
 
 - [Spec](stream-notes/spec-astra.md) · [AC](stream-notes/ac-astra.md) · [TDD](stream-notes/tdd-astra.md) · [HLD](stream-notes/hld-astra.md) · [LLD](stream-notes/lld-astra.md)
 - [ADR 0012](adr/0012-stream-notes-astra.md) · [API 说明](stream-notes/api-astra.md) · [HTTP 契约](03-specs/api/stream-notes-api-astra.md)
+
+## 对话式需求澄清
+
+- [Spec](spec-conversation/spec-astra.md) · [AC](spec-conversation/ac-astra.md) · [TDD](spec-conversation/tdd-astra.md) · [HLD](spec-conversation/hld-astra.md) · [LLD](spec-conversation/lld-astra.md)
+- [ADR 0013](adr/0013-spec-conversation-astra.md) · [API 说明](spec-conversation/api-astra.md) · [HTTP 契约](03-specs/api/spec-conversation-api-astra.md)
