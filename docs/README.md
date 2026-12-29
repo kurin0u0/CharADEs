@@ -14,6 +14,10 @@
 
 没有链接的文件夹还没建，写第一份文档时再建。
 
+## M2.1 预览入口与提交反馈
+
+[Spec 与任务安排](completion-feedback/spec-astra.md) · [AC](completion-feedback/ac-astra.md) · [TDD](completion-feedback/tdd-astra.md) · [交互稿与 HLD](completion-feedback/hld-astra.md) · [LLD](completion-feedback/lld-astra.md) · [API](completion-feedback/api-astra.md) · [ADR 0018](adr/0018-read-only-reconciliation-astra.md) · [交付计划](05-delivery/completion-feedback-astra.md)
+
 ## M1 交付与下一步
 
 - **查验收**　[M1 总览](m1-delivery/spec-astra.md) · [真人验收单](05-delivery/m1-acceptance-astra.md) · [13 条产品 AC](m1-delivery/ac-astra.md) · [复验 SOP](05-delivery/m1-runbook-astra.md)
