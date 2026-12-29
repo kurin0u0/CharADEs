@@ -96,7 +96,7 @@ Claude 拆完单，按目录派给负责人：Claude 领前端的单，Gemini �
 | `.github/workflows/`、打包、安装和发布脚本 | Grok |
 | `docs/00-workflow/`、`docs/01-requirements/`、根目录的说明文件 | Claude 起草，Owner 定。每张单按规则 4 追加 `CHANGELOG.md`、更新 `README.md` 不受此限 |
 
-- 仓库里还没有代码目录。第一张契约单定下技术栈以后，把上表的模块换成具体目录。
+- [本地实验目录](../../tools/charades-lab/README.md)包含多个模块。浏览器页面与交互、Python 编排与 Git、Node 预览运行时、评测按上表职责拆分，具体边界见 [M1 HLD](../m1-delivery/hld-astra.md)。
 - 一单一个短分支，一两天内合；没做完的功能先藏在开关后面。功能开关在生产环境默认关，全量发布后删掉开关和旧代码。
 - 跨目录的单，由主要改动所在目录的负责人领。
 - 运维的单把配置写成代码，改 workflow 或打包、发布脚本，不在机器上手改。
@@ -145,9 +145,9 @@ flowchart TD
 
 | 图里的检查 | 现在由哪个 CI 任务跑 | 缺口 |
 | --- | --- | --- |
-| 代码规范 | `repo-hygiene` 检查文档链接、README 结构、流程图文字和 GitHub 模板 | 还没有代码，lint 和类型检查等技术栈定了再加 |
-| 单元测试 | 没有 | 随第一批代码加 |
-| 契约测试 | 没有 | Spec 的 JSON 结构、事件和适配接口定稿以后加 |
+| 代码规范 | `repo-hygiene` 检查文档链接、README 结构、流程图文字和 GitHub 模板 | 应用 lint 与类型检查未设独立 CI 门槛 |
+| 单元测试 | `repo-hygiene` 执行指定 Python 模块与 Node 测试 | 与本机全量发现的范围有差异，见[测试清单](../../.github/workflows/ci.yml) |
+| 契约测试 | 同一任务覆盖 HTTP、Spec、语音授权、隔离 Git、Vite 与模拟浏览器联调 | 真人设备与真实订阅要[本机验收](../05-delivery/m1-runbook-astra.md)，通用事件总线尚待设计 |
 | 安全扫描 | `repo-hygiene` 拦截误提交的会话数据和凭证文件；GitHub 的 secret scanning 和 push protection 已开启 | 没有依赖漏洞扫描和静态分析 |
 | 评测集回归 | 没有 | [路线图](../01-requirements/project-spec-opus.md#8-路线图)第 4 轮建 15–20 个端到端用例 |
 
@@ -254,7 +254,7 @@ flowchart TD
 
 角色、流程图、合并闭环、审阅位、发布步骤和 DeepSeek 救火都没有动。换掉的只有这些，Owner 可以逐条删改：
 
-1. 按目录派单改成按模块派单，因为还没有代码目录（6.1）。
+1. 本地工具的多个模块共用一个目录，按模块派单（6.1）。
 2. 高风险的四类换成本项目的例子，Spec 门控和 worktree 隔离归在“权限”（6.2）。
 3. 自动检查和发布的现状表按本仓库重写，目前只有 `repo-hygiene` 一个 CI 任务（6.4、7.1）。
 4. 预发、灰度、全量、回滚按本地应用解释（第 7 节）。

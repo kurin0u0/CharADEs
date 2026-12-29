@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-29 · M1 交付记录 · Astra
+
+- 新增 [M1 整体验收与文档索引](docs/m1-delivery/spec-astra.md)，补录[协作流程节点](docs/collaboration-workflow/spec-astra.md)、审阅处理与真人验收，更新 CI 覆盖说明并提出 M2 设计草案（#47，节点 `m1-delivery`）
+
 ## 2026-12-29 · 全栈项目发现与联调 · Astra
 
 - 节点文档：[stack-discovery](docs/stack-discovery/spec-astra.md)

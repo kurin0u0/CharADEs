@@ -86,6 +86,12 @@
 
 ---
 
+## 2026-12-29 · M1 第一次真人验收（Astra）
+
+在一个现有 React + Hono 项目的副本中，体验者从空选区开始口述需求、回答追问，核对候选和交互预览，最后在独立任务分支得到一条本地提交。编码和运行两次语音确认有回执，提交方式待复验。下一步优先让预览入口和提交结果更容易找到。
+
+[从这里读 M1](docs/m1-delivery/spec-astra.md) · [本机试用步骤](docs/05-delivery/m1-runbook-astra.md) · [真人验收单](docs/05-delivery/m1-acceptance-astra.md) · [各项 AC](docs/m1-delivery/ac-astra.md) · [M2 设计草案](docs/02-design/backend/m2-plan-astra.md)
+
 ## 2026-12-29 · 语音确认有了声音提示（Astra）
 
 一起勾选「朗读回答」和「外放保护」时，语音确认会提醒你看屏幕。等页面显示可以复述，再说动作和数字。开始编码、准备预览也有简短提示。口令与数字始终只显示在屏幕上。

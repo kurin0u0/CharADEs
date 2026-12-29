@@ -9,12 +9,21 @@
 | [02-design](02-design/) | 方案设计 | 各方向的设计提案、合成方案与设计稿；按 `frontend/`、`backend/` 等方向分 |
 | [03-specs](03-specs/) | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
 | `04-reviews` | 评审 | 代码与方案的同行评审记录 |
-| `05-delivery` | 开发、交付与部署 | 本地开发、CI/CD、发布要求；发布报告放 `releases/` |
+| [05-delivery](05-delivery/) | 开发、交付与部署 | 本地开发、CI/CD、发布要求；发布报告放 `releases/` |
 | `06-post-launch` | 上线后 | 上线后的数据分析和复盘 |
 
 没有链接的文件夹还没建，写第一份文档时再建。
 
+## M1 交付与下一步
+
+- **查验收**　[M1 总览](m1-delivery/spec-astra.md) · [真人验收单](05-delivery/m1-acceptance-astra.md) · [13 条产品 AC](m1-delivery/ac-astra.md) · [复验 SOP](05-delivery/m1-runbook-astra.md)
+- **查设计**　[HLD](m1-delivery/hld-astra.md) · [LLD](m1-delivery/lld-astra.md) · [API](m1-delivery/api-astra.md) · [TDD](m1-delivery/tdd-astra.md) · [ADR 0017](adr/0017-acceptance-evidence-astra.md)
+- **查历史**　[节点、PR 与测试矩阵](05-delivery/m1-traceability-astra.md) · [审阅意见处理](m1-delivery/review-resolution-astra.md)
+- **下一轮**　[M2 技术草案](02-design/backend/m2-plan-astra.md) · [协作交接与派活单示例](05-delivery/iteration-playbook-astra.md)
+
 ## 00 协作流程
+
+- 协作流程节点补录 · [Spec](collaboration-workflow/spec-astra.md) · [AC](collaboration-workflow/ac-astra.md) · [TDD](collaboration-workflow/tdd-astra.md) · [HLD](collaboration-workflow/hld-astra.md) · [LLD](collaboration-workflow/lld-astra.md) · [API](collaboration-workflow/api-astra.md) · [ADR 0016](adr/0016-collaboration-baseline-astra.md)
 
 - [多 Agent 协作流程 v2（Opus）](00-workflow/collaboration-process-opus.md)：角色泳道、需求到上线后的六个阶段、每张单的合并闭环；原图 [collaboration-flow.webp](00-workflow/collaboration-flow.webp)
 - [Agent 分支、提交与文档命名规则](00-workflow/agent-workflow.md)，包括 README 固定区的规则
@@ -83,14 +92,6 @@
 - [Spec](live-dialogue/spec-astra.md) · [AC](live-dialogue/ac-astra.md) · [TDD](live-dialogue/tdd-astra.md) · [HLD](live-dialogue/hld-astra.md) · [LLD](live-dialogue/lld-astra.md)
 - [ADR 0009](adr/0009-live-dialogue-astra.md) · [API 说明](live-dialogue/api-astra.md) · [HTTP 契约](03-specs/api/live-dialogue-api-astra.md)
 
-## 新文档放哪里
-
-节点文档按[规则 4](00-workflow/agent-workflow.md#规则-4开发节点按需求算) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。各阶段产出放哪里见[协作流程第 10 节](00-workflow/collaboration-process-opus.md#10-产出放哪里)，其他材料按下列步骤归档。
-
-1. 先判断环节：数据报告放 `01-requirements/data-reports/`；三份方案、合成方案和设计稿放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`；发布报告放 `05-delivery/releases/`；上线后的分析和复盘放 `06-post-launch/`。
-2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
-3. 新增或移动文档时同步更新本页，并检查相对链接。
-
 ## 流式字幕与多轮需求
 
 - [Spec](stream-notes/spec-astra.md) · [AC](stream-notes/ac-astra.md) · [TDD](stream-notes/tdd-astra.md) · [HLD](stream-notes/hld-astra.md) · [LLD](stream-notes/lld-astra.md)
@@ -110,3 +111,11 @@
 
 - [Spec](stack-discovery/spec-astra.md) · [AC](stack-discovery/ac-astra.md) · [TDD](stack-discovery/tdd-astra.md) · [HLD](stack-discovery/hld-astra.md) · [LLD](stack-discovery/lld-astra.md)
 - [ADR 0015](adr/0015-stack-discovery-astra.md) · [API 说明](stack-discovery/api-astra.md) · [HTTP 契约](03-specs/api/stack-discovery-api-astra.md)
+
+## 新文档放哪里
+
+节点文档按[规则 4](00-workflow/agent-workflow.md#规则-4开发节点按需求算) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。各阶段产出放哪里见[协作流程第 10 节](00-workflow/collaboration-process-opus.md#10-产出放哪里)，其他材料按下列步骤归档。
+
+1. 先判断环节：数据报告放 `01-requirements/data-reports/`；三份方案、合成方案和设计稿放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`；发布报告放 `05-delivery/releases/`；上线后的分析和复盘放 `06-post-launch/`。
+2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
+3. 新增或移动文档时同步更新本页，并检查相对链接。

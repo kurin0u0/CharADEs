@@ -26,7 +26,7 @@ flowchart LR
 - Claude 的合成分支把三份原稿的分支合进来（保留原作者提交），再加上合成方案，标清采纳了谁、没采纳为什么。Owner 拍板后，它和设计稿、接口设计文档、节点文档一起作为这个需求的第一张单（契约单）走合并闭环。不再给每份草案单独开 PR；三条草案分支没有 PR，不会被自动删除，合进合成分支后由 Claude 手动删除。
 
 ### 开发阶段
-- Claude 按目录把需求拆成派活单，每单标好风险等级，派给目录负责人。代码目录定下来以前先按模块派，对照见[协作流程 6.1](docs/00-workflow/collaboration-process-opus.md#61-按目录派单)。
+- Claude 按目录把需求拆成派活单，每单标好风险等级，派给目录负责人。同一目录包含多个模块时按模块派，对照见[协作流程 6.1](docs/00-workflow/collaboration-process-opus.md#61-按目录派单)。
 - 每张单从最新 `main` 切出一个短分支，**一两天内合**。做不完的功能先藏在功能开关后面。
 - **作者开 PR，作者合并**：审阅方都批准、自动检查全绿以后，由作者自己合进 `main` 并删除分支。
 
@@ -135,9 +135,9 @@ flowchart LR
 
 | 检查项 | 运行环境 | 覆盖内容 |
 | --- | --- | --- |
-| `repo-hygiene` | GitHub Actions（云端） | 拦截误提交的会话数据和凭证文件；运行 `tools/docs/check_docs.py`，检查文档链接、README 固定区和每日更新的格式、流程图文字、PR 和 Issue 模板 |
+| `repo-hygiene` | GitHub Actions（云端） | 拦截误提交的会话数据和凭证文件；运行 `tools/docs/check_docs.py`，检查文档链接、README 固定区和每日更新的格式、流程图文字、PR 和 Issue 模板。另运行指定 Python 测试、Node 测试及隔离的 Chrome 场景 |
 
-仓库里还没有代码，所以目前只有这一项。本地跑法：`pip install pyyaml && python3 tools/docs/check_docs.py`。
+本地文档检查先安装 PyYAML，再运行 `python3 -B tools/docs/check_docs.py`。应用代码在 [tools/charades-lab](tools/charades-lab/README.md)。环境、完整发现测试与浏览器复现见 [M1 测试设计](docs/m1-delivery/tdd-astra.md)。CI 使用指定的测试清单，不连接真人设备或真实订阅。
 
 协作流程要求的五类自动检查是代码规范、单元测试、契约测试、安全扫描和评测集回归。和现状的对照、还缺哪些，见[协作流程 6.4](docs/00-workflow/collaboration-process-opus.md#64-自动检查对照)。缺的检查补上之前，PR 里写明哪些是在本地跑的。
 
