@@ -491,6 +491,27 @@ class Intent(unittest.TestCase):
             self.assertTrue(unclear["question"])
             self.assertEqual(unclear["acceptance"], check)
 
+    def test_pending_overflow_reply_is_atomic_and_cannot_change_other_checks(self):
+        old = dict(CARD, behavior="任务名称最多十个字符，超过上限时返回422",
+                   acceptance="超长时返回422；剩余数不变")
+        pending, _ = self.patch("超过上限时返回400", old)
+        changed, _ = self.patch("验收改为超长时返回400", pending, 验收="超长时返回400")
+        self.assertFalse(changed["question"])
+        self.assertIn("超过上限时返回400", changed["behavior"])
+        self.assertEqual(changed["acceptance"], "超长时返回400；剩余数不变")
+        self.assertNotIn("422", str(changed))
+        self.assertIn("400", pending["question"])
+        for reply in ("改标题", "验收改为超长时返回403", "验收改为登录返回400", "验收改为超长时返回400或422"):
+            held, _ = self.patch(reply, pending, 行为="换了", 验收="超长时返回400")
+            self.assertEqual(held, pending)
+        kept, _ = self.patch("取消本次订正", pending)
+        self.assertEqual(kept, old)
+        for check in ("超长时返回422；超长时返回422", "登录返回422", "收到 HTTP 422；必须返回422"):
+            held, _ = self.patch("超过上限时返回400", dict(old, acceptance=check))
+            reply, _ = self.patch("验收改为超长时返回400", held, 验收="超长时返回400")
+            self.assertTrue(reply["question"])
+            self.assertEqual(reply["acceptance"], check)
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

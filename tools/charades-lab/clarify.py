@@ -77,6 +77,39 @@ def limit_question(raw, old):
 
 
 WAITING = "随后确认"
+PENDING_EFFECT = "超限处理待订正为「"
+EFFECT_REPLY = "」。请说“验收改为”并复述对应的新验收，或说“取消本次订正”。"
+STATUS = re.compile(r"(?<!\d)[1-5][0-9]{2}(?!\d)")
+
+
+def confirm_effect(raw, old):
+    """Require a spoken, matching replacement before changing either field."""
+    if raw == "取消本次订正":
+        return dict(old, question="")
+    rule = old["question"].removeprefix(PENDING_EFFECT).removesuffix(EFFECT_REPLY)
+    reply = re.fullmatch(r"验收(?:条件)?(?:改为|改成)[，, ]*(.+)", raw)
+    bounds = list(BOUND.finditer(old["behavior"]))
+    if not reply or len(bounds) != 1 or not bounds[0][2]:
+        return dict(old)
+    before = bounds[0][0]
+    prior = STATUS.findall(bounds[0][2])
+    proposed = STATUS.findall(rule)
+    if len(prior) != 1 or len(proposed) != 1 or prior == proposed:
+        return dict(old)
+    src, dst = prior[0], proposed[0]
+    # A change of status alone can be proven by substitution. A different
+    # limit, ambiguous check or additional change needs further clarification.
+    if (not rule.endswith(before.replace(src, dst))
+            or old["behavior"].count(src) != 1 or old["acceptance"].count(src) != 1
+            or src in old["goal"] or src in old["non_goals"]):
+        return dict(old)
+    if STATUS.findall(reply[1]) != proposed or not re.search(r"超[过出限长]|HTTP", reply[1]):
+        return dict(old)
+    original = reply[1].replace(dst, src)
+    if original not in re.split(r"[；;。]", old["acceptance"]) or STATUS.findall(original) != prior:
+        return dict(old)
+    return dict(old, behavior=old["behavior"].replace(src, dst),
+                acceptance=old["acceptance"].replace(original, reply[1]), question="")
 
 
 def split_limits(question):
@@ -168,7 +201,7 @@ def upper_bound(raw, old):
                 (hits == 1 and len(bounds) != 1) or
                 (hits == 0 and (key == "acceptance" or re.search(r"超[过出限长]|返回|HTTP", field)))
             )):
-                return dict(old, question="超限处理对应哪条验收？请明确新的验收条件。")
+                return dict(old, question=old["question"] or PENDING_EFFECT + rule + EFFECT_REPLY)
             if hits == 1 and before not in field:
                 field = field.replace(old_effect, new_effect, 1)
                 spec[key] = field
@@ -426,6 +459,12 @@ def resolve(content, turns, previous, scope):
             ask = "" if all(old[k] for k in FIELDS[:4]) else "具体要改成什么样？"
             return dict(old, question=ask, scope=scope), ask or "保留原有限制，方案不变。"
         return dict(old), ASK_CONSTRAINT
+    if old["question"].startswith(PENDING_EFFECT) and old["question"].endswith(EFFECT_REPLY):
+        confirmed = confirm_effect(raw, old)
+        _card(confirmed, scope)
+        if raw == "取消本次订正":
+            return confirmed, "已取消本次订正，保留原超限处理。"
+        return confirmed, confirmed["question"] or "已同步订正超限处理和验收，请核对。"
     question, queue = split_limits(old["question"])
     missing_limit = (
         LIMIT.search(raw) and not COUNT.search(raw)
