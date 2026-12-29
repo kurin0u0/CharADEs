@@ -62,7 +62,12 @@ ASK_CONSTRAINT = "具体要取消哪条限制？请说出完整的保留项。"
 REVOKE = re.compile(
     r"^(?:请)?(?:取消|撤销|去掉|解除)[“「]?([^，。；,;”」]*?)[”」]?(?:这条|的)?限制(?:[，。；,; ]+|$)"
 )
-WITHDRAW = re.compile(r"(?:算了|别改了)[吧啊]?")
+WITHDRAW = re.compile(r"(?:还是)?(?:算了|(?:算了)?先?(?:别|不|不要|不用|不想|不能)改了?)[吧啊]?")
+
+
+def withdrawn(raw):
+    # A retraction at the end applies before parsing any proposed value.
+    return WITHDRAW.fullmatch(re.split(r"[，,。；;]", raw)[-1].strip())
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -152,6 +157,7 @@ SHORT_LIMIT = re.compile(
     rf"(?:不要超过|不超过)?\s*(?P<value>{N})\s*(?P<unit>个?\s*(?:字[符福服]?|紫符)?)"
     rf"(?:以内)?(?:就行了?|就可以了?|就好|就够了?|走|好了)?[吧啊呀]?"
 )
+DENIED_EDIT = re.compile(r"(?:别|不要|不用|不想|不能)(?:改成|改为|换成|变成)")
 KEEP_END = re.compile(r"[\w ]{1,32}(?:别动|不变|不要动|保持不变|别改)")
 UNCLEAR = re.compile(r"还没|或者|不确定|左右|大概|也许|差不多|至少|下限|吗|[？?]|保留收入")
 # Prevent a concatenation or an approximation (十一二、十二三) being
@@ -169,7 +175,7 @@ def bound_subject(old, match):
 
 
 def keep_clause(text):
-    return BOUNDARY.match(text) or KEEP_END.fullmatch(text.strip())
+    return BOUNDARY.match(text) or KEEP_END.fullmatch(text.strip()) or DENIED_EDIT.search(text)
 
 
 def spoken_limit(raw, old):
@@ -179,10 +185,17 @@ def spoken_limit(raw, old):
     bounds = list(BOUND.finditer(old["behavior"]))
     if UNCLEAR.search(raw) or (not pending and (question or not bounds)):
         return raw
-    # A separate restriction will be taken verbatim from the original later.
+    target = question.removesuffix(ASK_LIMIT) if pending else ""
+    if not pending and len(bounds) == 1:
+        target = bound_subject(old, bounds[0])
+    # Only strip independent restrictions. A withdrawal or a constraint
+    # about this same bound must never disappear during normalization.
+    if withdrawn(raw):
+        return raw
     parts = re.split("[，,；;。]", raw)
     while len(parts) > 1 and keep_clause(parts[-1]):
-        if re.search(N, parts[-1]):
+        if (re.search(N, parts[-1]) or re.search("上限|字数|长度|限制|数值|这个|它", parts[-1])
+                or (target and target in parts[-1])):
             return raw
         parts.pop()
     line = conversational("，".join(parts))
@@ -193,9 +206,6 @@ def spoken_limit(raw, old):
             return raw
         head, sep, effect = effect.partition("，")
     head = re.sub(r"^(?:不对|我?刚才?说错了|我?说错了)", "", head)
-    target = question.removesuffix(ASK_LIMIT) if pending else ""
-    if not pending and len(bounds) == 1:
-        target = bound_subject(old, bounds[0])
     if target and head.startswith(target):
         head = head[len(target):].removeprefix("呢")
     match = SHORT_LIMIT.fullmatch(head)
@@ -406,7 +416,27 @@ def place_phrase(line, direction):
     """Include a reference element, e.g. 列表 in 列表下方."""
     prefix = line[:line.index(direction)]
     marker = re.search(r"(?:在|于|到)([a-zA-Z0-9_\u4e00-\u9fff]{0,12})$", prefix)
-    return (marker[1] if marker else "") + direction
+    suffix = re.match(r"的[\w]{1,16}?(?:里|内|中)(?=[吧呀啊。，,；;]|就好|$)", line.split(direction, 1)[1])
+    return (marker[1] if marker else "") + direction + (suffix[0] if suffix else "")
+
+
+def grounded_place(raw, delta):
+    directions = POSITION.findall(raw)
+    if len(directions) != 1 or UNCLEAR.search(raw) or re.search(r"不|别|还是|或|没|禁止", raw):
+        return False
+    direction, = directions
+    # Require identical, complete place phrases in the utterance and
+    # both proposed fields. Allow a bare "列表下方" without a leading 在.
+    spoken = re.sub(r"(?:就好|就行|就可以|即可)?[吧啊呀]?$", "", conversational(raw))
+    place = place_phrase(spoken, direction)
+    if not re.search(r"在|于|到", spoken.split(direction, 1)[0]):
+        place = re.sub(r"^(?:就)?(?:放|摆)?", "", spoken)
+    if not spoken.endswith(place):
+        return False
+    return all(
+        POSITION.findall(delta[k]) == directions and place_phrase(delta[k], direction) == place
+        for k in ("behavior", "acceptance")
+    )
 
 
 def revise_clauses(raw, old, delta):
@@ -601,13 +631,15 @@ def resolve(content, turns, previous, scope):
         raw,
     ):
         return None, "我先保留当前方案。"
-    if WITHDRAW.fullmatch(raw) or re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
+    if withdrawn(raw) or re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        if re.search(r"(?:别|不要|不用|不想)(?:改成|改为|换成|变成)", raw):
+        # A separate edit can coexist with a denied change to another field.
+        clauses = re.split(r"[，,。；;]", raw)
+        if DENIED_EDIT.search(raw) and not any(
+            not keep_clause(c) and re.search(r"改成|改为|换成|调整|增加|新增|添加|设为", c) for c in clauses
+        ):
             return (dict(old), old["question"]) if question else (None, "保持原方案。")
-        if re.fullmatch(r"(?:我再想想)?先?(?:别|不要)改了?[吧啊]?", raw):
-            return None, old["question"] or "先不修改，保留原来的方案。"
         # A guessed delta must not leak into an unfinished numeric card,
         # even if the model calls it an addition or a correction.
         if question.endswith(ASK_LIMIT) and (not keep_clause(raw) or re.search(N, raw)):
@@ -683,11 +715,7 @@ def resolve(content, turns, previous, scope):
         ask = "改完后，怎样验证这个效果？"
     if (previous and not corrected and WHERE.search(question) and POSITION.search(raw)
             and not re.match("再|另外|同时|还有|顺便", raw)):
-        places = POSITION.findall(raw)
-        if len(places) != 1 or re.search("不要|不在|别|不是|还是.+[？?]|[？?吗]", raw) or any(
-            POSITION.findall(delta[key]) != places or place_phrase(delta[key], places[0]) not in raw
-            for key in ("behavior", "acceptance")
-        ):
+        if not grounded_place(raw, delta):
             return dict(old), old["question"]
         focused = revise_clauses(raw, old, delta)
         if focused:
@@ -745,7 +773,7 @@ def clarify(stream, turns, previous, scope, turn):
         content = "".join(stream(turn, data))
         spec, answer = resolve(content, [raw], context, scope)
         last_limit = ""
-        if updated and WITHDRAW.fullmatch(raw):
+        if updated and withdrawn(raw):
             # Withdrawal takes precedence over every outstanding question.
             updated = None
             answer = "本批修改已撤回，当前方案不变。"

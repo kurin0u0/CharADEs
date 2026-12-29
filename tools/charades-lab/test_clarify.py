@@ -647,6 +647,45 @@ class Intent(unittest.TestCase):
             else:
                 self.assertEqual(updated, place)
 
+    def test_mixed_denial_is_scoped_to_its_own_clause(self):
+        old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        for text in ("把按钮改成绿色，标题不要改成首页", "标题别改成首页，把按钮改成绿色"):
+            spec, _ = self.patch(text, old, 行为="按钮改成绿色", 验收="按钮显示绿色")
+            self.assertIn("绿色", spec["behavior"])
+            self.assertIn("首页", spec["non_goals"])
+            self.assertIn("不改布局", spec["non_goals"])
+        refused, _ = self.patch("按钮别改成绿色，保留布局", old, 行为="按钮绿色", 验收="按钮绿色")
+        self.assertEqual((refused or old)["behavior"], old["behavior"])
+
+    def test_location_answers_keep_options_open_and_containers_intact(self):
+        old = dict(CARD, goal="按钮", behavior="按钮放在左上角", acceptance="按钮在左上角",
+                   question="按钮要放在哪里？")
+        for raw in ("右上角或者保持原样", "右上角还是原处", "要不放在右上角",
+                    "就放在右上角的菜单里吧", "放在右上角第二个菜单旁边吧"):
+            kept, _ = self.patch(raw, old, "补充", 行为="按钮放在右上角", 验收="按钮在右上角")
+            self.assertEqual(kept, old)
+        placed, _ = self.patch("就放在右上角的菜单里吧", old, "补充",
+                               行为="按钮放在右上角的菜单里", 验收="按钮在右上角的菜单里")
+        self.assertFalse(placed["question"])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("右上角的菜单里", placed[key])
+            self.assertNotIn("左上角", placed[key])
+
+    def test_retracted_speech_never_overrides_a_pending_or_existing_limit(self):
+        pending, _ = self.patch("给订单备注加个长度限制")
+        ready, _ = self.patch("十个字", pending)
+        for prior in (pending, ready):
+            for raw in ("算了别改", "改成十五个，先别改", "改成十五个，先不要改", "十五个字，不改了",
+                        "先别改", "改成十五个，不想改了", "还是算了", "改成十五个，别改上限"):
+                with self.subTest(raw=raw):
+                    held, _ = self.patch(raw, prior, 行为="订单备注最多十五个字符", 验收="十五个字")
+                    self.assertEqual((held or prior)["behavior"], prior["behavior"])
+        old = dict(CARD, goal="按钮", behavior="按钮放在左上角", acceptance="按钮在左上角",
+                   question="按钮要放在哪里？")
+        for raw in ("不想放在右上角", "不能放在右上角", "不用放在右上角", "别放在右上角"):
+            kept, _ = self.patch(raw, old, 行为="按钮在右上角", 验收="按钮在右上角")
+            self.assertEqual(kept, old)
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

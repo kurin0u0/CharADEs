@@ -21,13 +21,15 @@ try:
     phrases = iter(["限制新增任务名称的长度", "十个字符", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
-                    "改成二十个", "改成十八个"])
+                    "改成二十个", "改成十八个", "标题改成十二个字"])
     question = "任务名称最多几个字符？"
     def model(*args, **kwargs):
         raise AssertionError("Unexpected dialogue or manual draft")
     def clarify(notes, previous, scope, turn):
         assert scope == APP and f.lab.task is None and not f.query.called
         text, = notes
+        if text == "标题改成十二个字":
+            return dict(reversed(list(previous.items()))), "没有匹配的字段。", None
         if text == "改成二十个":
             raise ValueError("synthetic model failure")
         if previous is None:
@@ -312,6 +314,10 @@ async function test(p, url) {
   await say();
   await see("rtReply","无需重复修改");
   await pair("改成十八个","未更新");
+  await p.waitForFunction(() => fixture.track.enabled);
+  await say();
+  await see("rtReply","没有匹配的字段");
+  await pair("标题改成十二个字","未更新");
   await field("rtEnd").click();
   await field("rtMic:enabled").waitFor();
   await p.evaluate(() => line.onend());

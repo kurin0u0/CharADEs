@@ -109,7 +109,8 @@ function setupRealtime({token, request, render, write, poll}) {
   function describe(job, pending) {
     const card = state.spec;
     if (state.phase !== "AWAITING_APPROVAL" || !card || state.transcript !== pending.text ||
-        card.scope !== state.selected.join("\n") || JSON.stringify(card) === pending.before) {
+        card.scope !== state.selected.join("\n") ||
+        Object.keys(card).every(key => pending.before?.[key] === card[key])) {
       comparison(job, pending.row, "未更新");
       return;
     }
@@ -208,7 +209,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const row = job.displayed?.box.checked ? job.displayed : null;
     if (job.auto && (job.displayed !== row || job.displayRevision != null)) comparison(job, row);
     const pending = job.submitting = {revision:state.revision, count:job.notes.length, text, row,
-      before:text === state.transcript ? JSON.stringify(state.spec) : null};
+      before:state.spec};
     job.held = false;
     pending.accepted = await write(draftAction(job), {notes});
     if (!valid(job) || job.submitting !== pending) return;
