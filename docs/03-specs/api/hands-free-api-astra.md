@@ -7,3 +7,9 @@
 - POST /realtime/open 仅在 audio_only 为 true 且 provider 为 local 时可附加 hands_free 为 true，绑定本次语音审批许可。其余会话无该许可。
 - POST /realtime/turn 沿用 X-Lab-Notes 整句无图 PCM。单说“确认编码”“确认运行”“确认提交”分别请求 approve、run、commit。合法请求返回 control 为 challenge，附 action 和 code。下一句同动作加当次四位数字才返回 control 为 confirmed，附 action 和 proof。控制事件不得计入澄清。失配不产生执行回执。
 - POST /realtime/confirm 仅接收 session、revision、turn、action、proof。turn 是第二句的序号。核对仍在授权、阶段可用、会话和版本一致、短期一次性凭据未被消费后，调用同名项目操作并返回项目状态。原 /action 人工按钮不接受 proof。控制命令不进入 Codex。
+
+## 按版本签发与消费
+
+- 沿用每句必填的 X-Lab-Session、X-Lab-Turn 和 X-Lab-Revision。页面在开口时固定版本。语音授权只允许在版本仍相同且无排队口述、回声或待处理记录的完整 notes 轮附 X-Lab-Voice 为 1。其他轮次不能产生挑战或凭据。
+- 首句签发 challenge 时冻结 session、voice_scope、revision、阶段、action 和轮号。第二句必须是下一轮，逐项与首句和项目当前状态核对，proof 继承同一组绑定并绑定第二句轮号。confirm 重新核对这组绑定与当前 actions，禁止把 rev 1 的挑战或凭据带到 rev 2。追问未解决、版本变化、凭据失效或重复消费都拒绝执行，confirm 返回 409。
+- locate 每次最多展示三个候选项。前端候选和联调 API 的最终组合仍受原选区校验约束。
