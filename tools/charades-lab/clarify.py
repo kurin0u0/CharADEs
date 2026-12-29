@@ -99,9 +99,12 @@ def withdrawn(raw):
     if not stops:
         return False
     # A coordinated prohibition (标题别改、别动) can stand alone.
-    # Never make this exception for 算了 or alongside a requested change.
+    # Only a bare verb can share an object. Markers of cancellation,
+    # hesitation or completion (算了, 先别改, 还是不改了) always win.
+    if any(p not in {"别改", "别动", "不要改", "不要动", "不改", "不动"} for p in stops):
+        return True
     others = [p for p in parts if p not in stops]
-    return any("算了" in p for p in stops) or not others or not all(keep_clause(p) for p in others)
+    return not others or not all(keep_clause(p) for p in others)
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")

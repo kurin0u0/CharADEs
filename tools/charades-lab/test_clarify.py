@@ -830,12 +830,15 @@ class Intent(unittest.TestCase):
                 with self.subTest(prefix=prefix, stop=stop):
                     result, _ = self.patch(prefix + "、" + stop, old, 行为="十五个字", 验收="十五个字")
                     self.assertIsNone(result)
-        for stop in ("保留标题、算了", "先别动、算了", "算了、不改了"):
-            self.assertIsNone(self.patch(stop, old, "限制")[0])
+        for stop in ("保留标题、算了", "先别动、算了", "算了、不改了", "保留标题、还是不改了",
+                     "先别改、保留标题", "不要动了、标题别改", "保留标题、那就不修改了吧"):
+            with self.subTest(stop=stop):
+                self.assertIsNone(self.patch(stop, old, "限制", 限制=stop)[0])
 
     def test_listed_objects_share_their_negation(self):
         old = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
-        for raw in ("不要把标题、按钮改成绿色", "不要将标题、按钮改成绿色", "禁止把标题、列表、按钮改成绿色"):
+        for raw in ("不要把标题、按钮改成绿色", "不要将标题、按钮改成绿色", "禁止把标题、列表、按钮改成绿色",
+                    "不要改标题、不要把列表、按钮改成绿色", "不要改标题、禁止把列表、按钮改成绿色"):
             for kind in ("修改", "限制"):
                 with self.subTest(raw=raw, kind=kind):
                     held, _ = self.patch(raw, old, kind, 行为="按钮改成绿色", 验收="按钮显示绿色")
@@ -854,7 +857,8 @@ class Intent(unittest.TestCase):
                     self.assertIn(count + "个字符", changed["behavior"])
                     self.assertIsNone(self.patch(raw, changed, "限制")[0])
 
-        both, _ = self.patch("不要改按钮颜色，不要改按钮", CARD, "限制")
+        raw = "不要改按钮颜色，不要改按钮"
+        both, _ = self.patch(raw, CARD, "限制", 限制=raw)
         self.assertEqual(both["non_goals"], "不改布局；不要改按钮颜色；不要改按钮")
         kept, _ = self.patch("取消不要改按钮的限制", both, "限制")
         self.assertEqual(kept["non_goals"], "不改布局；不要改按钮颜色")
