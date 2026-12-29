@@ -90,3 +90,8 @@
 1. 先判断环节：数据报告放 `01-requirements/data-reports/`；三份方案、合成方案和设计稿放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`；发布报告放 `05-delivery/releases/`；上线后的分析和复盘放 `06-post-launch/`。
 2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
 3. 新增或移动文档时同步更新本页，并检查相对链接。
+
+## 流式字幕与多轮需求
+
+- [Spec](stream-notes/spec-astra.md) · [AC](stream-notes/ac-astra.md) · [TDD](stream-notes/tdd-astra.md) · [HLD](stream-notes/hld-astra.md) · [LLD](stream-notes/lld-astra.md)
+- [ADR 0012](adr/0012-stream-notes-astra.md) · [API 说明](stream-notes/api-astra.md) · [HTTP 契约](03-specs/api/stream-notes-api-astra.md)
