@@ -68,6 +68,11 @@
 - [Spec](visual-feedback/spec-astra.md) · [AC](visual-feedback/ac-astra.md) · [TDD](visual-feedback/tdd-astra.md) · [HLD](visual-feedback/hld-astra.md) · [LLD](visual-feedback/lld-astra.md)
 - [ADR 0008](adr/0008-visual-feedback-astra.md) · [API 说明](visual-feedback/api-astra.md) · [HTTP 契约](03-specs/api/visual-feedback-api-astra.md)
 
+## 实时视觉模型与后台控制
+
+- [Spec](realtime-preview/spec-astra.md) · [AC](realtime-preview/ac-astra.md) · [TDD](realtime-preview/tdd-astra.md) · [HLD](realtime-preview/hld-astra.md) · [LLD](realtime-preview/lld-astra.md)
+- [ADR 0010](adr/0010-realtime-preview-astra.md) · [API 说明](realtime-preview/api-astra.md) · [HTTP 契约](03-specs/api/realtime-preview-api-astra.md)
+
 ## 预览中的实时对话
 
 - [Spec](live-dialogue/spec-astra.md) · [AC](live-dialogue/ac-astra.md) · [TDD](live-dialogue/tdd-astra.md) · [HLD](live-dialogue/hld-astra.md) · [LLD](live-dialogue/lld-astra.md)
