@@ -324,9 +324,15 @@ function setupRealtime({token, request, render, write, poll}) {
     const lost = session && (session.provider !== next.realtime ||
       (session.audioOnly ? !audio || session.scope !== next.voice_scope :
         !vision || session.branch !== next.branch || next.dev_url !== session.url || session.frame !== el("live")));
-    if (changed || lost || offline || document.hidden) {
+    if (changed || offline || document.hidden || !navigator.onLine) {
       quiet();
       close("项目或连接已变化，对话结束。");
+    } else if (lost) {
+      // A first-turn failure invalidates the mic, not consent to hear the failure.
+      const failed = next.realtime === "local" && next.phase === "FAILED" &&
+        next.milestone === "failed" && session.provider === next.realtime;
+      if (!failed) quiet();
+      close(failed ? "本轮未完成，麦克风已关闭。" : "预览已变化，对话结束。");
     }
     if (next.revision !== rollback) rollback = null;
     const job = session, local = next.realtime === "local";

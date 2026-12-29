@@ -10,16 +10,16 @@ import json
 from project import ProjectLab
 from project_model import SPEC_SCHEMA
 from project_server import ProjectServer
-from provider import Cancelled
+from provider import Cancelled, LabError
 from test_vite_flow import APP, CARD, ViteFlowTests
 
 f = ViteFlowTests()
-words = iter(["把按钮改成完成", "还有什么建议", "先停下"])
+words = iter(["把按钮改成完成", "还有什么建议", "先停下", "本轮验证失败"])
 
 def model(turn, *, text, phase, iteration, history, image, audio):
     assert image is None and any(audio) and not iteration
     if phase == "IDLE":
-        assert not history and text == "把按钮改成完成"
+        assert not history and text in ("把按钮改成完成", "本轮验证失败")
         yield "可以先核对文案。"
     else:
         assert phase == "EXECUTING" and text == "还有什么建议"
@@ -29,6 +29,8 @@ def model(turn, *, text, phase, iteration, history, image, audio):
 def query(prompt, schema, cancel):
     data = json.loads(prompt.splitlines()[-1])
     if schema == SPEC_SCHEMA:
+        if data["transcript"] == "本轮验证失败":
+            raise LabError("private-diagnostic")
         assert data["transcript"] == "把按钮改成完成"
         return CARD | {"behavior":data["transcript"]}, None
     assert data["spec"]["behavior"] == "把按钮改成完成"
@@ -179,6 +181,27 @@ async function check(page,url) {
   assert.equal(await field("rtReply").textContent(),"");
   assert.deepEqual(await page.evaluate(() => [fixture.track.readyState,fixture.calls,
     fixture.screens,fixture.line]),["ended",1,0,null]);
+  // Losing the first task closes the mic, not the independent progress preference.
+  await click("discard");
+  await click("reset");
+  await click("rtMic");
+  await field("rtLevel").waitFor();
+  await play();
+  await field("rtNote:enabled").waitFor();
+  await click("rtNote");
+  await field("draft:enabled").waitFor();
+  await field("voiceProgress").check();
+  const failedClose = page.waitForResponse(r => r.url() === url+"realtime/close");
+  await click("draft");
+  assert.equal((await failedClose).status(),200);
+  assert.equal((await read()).phase,"FAILED");
+  assert.equal(await page.evaluate(() => fixture.track.readyState),"ended");
+  assert(await field("voiceProgress").isChecked());
+  await said("本轮未完成，请检查状态。");
+  assert.equal(await page.evaluate(() => fixture.spoken.filter(t => t.includes("未完成")).length),1);
+  assert(!await page.evaluate(() => fixture.spoken.join("").includes("private-diagnostic")));
+  await field("voiceProgress").uncheck();
+  assert.equal(await page.evaluate(() => fixture.line),null);
   assert.deepEqual(errors,[]);
   console.log("PASS microphone-only before preview, meter, gated note, spoken progress, barge-in, stop and track loss");
 }
