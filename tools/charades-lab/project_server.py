@@ -241,6 +241,10 @@ def main(argv=None):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--discover-stack", action="store_true",
+        help="从可信 npm 仓库识别 Vite、Hono 和页面调用，不运行项目启动脚本",
+    )
+    mode.add_argument(
         "--stack",
         metavar="DIR",
         help="执行受信项目的 Vite 配置、npm 依赖和本地 Node API",
@@ -256,6 +260,8 @@ def main(argv=None):
     parser.add_argument("--stream-notes", action="store_true", help="启用本机流式字幕与思考停顿")
     parser.add_argument("--hands-free", action="store_true", help="允许本机定位和逐步语音审批，需在页面另行授权")
     args = parser.parse_args(argv)
+    if args.discover_stack and args.realtime == "openai":
+        parser.error("--discover-stack 仅支持本机对话。")
     if args.hands_free and not args.stream_notes:
         parser.error("--hands-free 需要 --realtime local --stream-notes。")
     if args.stream_notes and args.realtime != "local":
@@ -263,10 +269,8 @@ def main(argv=None):
     if args.edit_api is not None and (not args.edit_api or args.stack is None):
         parser.error("--edit-api 需要 --stack 和非空的仓库相对路径。")
     directory = args.vite if args.stack is None else args.stack
-    if args.dialogue and directory is None:
-        parser.error("--dialogue 需要 --vite 或 --stack。")
-    if args.realtime and directory is None:
-        parser.error("--realtime 需要 --vite 或 --stack。")
+    if (args.dialogue or args.realtime) and directory is None and not args.discover_stack:
+        parser.error("对话需要 --vite、--stack 或 --discover-stack。")
     try:
         with _provider(args.realtime) as model:
             launch(args, directory, parser, model)
@@ -277,9 +281,13 @@ def main(argv=None):
 def launch(args, directory, parser, model):
     try:
         project = Project(
-            args.repo.expanduser(), web=True, dynamic=directory is not None
+            args.repo.expanduser(), web=True, dynamic=directory is not None or args.discover_stack
         )
-        if directory is not None:
+        if args.discover_stack:
+            from stack_discovery import discover
+
+            discover(project)
+        elif directory is not None:
             configure(
                 project,
                 directory,
@@ -310,6 +318,8 @@ def launch(args, directory, parser, model):
             print(f"CharADEs · 项目口述   {server.origin}/", flush=True)
             print(f"本机项目 {project.root} · 确认后使用 Codex 订阅。", flush=True)
             if lab.stack:
+                if args.discover_stack:
+                    print("本机识别 · " + project.discovery["startup"], flush=True)
                 if lab.api_entry:
                     print(
                         f"联调入口 {lab.api_entry}。每轮均先核对生成的代码，再单独批准运行。",

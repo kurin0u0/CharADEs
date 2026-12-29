@@ -270,6 +270,33 @@ function showJournal(s) {
   }));
 }
 
+function renderDiscovery(s) {
+  if (!s.discovery) return;
+  const {startup, routes, observed} = s.discovery;
+  const list = $("routeList");
+  if ($("discovery").hidden) {
+    $("discovery").hidden = false;
+    $("startup").textContent = startup;
+    $("apiEntry").textContent = "本机联调 · Vite → API worker · " + s.api_entry;
+    for (const {method, path, callers} of routes) {
+      const row = entry("li", "");
+      row.append(entry("code", method + " " + path), entry("span", ""));
+      const from = callers.map(c => c.page + " → " + c.file);
+      row.append(entry("small", from.join("\n") || "未定位到前端调用"));
+      list.append(row);
+    }
+  }
+  const live = new Map(offline ? [] : observed.map(o => [o.route, o.status]));
+  $("routeCount").textContent = offline ? "状态未知" : live.size + " / " + routes.length + " 已观测";
+  Array.from(list.children).forEach((row, i) => {
+    const status = live.get(i), label = row.querySelector("span");
+    const text = offline ? "已断线" : status ? "HTTP " + status : "未观测";
+    if (label.textContent === text) return;
+    label.textContent = text;
+    label.className = !status ? "" : status < 300 ? "received" : "rejected";
+  });
+}
+
 function render() {
   const s = state;
   $("notice").hidden = !(s?.error || warning);
@@ -282,6 +309,7 @@ function render() {
   const settling = s.dev_pending || (s.phase === "FAILED" && s.decoding);
   const frozen = !settling && s.phase === "FAILED" && !s.actions.length;
   $("workspace").hidden = false;
+  renderDiscovery(s);
   $("title").textContent = settling ? "正在确认任务状态…" : frozen ? "任务已冻结。" : attention ? "还需要你补充一点。" :
     s.iteration && s.phase === "IDLE" ? "还想调整哪里？" : titles[s.phase];
   $("revision").textContent = "rev " + s.revision;
@@ -426,6 +454,12 @@ async function refresh(checkLive = false) {
     if (!checkLive || value.revision !== state.revision || value.dev_url !== state.dev_url || value.visual !== state.visual ||
         value.phase !== state.phase || value.decoding !== state.decoding || value.dev_pending !== state.dev_pending ||
         value.actions.join() !== state.actions.join()) accept(value);
+    else if (value.discovery) {
+      // Route receipts change independently from the revision. Do not disturb
+      // an open microphone, reviewed diff, or the iframe for a status update.
+      state.discovery = value.discovery;
+      renderDiscovery(state);
+    }
   } catch {
     if (id !== reading) return;
     offline = true;

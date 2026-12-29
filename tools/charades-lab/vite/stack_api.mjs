@@ -103,6 +103,7 @@ export async function startApi(root, deps, edit) {
       worker.postMessage({...input, id});
       const {status, body} = await call.promise;
       reply(res, status, body);
+      return status;
     } finally {
       clearTimeout(timer);
       pending.delete(id);
@@ -126,7 +127,7 @@ export async function editableApi(root, deps, edit) {
     if (initial || candidate) return reply(res, 503);
     busy++;
     try {
-      await active.handle(req, res, route, origin);
+      return await active.handle(req, res, route, origin);
     } finally {
       busy--;
     }

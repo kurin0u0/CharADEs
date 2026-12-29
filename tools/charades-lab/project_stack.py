@@ -11,6 +11,7 @@ PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]*")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 MANIFEST_LIMIT = 8 * 1024 * 1024
 BAD_LOCK = "请核对 npm 直接依赖、package-lock.json v3 和已安装版本。"
+SEGMENT = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
 
 
 def _mapping(value):
@@ -48,6 +49,13 @@ def _read(path, limit=MANIFEST_LIMIT):
     with path.open("rb") as source:
         data = source.read(limit + 1)
     require(0 < len(data) <= limit and b"\0" not in data)
+    return data
+
+
+def tracked_bytes(project, relative, limit=LIMIT):
+    require(relative in project.tracked, "全栈项目缺少已跟踪的清单、锁文件、配置或 API。")
+    data = _read(project.root / relative, limit)
+    require(data == git(project.root, "cat-file", "blob", f"{project.base}:{relative}"))
     return data
 
 
@@ -94,11 +102,11 @@ def _package(name, spec, folder, record, installed):
     require(local.get("name") == name and local.get("version") == record["version"], BAD_LOCK)
 
 
-def _workspace(project, api_entry):
-    segment = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
-    match = re.fullmatch(rf"({segment})/src/index\.(?:ts|js|mjs)", api_entry)
+def _workspace(project, api_entry, discovered):
+    filename = SEGMENT if discovered else "index"
+    match = re.fullmatch(rf"({SEGMENT})/src/{filename}\.(?:ts|js|mjs)", api_entry)
     require(
-        match and re.fullmatch(segment, project.vite) and match[1].lower() != project.vite.lower(),
+        match and re.fullmatch(SEGMENT, project.vite) and match[1].lower() != project.vite.lower(),
         "拆分项目需指定两个不同的工作区与一个 src/index.ts、js 或 mjs 后端入口。",
     )
     return match[1]
@@ -122,11 +130,11 @@ def _check_workspace(root, directory, manifest, locked, packages):
 
 
 @checked
-def configure_stack(project, *, api_entry=""):
+def configure_stack(project, *, api_entry="", discovered=False):
     """Called after configure() has validated the selected application path."""
     require(isinstance(api_entry, str))
     single = (Path(project.vite) / "api/index.mjs").as_posix()
-    server = _workspace(project, api_entry) if api_entry and api_entry != single else ""
+    server = _workspace(project, api_entry, discovered) if api_entry and api_entry != single else ""
     root = project.root if server else project.root / project.vite
     deps = root / "node_modules"
     require(deps.is_dir() and deps.resolve() == deps, "请预装可信项目的本地 npm 依赖。")
@@ -136,9 +144,7 @@ def configure_stack(project, *, api_entry=""):
     def tracked(name):
         path = root / name
         relative = path.relative_to(project.root).as_posix()
-        require(relative in project.tracked, "全栈项目缺少已跟踪的清单、锁文件、配置或 API。")
-        data = _read(path, MANIFEST_LIMIT if name.endswith(".json") else LIMIT)
-        require(data == git(project.root, "cat-file", "blob", f"{project.base}:{relative}"))
+        data = tracked_bytes(project, relative, MANIFEST_LIMIT if name.endswith(".json") else LIMIT)
         entries[relative] = data
         return data
 
