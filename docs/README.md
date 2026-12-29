@@ -14,6 +14,10 @@
 
 没有链接的文件夹还没建，写第一份文档时再建。
 
+## #55 本机中文口述与上下文理解
+
+[Spec](mandarin-asr/spec-astra.md) · [AC](mandarin-asr/ac-astra.md) · [TDD](mandarin-asr/tdd-astra.md) · [HLD](mandarin-asr/hld-astra.md) · [LLD](mandarin-asr/lld-astra.md) · [API 影响](mandarin-asr/api-astra.md) · [ADR 0019](adr/0019-local-speech-context-astra.md) · [交付计划](05-delivery/mandarin-asr-astra.md)
+
 ## M2.1 预览入口与提交反馈
 
 [Spec 与任务安排](completion-feedback/spec-astra.md) · [AC](completion-feedback/ac-astra.md) · [TDD](completion-feedback/tdd-astra.md) · [交互稿与 HLD](completion-feedback/hld-astra.md) · [LLD](completion-feedback/lld-astra.md) · [API](completion-feedback/api-astra.md) · [ADR 0018](adr/0018-read-only-reconciliation-astra.md) · [交付计划](05-delivery/completion-feedback-astra.md)
