@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 首轮编码时的语音陪伴契约（Astra）
+
+[本轮设计](docs/spoken-progress/spec-astra.md)把本机对话提前到首版之前，约定进度播报、麦克风授权与真实 Codex 联调的验收方式。
+
 ## 2026-12-29 · 在预览里和视觉模型对话（Astra）
 
 选[本机 Qwen3-VL 或 OpenAI Realtime](tools/charades-lab/README.md)，共享当前标签页后可直接问“新增任务按钮的背景是什么颜色”。后台编码时可继续聊、记下下一条需求，直接插话打断回答。说“先停下”停止后台任务，说“回滚”后核对范围再确认。[联调记录](docs/realtime-preview/tdd-astra.md)区分真实本机结果和云端离线测试。
