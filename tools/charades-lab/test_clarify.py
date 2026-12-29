@@ -806,6 +806,22 @@ class Intent(unittest.TestCase):
                 self.assertEqual(blocked["behavior"], old["behavior"])
                 self.assertTrue(blocked["question"])
 
+    def test_enumerations_preserve_the_whole_constraint_and_are_not_withdrawals(self):
+        old = dict(CARD, goal="备注", behavior="备注最多10个字符", acceptance="备注最多10个字符",
+                   non_goals="不要改标题")
+        for keep in ("不要改标题、按钮", "标题、按钮别动", "标题别改、别动", "不要改、不要动标题"):
+            with self.subTest(keep=keep):
+                changed, _ = self.patch(keep, old, "限制", 限制=keep)
+                self.assertEqual(changed["behavior"], old["behavior"])
+                self.assertFalse(changed["question"])
+                self.assertIn(keep, changed["non_goals"])
+        same, _ = self.patch("最多10个字符，不要改标题、按钮", old, "限制")
+        self.assertIn("不要改标题、按钮", same["non_goals"])
+        self.assertEqual(same["behavior"], old["behavior"])
+        for raw in ("改成十五个、先别改", "先别动、改成十五个"):
+            held, _ = self.patch(raw, old, 行为="十五个字", 验收="十五个字")
+            self.assertEqual((held or old)["behavior"], old["behavior"])
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))

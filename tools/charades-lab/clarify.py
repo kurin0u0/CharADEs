@@ -69,12 +69,22 @@ WITHDRAW = re.compile(
 )
 
 
-CLAUSE_BREAK = re.compile(r"[，,。；;、]")
+def spoken_clauses(raw):
+    """Keep coordinated objects together unless there is an independent edit."""
+    for clause in re.split(r"[，,。；;]", raw):
+        parts = clause.split("、")
+        if len(parts) > 1 and any(
+            not keep_clause(part) and not WITHDRAW.fullmatch(part.strip()) and re.search(EDIT, part)
+            for part in parts
+        ):
+            yield from parts
+        else:
+            yield clause
 
 
 def withdrawn(raw):
     # Inspect every clause before normalization can strip a restriction.
-    return any(WITHDRAW.fullmatch(c.strip()) for c in CLAUSE_BREAK.split(raw))
+    return any(WITHDRAW.fullmatch(c.strip()) for c in spoken_clauses(raw))
 
 
 BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
@@ -168,11 +178,13 @@ EDIT = r"改成|改为|换成|变成|调整为?|增加|新增|添加|设为"
 DENIED_EDIT = re.compile(rf"(?:{NEGATOR})[^，,。；;]*(?:{EDIT})")
 # Only detach a named, independent UI constraint from a numeric answer.
 OTHER_PROPERTY = r"(?:字号|字体|颜色|布局|样式|接口|输入|按钮颜色|背景色)"
+PROPERTY = rf"(?:输入框|{OTHER_PROPERTY}|标题|按钮|搜索框|列表|菜单|导航|图标)"
+PROPERTIES = rf"{PROPERTY}(?:、{PROPERTY})*"
 SEPARATE = re.compile(
-    rf"(?:保留|保持|别动|别改|不改|不要动|不要改){OTHER_PROPERTY}|"
-    rf"{OTHER_PROPERTY}(?:别动|不变|保持不变|不要动|别改)"
+    rf"(?:保留|保持|别动|别改|不改|不要动|不要改){PROPERTIES}|"
+    rf"{PROPERTIES}(?:别动|不变|保持不变|不要动|别改)"
 )
-KEEP_END = re.compile(r"[\w ]{1,32}(?:别动|不变|不要动|保持不变|别改)")
+KEEP_END = re.compile(r"[\w 、]{1,64}(?:别动|不变|不要动|保持不变|别改)")
 UNCLEAR = re.compile(r"还没|或者|不确定|左右|大概|也许|差不多|至少|下限|吗|[？?]|保留收入")
 # Prevent a concatenation or an approximation (十一二、十二三) being
 # interpreted as one value. Unsupported numbers require a clearer reply.
@@ -275,9 +287,9 @@ def spoken_limit(raw, old):
         target = bound_subject(old, bounds[0])
     # Only strip independent restrictions. A withdrawal or a constraint
     # about this same bound must never disappear during normalization.
-    parts = CLAUSE_BREAK.split(raw)
+    parts = list(spoken_clauses(raw))
     while len(parts) > 1 and SEPARATE.fullmatch(parts[-1].strip()):
-        if target and target in parts[-1]:
+        if target and any(name in target or target in name for name in re.findall(PROPERTY, parts[-1])):
             return raw
         parts.pop()
     line = conversational("，".join(parts))
@@ -698,7 +710,7 @@ def resolve(content, turns, previous, scope):
         return waiting, waiting["question"]
     bound = upper_bound(interpreted, old)
     if (bound == old and not old["question"] and UPPER.fullmatch(interpreted)
-            and not any(keep_clause(c) and c not in old["non_goals"] for c in CLAUSE_BREAK.split(raw))):
+            and not any(keep_clause(c) and c not in old["non_goals"] for c in spoken_clauses(raw))):
         return None, "这个上限已经记下，请查看屏幕上的下一步提示。"
     color = re.sub("^那(?=还是)", "", conversational(raw))
     corrected = bound or color_patch(color, old)
@@ -718,7 +730,7 @@ def resolve(content, turns, previous, scope):
     if re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
     if not corrected and not missing_limit and not revoke:
-        clauses = [line for c in CLAUSE_BREAK.split(raw) if (line := statement(c))]
+        clauses = [line for c in spoken_clauses(raw) if (line := statement(c))]
         denied = [c for c in clauses if keep_clause(c)]
         changes = [c for c in clauses if not keep_clause(c)]
         if denied and not changes and (kind == "限制" or BOUNDARY.match(denied[0])):
@@ -828,7 +840,7 @@ def resolve(content, turns, previous, scope):
         constraints = append(constraints, delta["non_goals"])
     # Even if the model extracts just the new behavior, retain separately
     # spoken restrictions in the same turn.
-    for clause in CLAUSE_BREAK.split(raw):
+    for clause in spoken_clauses(raw):
         if keep_clause(clause) and clause not in constraints:
             constraints = append(constraints, clause)
     spec["non_goals"] = append(prior, constraints) or DEFAULT
