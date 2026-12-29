@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-29 · 边操作预览边口述（Astra）
+
+[本轮契约](docs/live-dialogue/spec-astra.md)定义本机连续听写、受限预览帧、语音插话和增量 Spec 的验收方式。计划用 --dialogue 单独开启，仍需明确批准编码、运行和提交。
+
 ## 2026-12-29 · 框选控件，继续口述修改（Astra）
 
 [项目口述](tools/charades-lab/README.md)新增 `--visual`。可对当前预览说“把这个按钮改成绿色”，在本机框选、核对画面，单独确认后让 Codex 结合文字和累计 Diff 生成增量 Spec。默认关闭。[实测](docs/visual-feedback/tdd-astra.md)覆盖独立 worktree、React 热更新和实际 API 请求。
