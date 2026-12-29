@@ -19,3 +19,7 @@
 ### 首选模式增量
 
 仅已启用本机复听时 `GET /state` 增加 `mandarin_relisten: true`。用户可显式选用流式协议中的单次 `X-Lab-Prefer-ASR`。既有事件结构、状态码和权限不变。
+
+## #65 对照回执
+
+[流式协议](../03-specs/api/stream-notes-api-astra.md) 新增可选 `X-Lab-ASR-Check` 和只读结果 `asr_check`。已选区的明确首选模式可返回 `asr_match`，仅表示两份转写是否逐字相同。保留 `relisten` 原有语义。
