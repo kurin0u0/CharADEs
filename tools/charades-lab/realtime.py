@@ -1,0 +1,308 @@
+"""A short-lived, interruptible voice conversation. No tools or project write capability."""
+
+import json
+import re
+import secrets
+import threading
+import time
+
+from provider import Cancelled, LabError
+from serve import unique_fields
+from visual import encode_png
+
+PHASES = {
+    "PREVIEW_ALIGN": "正在预览",
+    "AWAITING_APPROVAL": "等待核对需求",
+    "TRANSCRIBED": "等待核对转写",
+    "SPEC_DRAFTING": "正在整理需求",
+    "EXECUTING": "正在编码",
+    "AWAITING_RUN": "等待核对候选",
+    "RUNNING_PREVIEW": "正在准备预览",
+    "STOPPING": "正在停止",
+    "CANCELLED": "后台任务已停止",
+    "FAILED": "后台任务失败",
+}
+CONTROLS = {
+    "stop": {
+        "先停下",
+        "停止编码",
+        "停止任务",
+        "停止后台任务",
+        "停止生成代码",
+        "取消编码",
+    },
+    "rollback": {"回滚", "回退一版", "回到上一版", "撤销本轮修改"},
+    "end": {"结束对话", "停止对话", "退出对话", "停止聆听"},
+    "status": {"现在什么进度", "进度如何", "现在进度如何", "现在到哪了"},
+}
+
+
+def command(text):
+    phrase = re.sub(r"[\s，。！？,.!?]", "", text).removeprefix("请")
+    return next((key for key, words in CONTROLS.items() if phrase in words), "")
+
+
+class Turn:
+    def __init__(self, number):
+        self.number = number
+        self.lock = threading.Lock()
+        self.cancelled = threading.Event()
+        self.callback = self.usage = None
+
+    def interrupt(self, callback):
+        with self.lock:
+            if not self.cancelled.is_set():
+                self.callback = callback
+                return
+        callback()
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled.set()
+            callback, self.callback = self.callback, None
+        if callback:
+            callback()
+
+
+class Room:
+    """Own one browser grant. No decoding, model or socket I/O under the project lock."""
+
+    def __init__(self, lab, decode, model):
+        self.lab, self.decode, self.model = lab, decode, model
+        self.lock = threading.RLock()
+        self.timer = self.turn = self.sid = self.task = None
+        self.history = []
+        self.shutdown = False
+
+    def snapshot(self, revision=None):
+        lab = self.lab
+        with lab.lock:
+            if (
+                not lab.realtime
+                or not lab.iteration
+                or not lab.task
+                or lab.keep
+                or lab.lost
+                or lab.closing.is_set()
+                or lab.phase not in PHASES
+                or not lab.runtime
+                or not lab.runtime.url
+                or (revision is not None and revision != lab.revision)
+            ):
+                raise LabError("当前预览或版本已失效。")
+            return lab.task, lab.runtime.url, lab.phase, lab.iteration
+
+    def open(self, revision, provider):
+        if provider != self.lab.realtime:
+            raise LabError("服务不匹配。")
+        task, url, _, _ = self.snapshot(revision)
+        with self.lock:
+            if self.shutdown or self.sid:
+                raise LabError("已有实时对话，请先结束。")
+            self.task, self.url = task, url
+            self.sid = secrets.token_hex(24)
+            self.deadline = time.monotonic() + 300
+            self.last = 0
+            self.timer = threading.Timer(300, self.close, (self.sid,))
+            self.timer.daemon = True
+            self.timer.start()
+            return self.sid
+
+    def close(self, sid=None):
+        with self.lock:
+            if sid is None:
+                self.shutdown = True
+            elif sid != self.sid:
+                return
+            if self.timer:
+                self.timer.cancel()
+            active = self.turn
+            self.timer = self.sid = self.task = self.turn = None
+            self.history.clear()
+        if active:
+            active.cancel()
+
+    def cancel(self, sid, number):
+        with self.lock:
+            if self.sid != sid:
+                return
+            # Cancellation may beat the corresponding request to the server.
+            self.last = max(self.last, number)
+            if not self.turn or self.turn.number > number:
+                return
+            active, self.turn = self.turn, None
+        active.cancel()
+
+    def begin(self, sid, number, revision):
+        task, url, phase, version = self.snapshot(revision)
+        with self.lock:
+            if (
+                not self.sid
+                or self.sid != sid
+                or self.task is not task
+                or self.url != url
+                or time.monotonic() >= self.deadline
+                or number <= self.last
+            ):
+                raise LabError("本轮对话已失效。")
+            previous = self.turn
+            self.turn = turn = Turn(number)
+            self.last = number
+            history = list(self.history)
+        if previous:
+            previous.cancel()
+        return turn, phase, version, history
+
+    def check(self, turn):
+        task, url, _, _ = self.snapshot()
+        with self.lock:
+            if (
+                self.turn is not turn
+                or self.task is not task
+                or self.url != url
+                or turn.cancelled.is_set()
+                or time.monotonic() >= self.deadline
+            ):
+                raise Cancelled()
+
+    def stream(self, context, pcm, frame, send):
+        turn, phase, version, history = context
+        limit = threading.Timer(25, turn.cancel)
+        limit.daemon = True
+        limit.start()
+        try:
+            self.check(turn)
+            text = self.decode(pcm).strip()
+            self.check(turn)
+            if not text or len(text) > 500 or not text.isprintable():
+                send({"control": "unclear"})
+                return
+            control = command(text)
+            send({"heard": text, "phase": phase, "iteration": version})
+            if control:
+                send({"control": control, "status": PHASES[phase]})
+                return
+            image = encode_png(frame) if frame else None
+            self.check(turn)
+            reply = ""
+            for delta in self.model(
+                turn,
+                text=text,
+                audio=pcm,
+                image=image,
+                history=history,
+                phase=phase,
+                iteration=version,
+            ):
+                self.check(turn)
+                if not isinstance(delta, str) or len(reply) + len(delta) > 3000:
+                    raise ValueError
+                if delta:
+                    reply += delta
+                    send({"delta": delta})
+            self.check(turn)
+            if not reply.strip():
+                raise ValueError
+            with self.lock:
+                if self.turn is not turn or turn.cancelled.is_set():
+                    raise Cancelled()
+                self.history = (history + [(text[:320], reply[:400])])[-3:]
+            send({"done": True, "tokens": turn.usage})
+        finally:
+            limit.cancel()
+            with self.lock:
+                if self.turn is turn:
+                    self.turn = None
+            turn.cancel()
+
+
+def _number(n):
+    return type(n) is int and 0 < n < 10**16
+
+
+def _sid(s):
+    return isinstance(s, str) and bool(re.fullmatch("[0-9a-f]{48}", s))
+
+
+def handle(handler):
+    """Same origin loopback only. A turn is PCM followed by tightly packed RGB."""
+    room = handler.server.room
+    op = handler.path.removeprefix("/realtime/")
+    mime = "application/octet-stream" if op == "turn" else "application/json"
+    if not room or not handler.valid_write(mime):
+        return handler.reply(403, {"error": "未授权。"})
+    try:
+        if "Content-Encoding" in handler.headers:
+            raise ValueError
+        if op == "turn":
+            (sid,) = handler.headers.get_all("X-Lab-Session", [])
+            number, revision, width, height = (
+                handler._number("X-Lab-" + key)
+                for key in ("Turn", "Revision", "Width", "Height")
+            )
+            if (
+                not _sid(sid)
+                or not number
+                or not revision
+                or max(width, height) > 640
+                or bool(width) != bool(height)
+            ):
+                raise ValueError
+            size = width * height * 3
+            body = handler.body(256000 + size)
+            n = len(body) - size
+            if n <= 0 or n % 2:
+                raise ValueError
+            frame = (width, height, body[n:]) if size else None
+            context = room.begin(sid, number, revision)
+        else:
+            data = json.loads(
+                handler.body(512).decode(), object_pairs_hook=unique_fields
+            )
+            if not isinstance(data, dict):
+                raise ValueError
+            if (
+                op == "open"
+                and set(data) == {"revision", "provider"}
+                and _number(data["revision"])
+            ):
+                return handler.reply(200, {"session": room.open(**data)})
+            if not _sid(data.get("session")):
+                raise ValueError
+            if (
+                op == "cancel"
+                and set(data) == {"session", "turn"}
+                and _number(data["turn"])
+            ):
+                room.cancel(data["session"], data["turn"])
+            elif op == "close" and set(data) == {"session"}:
+                room.close(data["session"])
+            else:
+                raise ValueError
+            return handler.reply(200, {})
+    except (ValueError, TimeoutError, RecursionError):
+        return handler.reply(400, {"error": "实时请求格式无效。"})
+    except LabError:
+        return handler.reply(409, {"error": "会话或版本不可用。"})
+    handler.server.touched = time.monotonic()
+    handler.close_connection = True
+
+    def send(event):
+        handler.wfile.write((json.dumps(event) + "\n").encode())
+        handler.wfile.flush()
+
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/x-ndjson")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        room.stream(context, body[:n], frame, send)
+    except Exception:  # noqa: BLE001 - do not expose provider errors to the browser
+        # Never pass through transport status bodies, local paths or model diagnostics.
+        room.cancel(sid, number)
+        try:
+            send({"error": True})
+        except OSError:
+            pass

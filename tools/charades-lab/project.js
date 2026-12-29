@@ -35,7 +35,7 @@ const trustMessage = s => s.api_entry ?
   "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
   : trustNote;
 const workingPhases = new Set(["EXECUTING","SPEC_DRAFTING","RUNNING_PREVIEW","STOPPING"]);
-const protectedActions = new Set(["run","reject","finish","draft","approve","resume","commit","discard","reset"]);
+const protectedActions = new Set(["run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
@@ -50,6 +50,7 @@ const visual = setupVisual({
   },
   send: crop => write("visual", crop),
 });
+const realtime = setupRealtime({token, request, render, write});
 const dialogue = setupDialogue({
   request, render,
   acceptTurn(next) {
@@ -302,7 +303,8 @@ function render() {
   showResult(s);
   showCandidate(s);
   dialogue.sync(s, offline, busy);
-  $("speech").hidden = dialogue.active;
+  realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
+  $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED");
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
     attention ? dialogue.active ? "直接口述补充信息，再核对修改后的卡片。" :
@@ -314,14 +316,15 @@ function render() {
     (allowed("discard") && s.phase !== "PREVIEW_ALIGN" ? "丢弃会删除整个任务分支和工作区。" : "");
   $("reset").textContent = allowed("select") ? "清空重来" : "开始下一轮";
   $("reset").classList.toggle("solo", !allowed("draft") && !allowed("approve"));
-  visual.sync(s, busy || offline || replacing, performance.now() < unlock);
+  visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
   $("draft").textContent = s.visual ? "仅用文字生成 Spec" : "生成 Spec";
-  for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","discard","reset"]) {
+  for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","undo","discard","reset"]) {
     const show = id === "finish" ? recording : allowed(id) &&
-      (id !== "listen" || !missingSide) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
+      (id !== "listen" || (!missingSide && !realtime.active)) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
     $(id).disabled = !show || busy || offline || replacing || dialogue.blocked() ||
+      (id !== "stop" && realtime.blocked()) ||
       (protectedActions.has(id) && performance.now() < unlock);
   }
 }
@@ -414,7 +417,7 @@ async function write(action, extra = {}) {
   if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
   if (action === "speech" ? state.phase !== "LISTENING" : !state.actions.includes(permission)) return false;
   if (protectedActions.has(permission) && performance.now() < unlock) return false;
-  if (!dialogue.beforeAction(action)) return false;
+  if (!dialogue.beforeAction(action) || !realtime.beforeAction(action)) return false;
   if (action === "visual") protectActions();
   busy = true;
   warning = "";
