@@ -14,6 +14,7 @@
   <script defer src="/dialogue_audio.js"></script>
   <script defer src="/dialogue_frame.js"></script>
   <script defer src="/dialogue.js"></script>
+  <script defer src="/spoken_progress.js"></script>
   <script defer src="/realtime.js"></script>
   <script defer src="/project.js"></script>
 </head>
@@ -61,11 +62,18 @@
         <strong id="rtStatus" role="status">看图对话</strong>
         <span id="rtTime" class="mono"></span>
         <span id="rtModel"></span>
+        <meter id="rtLevel" hidden aria-label="麦克风输入电平" min="0" max="1" value="0"></meter>
+        <button id="rtMic" aria-describedby="rtConsent" hidden>只开麦</button>
         <button id="rtStart" aria-describedby="rtConsent">开启看图对话</button>
         <button id="rtStop" hidden>停止后台任务</button>
         <button id="rtEnd" hidden>结束对话</button>
       </div>
       <p id="rtConsent"></p>
+      <div id="rtProgress" hidden>
+        <label><input type="checkbox" id="voiceProgress" autocomplete="off"> 播报进度</label>
+        <span id="rtVoice"></span>
+        <span id="rtCue" role="status"></span>
+      </div>
       <div class="rt-body" hidden id="rtBody">
         <canvas id="rtFrame" width="0" height="0" aria-label="这一句使用的画面"></canvas>
         <div class="rt-text">

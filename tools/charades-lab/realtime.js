@@ -1,32 +1,66 @@
 "use strict";
 
 // Model text is display-only. Commands arrive as a separate local ASR event.
-function setupRealtime({token, request, render, write}) {
+function setupRealtime({token, request, render, write, poll}) {
   const el = id => document.getElementById(id);
   const panel = el("rtPanel"), start = el("rtStart"), end = el("rtEnd"), canvas = el("rtFrame");
   const heard = el("rtHeard"), reply = el("rtReply"), latency = el("rtLatency"), scope = el("rtScope");
   const tts = makeDialogueSpeaker();
-  let state, session, message = "", rollback = null;
+  const progress = makeSpokenProgress(tts);
+  const mic = el("rtMic"), level = el("rtLevel"), announce = el("voiceProgress");
+  let state, session, message = "", rollback = null, releasing = false;
+  announce.checked = false;
+  announce.onchange = () => {
+    progress.enable(announce.checked);
+    showVoice();
+  };
+  function showVoice() {
+    el("rtVoice").textContent = !tts.available ? "未检测到本机中文声音，仅显示文字" :
+      announce.checked ? "本机中文 · 只播任务阶段" : "本机中文可用";
+  }
+  window.speechSynthesis?.addEventListener?.("voiceschanged", showVoice);
+
+  function quiet() {
+    announce.checked = false;
+    progress.enable(false);
+    progress.interrupt();
+  }
   const post = (path, data) => request("/realtime/" + path, {
     method:"POST", redirect:"error", keepalive:path === "close",
     headers:{"Content-Type":"application/json"}, body: JSON.stringify(data),
   });
   const allowed = action => state.actions.includes(action);
   const blocked = () => !!(session?.opening || session?.listening);
-  const usable = s => s.realtime && s.iteration && s.dev_url && !s.dev_pending &&
+  const canTalk = s => !s.dev_pending &&
     !["LISTENING","COMMITTED","ROLLED_BACK"].includes(s.phase) &&
     !(s.phase === "FAILED" && !s.actions.includes("resume"));
+
+  const usable = s => s.realtime && s.iteration && s.dev_url && s.phase !== "IDLE" && canTalk(s);
+  const audioAllowed = s => s.realtime === "local" && s.voice_scope && canTalk(s);
 
   function clearFrame() { canvas.width = canvas.height = 0; }
 
   function interrupt(job) {
-    tts.stop();
+    progress.interrupt();
     const turn = job.turn;
     if (!turn) return;
     job.turn = null;
     clearTimeout(turn.timer);
     turn.abort.abort();
     if (turn.sent) post("cancel", {session:job.sid, turn:turn.number}).catch(() => {});
+  }
+
+  async function release(job) {
+    releasing = true;
+    try {
+      const grant = job.sid ? {session:job.sid} : await job.grant;
+      if (grant) await post("close", grant);
+    } catch {
+      message = "未确认会话关闭，未重发。请核对连接。";
+    } finally {
+      releasing = false;
+      render();
+    }
   }
 
   function close(reason) {
@@ -38,7 +72,8 @@ function setupRealtime({token, request, render, write}) {
     interrupt(job);
     job.audio?.close();
     job.video?.close();
-    if (job.sid) post("close", {session:job.sid}).catch(() => {});
+    if (job.grant) release(job);
+    level.value = 0;
     clearFrame();
     heard.textContent = reply.textContent = latency.textContent = scope.textContent = "";
     el("rtSaved").querySelector("span").textContent = "";
@@ -47,6 +82,7 @@ function setupRealtime({token, request, render, write}) {
 
   function finish(job, reason="对话已结束") {
     if (!job || session !== job) return;
+    quiet();
     close(reason);
     render();
   }
@@ -89,7 +125,7 @@ function setupRealtime({token, request, render, write}) {
   function control(job, turn, data) {
     switch (data.control) {
       case "end": return finish(job);
-      case "status": reply.textContent = "第 " + turn.version + " 版，" + data.status + "。"; break;
+      case "status": reply.textContent = (turn.version ? "第 " + turn.version + " 版，" : "") + data.status + "。"; break;
       case "stop":
         if (allowed("stop") && turn.revision === state.revision) {
           reply.textContent = "已请求停止，请核对后台状态。";
@@ -124,14 +160,15 @@ function setupRealtime({token, request, render, write}) {
     render();
     let first, complete = false;
     try {
-      const frame = job.video.visible() ? await job.video.capture() : null;
+      const frame = job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
-      if (state.iteration !== turn.version) {
+      if (!job.audioOnly && state.iteration !== turn.version) {
         reply.textContent = "后台版本已变化，请再说一次。";
         return;
       }
       const body = frame ? new Blob([pcm,rgb()]) : pcm;
-      scope.textContent = "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
+      scope.textContent = job.audioOnly ? "只开麦 · 未共享画面" :
+        "第 " + turn.version + " 版 · " + (frame ? "已取预览帧" : "预览不可见，仅语音");
       turn.sent = true;
       const result = await fetch("/realtime/turn", {
         method:"POST", redirect:"error", signal:turn.abort.signal, body,
@@ -139,6 +176,10 @@ function setupRealtime({token, request, render, write}) {
           "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(state.revision),
           "X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
       });
+      if (result.status === 409 && current()) {
+        finish(job,"阶段或授权已变化，对话结束，本句未重发。");
+        return;
+      }
       if (!result.ok || result.headers.get("Content-Type") !== "application/x-ndjson") throw Error();
       const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
       let lines = "";
@@ -176,7 +217,7 @@ function setupRealtime({token, request, render, write}) {
       if (!complete || lines) throw Error();
       // Do not read a model-generated stop command back into an open microphone.
       const unsafe = /先停下|停止编码|停止任务|停止后台任务|停止生成代码|取消编码/.test(reply.textContent.replace(/[\s，。！？,.!?]/g,""));
-      if (unsafe || !tts.speak(reply.textContent)) scope.textContent += " · 仅文字";
+      if (unsafe || !progress.answer(reply.textContent)) scope.textContent += " · 仅文字";
     } catch {
       if (current()) finish(job,"本轮未收到完整结果，对话已结束，未重发。");
     } finally {
@@ -188,13 +229,16 @@ function setupRealtime({token, request, render, write}) {
     }
   }
 
-  start.onclick = async event => {
-    if (!event.isTrusted || session || start.hidden || start.disabled || document.hidden ||
-        !navigator.onLine || !usable(state)) return;
+  start.onclick = mic.onclick = async event => {
+    const button = event.currentTarget, audioOnly = button === mic;
+    if (!event.isTrusted || session || releasing || button.hidden || button.disabled || document.hidden ||
+        !navigator.onLine || !(audioOnly ? audioAllowed(state) : usable(state))) return;
     if (state.realtime === "openai" && !window.confirm(el("rtConsent").textContent + " 确认外发并使用 API 额度？")) return;
     const frame = el("live"), stage = el("stage");
-    if (!frame) return;
-    const job = session = {frame, url:frame.src, branch:state.branch, provider:state.realtime,
+    if (!audioOnly && !frame) return;
+    progress.interrupt();
+    const job = session = {audioOnly, scope:state.voice_scope,
+      frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, opening:true};
     message = "";
     rollback = null;
@@ -204,15 +248,26 @@ function setupRealtime({token, request, render, write}) {
     const onLost = why => finish(job,why);
     try {
       window.speechSynthesis?.getVoices();
-      stage.scrollIntoView({block:"center",behavior:"instant"});
-      job.video = openDialogueFrame({stage,frame,canvas,onLost,pixelsOnly:true});
-      await job.video.ready;
+      if (!audioOnly) {
+        stage.scrollIntoView({block:"center",behavior:"instant"});
+        job.video = openDialogueFrame({stage,frame,canvas,onLost,pixelsOnly:true});
+        await job.video.ready;
+        if (!valid(job)) return;
+      }
+      const data = {revision:state.revision,provider:job.provider};
+      if (audioOnly) data.audio_only = true;
+      job.grant = post("open",data);
+      const grant = await job.grant;
       if (!valid(job)) return;
-      const grant = await post("open",{revision:state.revision,provider:job.provider});
-      if (!valid(job)) return void post("close",grant).catch(()=>{});
       job.sid = grant.session;
       job.audio = openDialogueMic({
         onLost,
+        onLevel(rms) {
+          if (valid(job)) level.value = Math.min(1,Math.sqrt(rms * 5));
+        },
+        onLimit() {
+          if (valid(job)) reply.textContent = "本句已超过 8 秒，请先停顿，再分句说。";
+        },
         onVoice() {
           if (!valid(job)) return;
           interrupt(job);
@@ -235,7 +290,9 @@ function setupRealtime({token, request, render, write}) {
       await job.audio.ready;
       if (!valid(job)) return;
       job.opening = false;
-      reply.textContent = "可以问画面里的细节。直接插话打断回答，说“先停下”停止后台任务。";
+      poll(); // Keep checking the active scope even before a preview URL exists.
+      reply.textContent = (audioOnly ? "只听语音，不看画面。" : "可以问画面里的细节。") +
+        "直接插话打断回答，说“先停下”停止后台任务。";
       render();
     } catch {
       finish(job,"开启失败，请核对预览、权限和模型服务。");
@@ -252,38 +309,60 @@ function setupRealtime({token, request, render, write}) {
     if (session?.saved && allowed("note")) write("note",{text:session.saved});
   };
   el("rtForget").onclick = () => { if (session) session.saved = ""; render(); };
-  window.addEventListener("pagehide", () => finish(session));
-  window.addEventListener("offline", () => finish(session,"已离线，对话已结束。"));
-  document.addEventListener("visibilitychange", () => { if (document.hidden) finish(session); });
+  function leave() {
+    quiet();
+    finish(session,"授权已结束，请重新开启。");
+  }
+  window.addEventListener("pagehide", leave);
+  window.addEventListener("offline", leave);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); });
 
   function sync(next, offline, busy, locked) {
+    const changed = state && state.voice_scope !== next.voice_scope;
     state = next;
-    if (session && (offline || !usable(next) || session.branch !== next.branch ||
-        session.provider !== next.realtime || next.dev_url !== session.url || session.frame !== el("live"))) {
-      close("预览或连接已变化，对话结束。");
+    const vision = usable(next), audio = audioAllowed(next);
+    const lost = session && (session.provider !== next.realtime ||
+      (session.audioOnly ? !audio || session.scope !== next.voice_scope :
+        !vision || session.branch !== next.branch || next.dev_url !== session.url || session.frame !== el("live")));
+    if (changed || lost || offline || document.hidden) {
+      quiet();
+      close("项目或连接已变化，对话结束。");
     }
     if (next.revision !== rollback) rollback = null;
-    const job = session;
-    panel.hidden = !usable(next);
-    if (panel.hidden) return;
+    const job = session, local = next.realtime === "local";
     const cloud = next.realtime === "openai";
+    panel.hidden = !vision && !local;
+    if (panel.hidden) return;
+    el("rtProgress").hidden = !local;
+    if (local) {
+      el("rtCue").textContent = progress.sync(next, blocked() || !!job?.turn || offline);
+      announce.disabled = offline || next.phase === "LISTENING";
+      showVoice();
+    }
     const status = !job ? "off" : job.opening ? "opening" : job.listening ? "speaking" :
       job.turn ? "processing" : "ready";
     panel.dataset.status = status;
-    el("rtStatus").textContent = {off:message || "看图对话",opening:"正在授权",
+    el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",
       speaking:"正在听…",processing:"正在回答…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
-    start.hidden = el("rtConsent").hidden = !!job;
-    start.disabled = busy || offline || rollback !== null;
-    el("rtConsent").textContent =
-      (cloud ? "发送至 OpenAI，按 API 用量计费。包含本句音频、" : "模型仅在本机运行。包含") +
-      "本句转写、可见时的一张预览帧、最近三轮问答文字、阶段和版号。共享当前标签并授权麦克风，最多 5 分钟，编码时继续采集。请取得相关人员同意，避免展示隐私或密钥。";
+    start.hidden = !!job || !vision;
+    mic.hidden = !!job || !audio;
+    level.hidden = !job || job.opening;
+    mic.disabled = start.disabled = busy || offline || releasing || rollback !== null;
+    el("rtConsent").hidden = !!job || (mic.hidden && start.hidden);
+    el("rtConsent").textContent = cloud ?
+      "发送至 OpenAI，按 API 用量计费。包含本句音频、本句转写、可见时的一张预览帧、最近三轮问答文字、阶段和版号。共享当前标签并授权麦克风，最多 5 分钟，编码时继续采集。请取得相关人员同意，避免展示隐私或密钥。" :
+      "只开麦不共享画面。" + (vision ? "看图对话另需共享当前标签，每句只取一张可见预览帧。" : "") +
+      "本机处理转写、最近三轮问答、阶段和版号。麦克风最长 5 分钟，编码时继续听。建议戴耳机，每句最多 8 秒。请取得相关人员同意。";
+    if (local && !next.iteration && allowed("select")) {
+      el("rtConsent").textContent += "要起草需求，请先选齐文件，改选会结束对话。";
+    }
     end.hidden = !job;
     if (!job) el("rtTime").textContent = "";
     el("rtStop").hidden = !job || !allowed("stop");
     el("rtStop").disabled = busy || offline;
     el("rtBody").hidden = el("rtFoot").hidden = !job || job.opening;
-    el("rtNote").hidden = !job?.note || !!job.turn;
+    el("rtNote").hidden = !job?.note || !!job.turn || (next.phase === "IDLE" && !allowed("note"));
     el("rtNote").disabled = busy || offline || locked;
     el("rtNote").textContent = allowed("note") ? "用这句起草" : "记下这句";
     el("rtSaved").hidden = !job?.saved;
@@ -299,11 +378,14 @@ function setupRealtime({token, request, render, write}) {
     sync, blocked,
     get active() { return !!session; },
     beforeAction(action) {
+      if (["listen","discard","reset","select"].includes(action)) quiet();
       if (!session) return true;
       if (action !== "stop" && blocked()) return false;
-      if (["commit","discard","reset","listen","undo"].includes(action)) close("对话已结束");
-      else if (action === "note") session.saved = session.note = "";
-      else if (action === "stop") interrupt(session);
+      if (["commit","discard","reset","listen","undo","select"].includes(action)) close("对话已结束");
+      else if (action === "note") {
+        progress.interrupt();
+        session.saved = session.note = "";
+      } else if (action === "stop") interrupt(session);
       return true;
     },
   };

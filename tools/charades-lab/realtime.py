@@ -11,6 +11,7 @@ from serve import unique_fields
 from visual import encode_png
 
 PHASES = {
+    "IDLE": "等待口述",
     "PREVIEW_ALIGN": "正在预览",
     "AWAITING_APPROVAL": "等待核对需求",
     "TRANSCRIBED": "等待核对转写",
@@ -70,43 +71,68 @@ class Room:
     def __init__(self, lab, decode, model):
         self.lab, self.decode, self.model = lab, decode, model
         self.lock = threading.RLock()
-        self.timer = self.turn = self.sid = self.task = None
+        self.timer = self.turn = self.sid = self.task = self.scope = None
         self.history = []
         self.shutdown = False
 
-    def snapshot(self, revision=None):
+    def snapshot(self, revision=None, *, audio_only=False):
         lab = self.lab
         with lab.lock:
             if (
                 not lab.realtime
-                or not lab.iteration
-                or not lab.task
                 or lab.keep
                 or lab.lost
                 or lab.closing.is_set()
                 or lab.phase not in PHASES
-                or not lab.runtime
-                or not lab.runtime.url
                 or (revision is not None and revision != lab.revision)
             ):
                 raise LabError("当前预览或版本已失效。")
-            return lab.task, lab.runtime.url, lab.phase, lab.iteration
+            if audio_only:
+                if lab.realtime != "local" or not lab.voice_scope:
+                    raise LabError("仅本机支持纯语音。")
+                # Audio-only grants have no bound task. The selection survives
+                # first worktree creation, but resets rotate its scope.
+                return None, lab.voice_scope, lab.phase, lab.iteration
+            url = lab.runtime.url if lab.runtime else ""
+            if lab.phase == "IDLE" or not lab.iteration or not lab.task or not url:
+                raise LabError("预览未就绪。")
+            return lab.task, url, lab.phase, lab.iteration
 
-    def open(self, revision, provider):
+    def invalidate(self):
+        # Do not nest the project and room locks or revoke a newer grant.
+        with self.lock:
+            if not self.sid:
+                return
+            sid, task, scope, deadline = self.sid, self.task, self.scope, self.deadline
+        try:
+            current, key, _, _ = self.snapshot(audio_only=task is None)
+            if task is current and scope == key and time.monotonic() < deadline:
+                return
+        except LabError:
+            pass
+        self.close(sid)
+
+    def open(self, revision, provider, audio_only=False):
         if provider != self.lab.realtime:
             raise LabError("服务不匹配。")
-        task, url, _, _ = self.snapshot(revision)
+        self.invalidate()
+        task, scope, _, _ = self.snapshot(revision, audio_only=audio_only)
         with self.lock:
             if self.shutdown or self.sid:
                 raise LabError("已有实时对话，请先结束。")
-            self.task, self.url = task, url
-            self.sid = secrets.token_hex(24)
+            self.task, self.scope = task, scope
+            self.sid = sid = secrets.token_hex(24)
             self.deadline = time.monotonic() + 300
             self.last = 0
             self.timer = threading.Timer(300, self.close, (self.sid,))
             self.timer.daemon = True
             self.timer.start()
-            return self.sid
+        # A reset could have completed between snapshot and installation.
+        self.invalidate()
+        with self.lock:
+            if self.sid != sid:
+                raise LabError("会话已失效。")
+            return sid
 
     def close(self, sid=None):
         with self.lock:
@@ -117,7 +143,7 @@ class Room:
             if self.timer:
                 self.timer.cancel()
             active = self.turn
-            self.timer = self.sid = self.task = self.turn = None
+            self.timer = self.sid = self.task = self.scope = self.turn = None
             self.history.clear()
         if active:
             active.cancel()
@@ -133,14 +159,20 @@ class Room:
             active, self.turn = self.turn, None
         active.cancel()
 
-    def begin(self, sid, number, revision):
-        task, url, phase, version = self.snapshot(revision)
+    def begin(self, sid, number, revision, *, has_frame=False):
+        with self.lock:
+            if not self.sid or self.sid != sid:
+                raise LabError("会话已失效。")
+            audio_only = self.task is None
+        if audio_only and has_frame:
+            raise LabError("纯语音会话不能附带画面。")
+        task, scope, phase, version = self.snapshot(revision, audio_only=audio_only)
         with self.lock:
             if (
                 not self.sid
                 or self.sid != sid
                 or self.task is not task
-                or self.url != url
+                or self.scope != scope
                 or time.monotonic() >= self.deadline
                 or number <= self.last
             ):
@@ -154,12 +186,16 @@ class Room:
         return turn, phase, version, history
 
     def check(self, turn):
-        task, url, _, _ = self.snapshot()
+        with self.lock:
+            if self.turn is not turn:
+                raise Cancelled()
+            audio_only = self.task is None
+        task, scope, _, _ = self.snapshot(audio_only=audio_only)
         with self.lock:
             if (
                 self.turn is not turn
                 or self.task is not task
-                or self.url != url
+                or self.scope != scope
                 or turn.cancelled.is_set()
                 or time.monotonic() >= self.deadline
             ):
@@ -254,7 +290,7 @@ def handle(handler):
             if n <= 0 or n % 2:
                 raise ValueError
             frame = (width, height, body[n:]) if size else None
-            context = room.begin(sid, number, revision)
+            context = room.begin(sid, number, revision, has_frame=frame is not None)
         else:
             data = json.loads(
                 handler.body(512).decode(), object_pairs_hook=unique_fields
@@ -263,7 +299,8 @@ def handle(handler):
                 raise ValueError
             if (
                 op == "open"
-                and set(data) == {"revision", "provider"}
+                and set(data) in ({"revision", "provider"}, {"revision", "provider", "audio_only"})
+                and data.get("audio_only", True) is True
                 and _number(data["revision"])
             ):
                 return handler.reply(200, {"session": room.open(**data)})

@@ -50,7 +50,7 @@ const visual = setupVisual({
   },
   send: crop => write("visual", crop),
 });
-const realtime = setupRealtime({token, request, render, write});
+const realtime = setupRealtime({token, request, render, write, poll});
 const dialogue = setupDialogue({
   request, render,
   acceptTurn(next) {
@@ -389,7 +389,7 @@ function poll() {
   if (busy || offline) return;
   const working = state?.decoding || state?.dev_pending || workingPhases.has(state?.phase);
   if (working) pollTimer = setTimeout(refresh, 350);
-  else if (state?.dev_url || visual.active) pollTimer = setTimeout(() => refresh(true), 1500);
+  else if (state?.dev_url || visual.active || realtime.active) pollTimer = setTimeout(() => refresh(true), 1500);
 }
 
 async function refresh(checkLive = false) {

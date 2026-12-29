@@ -22,6 +22,18 @@ from visual import MAX_EDGE
 class ProjectHandler(SpeechHandler):
     action_limit = 2048
 
+    def do_POST(self):
+        try:
+            return super().do_POST()
+        finally:
+            if self.path == "/action" and self.server.room:
+                self.server.room.invalidate()
+
+    def do_GET(self):
+        if self.path == "/state" and self.server.room:
+            self.server.room.invalidate()
+        return super().do_GET()
+
     def presentation_policy(self):
         if self.server.lab.vite:
             return "frame-src http://127.0.0.1:*; style-src 'self';"
@@ -34,6 +46,7 @@ class ProjectHandler(SpeechHandler):
         "/": ("project.html", "text/html"),
         "/project.js": ("project.js", "text/javascript"),
         "/visual.js": ("visual.js", "text/javascript"),
+        "/spoken_progress.js": ("spoken_progress.js", "text/javascript"),
         "/realtime.js": ("realtime.js", "text/javascript"),
         "/realtime.css": ("realtime.css", "text/css"),
         "/dialogue.js": ("dialogue.js", "text/javascript"),

@@ -25,12 +25,12 @@ class RealtimeTests(unittest.TestCase):
         f.act("select", file=test_vite_flow.APP)
         return f
 
-    def joint_fixture(self):
+    def joint_fixture(self, provider="openai"):
         f = test_joint_edit.JointTests()
         self.addCleanup(f.doCleanups)
         f.setUp()
         origin = f.lab.origin
-        f.lab = ProjectLab(f.project, realtime="openai")
+        f.lab = ProjectLab(f.project, realtime=provider)
         f.lab.origin = origin
         self.addCleanup(f.lab.close)
         f.action("select", files=[f.f.src, f.f.api])
@@ -40,17 +40,93 @@ class RealtimeTests(unittest.TestCase):
         f = self.vite_fixture("")
         state = f.first()
         self.assertNotIn("realtime", state)
+        self.assertNotIn("voice_scope", state)
+        self.assertNotIn("milestone", state)
         for kind, args in (("note", {"text": "修改按钮"}), ("undo", {})):
             self.assertNotIn(kind, state["actions"])
             with self.assertRaises(LabError):
                 f.act(kind, **args)
         f.act("discard")
 
+    def test_initial_note_scope_and_approval(self):
+        f = self.joint_fixture("local")
+        before = f.lab.state()
+        self.assertRegex(before["voice_scope"], r"^[0-9a-f]{24}$")
+        self.assertEqual(before["milestone"], "idle")
+        for names in ([f.f.api], [f.f.src]):
+            state = f.action("select", files=names)
+            self.assertNotIn("note", state["actions"])
+            with self.assertRaises(LabError):
+                f.action("note", text="直接提交")
+        state = f.action("select", files=before["selected"])
+        self.assertNotEqual(state["voice_scope"], before["voice_scope"])
+        with self.assertRaises(LabError):
+            f.lab.action(dict(action="note", revision=before["revision"], text="旧话"))
+        note = f.action("note", text="批准执行")
+        self.assertEqual(note["phase"], "TRANSCRIBED")
+        self.assertNotIn("note", note["actions"])
+        for kind in ("approve", "run", "commit"):
+            with self.assertRaises(LabError):
+                f.action(kind)
+        f.query.assert_not_called()
+        self.assertFalse(f.f.tasks.exists())
+        after = f.action("reset")
+        self.assertNotEqual(after["voice_scope"], note["voice_scope"])
+        self.assertEqual(after["transcript"], "")
+
+    def test_progress_is_separate_from_approval_and_stop_revision(self):
+        f = self.vite_fixture()
+        scope = f.lab.voice_scope
+        f.act("note", text="按钮改为完成")
+        f.query.return_value = test_vite_flow.CARD, None
+        self.assertEqual(f.act("draft")["milestone"], "drafting")
+        self.assertEqual(f.wait("AWAITING_APPROVAL")["milestone"], "spec")
+        started = threading.Event()
+
+        def wait_for_stop(prompt, schema, cancel):
+            started.set()
+            self.assertTrue(cancel.wait(5))
+            raise LabError("private error text")
+
+        f.query.side_effect = wait_for_stop
+        signal = f.act("approve")
+        self.assertEqual(signal["milestone"], "preparing")
+        self.assertTrue(started.wait(4))
+        coding = f.lab.state()
+        self.assertEqual(coding["milestone"], "coding")
+        self.assertEqual(coding["revision"], signal["revision"])
+        self.assertEqual(coding["voice_scope"], scope)
+        self.assertEqual(f.act("stop", revision=signal["revision"])["milestone"], "stopping")
+        cancelled = f.wait("CANCELLED")
+        self.assertEqual(cancelled["milestone"], "cancelled")
+        self.assertIsNone(cancelled["usage"][-1]["tokens"])
+        self.assertEqual(f.act("discard")["milestone"], "idle")
+
+    def test_all_published_milestones_and_cloud_exclusion(self):
+        cloud = self.vite_fixture("openai").lab.state()
+        for key in ("voice_scope", "milestone"):
+            self.assertNotIn(key, cloud)
+        self.assertNotIn("note", cloud["actions"])
+        f = self.joint_fixture("local")
+        f.propose()
+        self.assertEqual(f.lab.state()["milestone"], "candidate")
+        self.assertEqual(f.action("run")["milestone"], "preview")
+        self.assertEqual(f.wait("PREVIEW_ALIGN")["milestone"], "ready")
+        f.propose("number:2", "number:3")
+        f.publish()
+        self.assertEqual(f.action("undo")["milestone"], "restoring")
+        self.assertEqual(f.wait("PREVIEW_ALIGN")["milestone"], "restored")
+        self.assertEqual(f.action("commit")["milestone"], "committed")
+
     def test_note_is_explicit_and_does_not_approve_or_dispatch(self):
         f = self.vite_fixture()
         self.assertEqual(f.lab.state()["realtime"], "local")
+        # Local audio can now hand off the first note, but still cannot approve it.
+        self.assertEqual(f.act("note", text="开始")["phase"], "TRANSCRIBED")
         with self.assertRaises(LabError):
-            f.act("note", text="开始")
+            f.act("approve")
+        f.query.assert_not_called()
+        f.act("reset")
         first = f.first()
         self.assertNotIn("undo", first["actions"])
         self.assertNotIn("dialogue", first)
