@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from clarify import ASK_LIMIT, LABELS, dialogue_payload, resolve, upper_bound
+from realtime import Room
 from test_project_http import ProjectHTTPFixture
 
 CARD = {
@@ -69,6 +70,41 @@ class Conversation(ProjectHTTPFixture):
         self.action("clarify", notes=["新需求"], scope="other.py", status=409)
         self.action("clarify", notes=["新需求"], approve=True, status=409)
         self.assertEqual(self.ask.call_count, 1)
+
+    def test_reply_expires_with_grant_but_accepted_card_survives(self):
+        room = Room(self.lab, self.decode, Mock(), captions=Mock())
+        self.addCleanup(room.close)
+        first = room.open(self.lab.revision, "local", audio_only=True)
+        self.say("最多十个字符", CARD, "请核对")
+        room.close(first)
+        self.assertEqual(self.lab.state()["clarification"], "")
+        self.assertEqual(self.lab.state()["spec"], CARD)
+
+        second = room.open(self.lab.revision, "local", audio_only=True)
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            entered.set()
+            release.wait(3)
+            return dict(CARD, behavior="最多十二个字符"), "旧会话答复", None
+
+        self.ask.side_effect = delayed
+        self.action("clarify", notes=["十二个字符"])
+        try:
+            self.assertTrue(entered.wait(2))
+            room.close(second)
+            third = room.open(self.lab.revision, "local", audio_only=True)
+        finally:
+            release.set()
+        result = self.finish()
+        self.assertEqual(result["spec"]["behavior"], "最多十二个字符")
+        self.assertEqual(result["clarification"], "")
+        self.ask.side_effect = None
+        self.say("你觉得呢", None, "新答复")
+        room.close(second)
+        self.assertEqual(self.lab.state()["clarification"], "新答复")
+        room.close(third)
+        self.assertEqual(self.lab.state()["clarification"], "")
 
     def test_cancel_failure_and_wrong_scope_preserve_card(self):
         first = self.say("限制为十个字符", CARD, "核对上限")
@@ -149,6 +185,46 @@ class Intent(unittest.TestCase):
         more, _ = self.patch("再加字数提示", keep, "补充", 行为="显示字数", 验收="看见字数")
         self.assertIn("显示字数", more["behavior"])
         self.assertIn(CARD["behavior"], more["behavior"])
+
+    def test_focused_limit_preserves_other_clauses(self):
+        old = dict(CARD, behavior="新增任务后显示剩余数", acceptance="新增后剩余数加一")
+        question, _ = self.patch("再给任务名称加个长度限制", old, "补充", 行为="限制二十个字")
+        self.assertEqual(question["question"], ASK_LIMIT)
+        first, _ = self.patch("十个字符", question)
+        self.assertIn("十个字符", first["behavior"])
+        second, _ = self.patch("超过时显示错误", first)
+        last, _ = self.patch("改成十二个", second)
+        for card in (first, second, last):
+            self.assertFalse(card["question"])
+            for key in ("behavior", "acceptance", "non_goals"):
+                self.assertIn(old[key], card[key])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("十二个字符", last[key])
+            self.assertIn("显示错误", last[key])
+            self.assertNotIn("十个字符", last[key])
+
+    def test_shared_colour_and_followup_do_not_clear_approval_gate(self):
+        for behavior in ("按钮蓝色；标题蓝色", "按钮蓝色；标题红色", "按钮和标题都是蓝色"):
+            old = dict(CARD, goal="样式", behavior=behavior, acceptance=behavior)
+            waiting, _ = self.patch("换成绿色", old, 行为="全改绿")
+            self.assertTrue(waiting["question"])
+            self.assertEqual(waiting["behavior"], behavior)
+            extra, _ = self.patch("再显示字数", waiting, "补充", 行为="显示字数", 验收="能看到字数")
+            self.assertEqual(extra["question"], waiting["question"])
+            self.assertIn("显示字数", extra["behavior"])
+            cancelled, _ = self.patch("颜色不改了", extra, "限制")
+            self.assertFalse(cancelled["question"])
+            self.assertEqual(cancelled["behavior"], extra["behavior"])
+            if "；" in behavior:
+                named, _ = self.patch("标题", extra)
+                self.assertFalse(named["question"])
+                self.assertEqual(named["behavior"], "按钮蓝色；标题绿色；显示字数")
+                self.assertEqual(named["acceptance"], "按钮蓝色；标题绿色；能看到字数")
+        generic = dict(CARD, question="提示要显示在哪里？")
+        for kind in ("补充", "修改"):
+            extra, _ = self.patch("再显示字数", generic, kind, 行为="显示字数", 验收="能看到字数")
+            self.assertEqual(extra["question"], generic["question"])
+            self.assertIn(generic["behavior"], extra["behavior"])
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))

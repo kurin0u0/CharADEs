@@ -96,6 +96,7 @@ class ProjectLab:
         self.project = project
         self.visual = visual
         self.lock = threading.RLock()
+        self._reply_lock = threading.Lock()
         self.vite = vars(project).get("vite", "")
         self.dialogue = dialogue and bool(self.vite)
         self.stream_notes = False
@@ -116,6 +117,14 @@ class ProjectLab:
     def scope(self):
         return "\n".join(self.selected)
 
+    def clear_clarification(self):
+        # Room and project each hold their own lock. This leaf lock never
+        # takes either. A revoked grant invalidates replies, not Spec work.
+        with self._reply_lock:
+            self.clarification = ""
+            self._reply_ticket = object()
+            return self._reply_ticket
+
     def _reset(self):
         self.voice_scope = secrets.token_hex(12)
         self.generating = self.restoring = self.restored = False
@@ -127,7 +136,7 @@ class ProjectLab:
         self.preview = ""
         self.applied = None
         self.phase = "IDLE"
-        self.clarification = ""
+        self.clear_clarification()
         self.error = self.transcript = self.diff = self.commit = ""
         self.previous = self.spec = self.task = self.worker = None
         self.epoch = time.monotonic()
@@ -230,7 +239,8 @@ class ProjectLab:
                     if self.stream_notes:
                         live["stream_notes"] = True
                         if self.clarifier:
-                            live["clarification"] = self.clarification
+                            with self._reply_lock:
+                                live["clarification"] = self.clarification
                     live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
                 url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
@@ -405,8 +415,8 @@ class ProjectLab:
                 self.phase = "IDLE"
             elif kind in ("local_spec", "clarify"):
                 validate_notes(data["notes"])
-                self.clarification = ""
-                self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase, kind))
+                ticket = self.clear_clarification()
+                self._launch("SPEC_DRAFTING", (data["notes"].copy(), self.phase, kind, ticket))
             elif kind == "draft":
                 self._launch("SPEC_DRAFTING", image=image)
             elif kind == "approve":
@@ -559,7 +569,7 @@ class ProjectLab:
         try:
             self._checkpoint()
             if local:
-                notes, origin, mode = proposal
+                notes, origin, mode, ticket = proposal
                 previous = self.spec or self.applied or self.previous
                 args = (notes, copy.deepcopy(previous), self.scope, self.cancel)
                 answer = ""
@@ -610,7 +620,9 @@ class ProjectLab:
                 self._checkpoint()
                 if stage == "SPEC_DRAFTING":
                     if local:
-                        self.clarification = answer
+                        with self._reply_lock:
+                            if ticket is self._reply_ticket:
+                                self.clarification = answer
                         if spec is None and mode == "clarify":
                             self.phase = origin
                             self._emit("已回答，方案保持不变。")

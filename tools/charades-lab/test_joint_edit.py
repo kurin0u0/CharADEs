@@ -106,6 +106,46 @@ class JointTests(unittest.TestCase):
         self.action("discard")
         self.assertFalse(list(self.f.tasks.iterdir()))
 
+    def test_preview_chat_then_correction_needs_both_approvals(self):
+        self.lab.realtime = "local"
+        self.lab.stream_notes = True
+        self.propose()
+        first = self.publish()
+        self.check_value(first, 2)
+        count = self.query.call_count
+        card = first["spec"]
+
+        def clarify(notes, previous, scope, turn):
+            self.assertEqual(scope, self.lab.scope)
+            self.assertEqual(previous, card)
+            if notes == ["你觉得呢"]:
+                return None, "试试现在的效果", None
+            return dict(card, behavior="显示三", acceptance="值是三"), "改成三", None
+
+        self.lab.clarifier = clarify
+        self.action("clarify", notes=["你觉得呢"])
+        chat = self.wait("PREVIEW_ALIGN")
+        self.assertEqual(chat["spec"], card)
+        self.assertEqual(chat["dev_url"], first["dev_url"])
+        self.action("clarify", notes=["改成三"])
+        draft = self.wait("AWAITING_APPROVAL")
+        self.assertNotIn("commit", draft["actions"])
+        self.assertEqual(draft["spec"]["behavior"], "显示三")
+        self.check_value(draft, 2)
+        self.assertEqual(self.query.call_count, count)
+        edits = [{"old": "number:2", "new": "number:3"}]
+        self.query.return_value = ({"changes": [{"file": self.f.api, "edits": edits}]}, None)
+        self.action("approve")
+        candidate = self.wait("AWAITING_RUN")
+        self.check_value(candidate, 2)
+        final = self.publish()
+        self.assertEqual(final["worktree"], first["worktree"])
+        self.assertEqual(final["iteration"], 2)
+        self.check_value(final, 3)
+        self.assertFalse(final["commit"])
+        self.assertEqual((self.f.repo / self.f.api).read_text(), HANDLER)
+        self.action("discard")
+
     def test_external_change_before_run_freezes_without_execution(self):
         self.propose()
         (self.lab.task.path / self.f.api).write_text("throw Error()")

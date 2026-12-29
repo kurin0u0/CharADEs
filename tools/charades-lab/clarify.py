@@ -8,7 +8,7 @@ from project_model import FIELDS, _card
 from serve import unique_fields
 
 LABELS = ("类型", "目标", "行为", "限制", "验收", "回答")
-PROMPT = """用简洁中文记录用户最新一句需求的增量。仅讨论，不能执行任务。
+PROMPT = """直接和对方用简洁中文对话，记录最新一句需求的增量。追问时用“你”，不向第三方建议询问用户。仅讨论，不能执行任务。
 类型有六种：
 追问：用户没说要改成怎样，回答问一个问题，例如“想改标题”需要追问具体标题。
 咨询：用户聊天、提问或确认，只回答不记录。
@@ -42,28 +42,28 @@ LIMIT = re.compile(
 N = r"(?:[1-9][0-9]{0,4}|[一二三四五六七八九十百千两][零一二三四五六七八九十百千两]{0,6})"
 COUNT = re.compile(rf"{N}\s*个?字(?:符)?")
 UPPER = re.compile(
-    rf"(?:不对[，, ]*)?(?:改成|改为|换成|调整为|先?限制为)?(?:最多允许|最多|不超过|上限为?)?"
+    rf"(?:不对[，, ]*)?(?:改成|改为|换成|调整为|先?限制为)?(?:最多允许|最多是?|不超过|上限[为是]?)?"
     rf"\s*(?P<limit>{N})\s*(?:个(?:字符?)?|字符?)?(?P<tail>[，,；。 ]*(?:超[过出限长]|多[了于]).+)?"
 )
 ASK_LIMIT = "最多允许多少个字符？"
 DEFAULT = "不改无关功能"
 
 
+BOUND = re.compile(rf"最多({N})个字符([，, ]*(?:超[过出限长]|多[了于])[^；。]*)?")
+
+
 def upper_bound(raw, old):
-    # Only in the context of a pending length question or an existing max.
-    current = re.fullmatch(rf"最多({N})个字符(.*)", old["behavior"])
-    if old["question"] != ASK_LIMIT and (not current or old["question"]):
+    # Edit only the bound and its overflow condition, never the whole field.
+    bounds = list(BOUND.finditer(old["behavior"]))
+    if old["question"] != ASK_LIMIT and (not bounds or old["question"]):
         return None
-    # In length discussions SenseVoice sometimes renders 上限 as 上线.
-    # Keep the original transcript intact, normalize only this condition.
+    current = bounds[0] if len(bounds) == 1 else None
     raw = re.sub(r"^超过上线(?=时|后|就|则)", "超过上限", raw)
     limit = UPPER.fullmatch(raw)
     if limit and len(COUNT.findall(raw)) <= 1:
-        if (
-            current
-            and not COUNT.search(raw)
-            and not re.search("最多|上限|改成|改为|调整为", raw)
-        ):
+        if len(bounds) > 1:
+            return dict(old, question="要修改哪一个长度上限？")
+        if current and not COUNT.search(raw) and not re.search("最多|上限|改成|改为|调整为", raw):
             return None
         value = limit["limit"]
         tail = limit["tail"] or (current[2] if current else "")
@@ -74,46 +74,77 @@ def upper_bound(raw, old):
         tail = "，" + raw
     else:
         return None
-    behavior = "最多" + value + "个字符" + tail
-    goal = old.get("goal", "")
-    if current and current[1] != value:
-        # A model-generated goal can repeat the old bound. Never leave two
-        # incompatible values on the card after a short correction.
-        goal = COUNT.sub(
-            lambda m: m[0].replace(current[1], value, 1)
-            if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0]) else m[0], goal
-        )
-    return dict(
-        old, goal=goal, behavior=behavior, acceptance="检查输入上限，" + behavior, question=""
-    )
+
+    rule = "最多" + value + "个字符" + (tail or "")
+    spec = dict(old, question="")
+    if not current:
+        spec["behavior"] = append(old["behavior"], rule)
+        spec["acceptance"] = append(old["acceptance"], "检查输入上限，" + rule)
+        return spec
+    spec["behavior"] = old["behavior"].replace(current[0], rule, 1)
+    for key in ("goal", "acceptance"):
+        field = old[key]
+        if current[0] in field:
+            spec[key] = field.replace(current[0], rule, 1)
+        else:
+            spec[key] = COUNT.sub(
+                lambda m: m[0].replace(current[1], value, 1)
+                if re.fullmatch(rf"{current[1]}\s*个?字符?", m[0]) else m[0], field
+            )
+    if rule not in spec["acceptance"]:
+        spec["acceptance"] = append(spec["acceptance"], "检查输入上限，" + rule)
+    return spec
 
 
-# A short correction with a single referent should not regenerate unrelated
-# clauses. If several colours are present, ask which one the speaker means.
 COLOR = r"[深浅亮暗]?[红橙黄绿青蓝紫黑白灰粉棕金银]色"
+ASK_COLOR = rf"想把哪个元素换成({COLOR})？"
 
 
 def color_patch(raw, old):
+    pending = re.fullmatch(ASK_COLOR, old["question"])
     change = re.fullmatch(
         rf"(?:不对[，, ]*)?(?:还是|就)?(?:改成|换成|改为|用)({COLOR})吧?", raw
     )
-    if not change or old["question"]:
+    if pending:
+        # Bind the spoken element to exactly one clause, even when several
+        # share a colour. An unrelated addition is handled by resolve().
+        target = re.sub(r"^(?:只改|改|就|是)", "", raw)
+        target = re.sub(rf"(?:改成|换成|改为)?{pending[1]}$", "", target)
+        if not target or target not in old["behavior"]:
+            return None
+        after = pending[1]
+    elif change and not old["question"]:
+        target, after = "", change[1]
+    else:
         return None
-    colors = set(re.findall(COLOR, old["behavior"]))
-    if not colors:
+
+    focus = [
+        clause for clause in re.split(r"[；。;,，]", old["behavior"])
+        if target in clause and re.search(COLOR, clause)
+    ]
+    if not focus and not pending:
         return None
-    if len(colors) != 1:
-        return dict(old, question="想把哪个元素换成" + change[1] + "？")
-    before = colors.pop()
+    ask = dict(old, question="想把哪个元素换成" + after + "？")
+    if len(focus) != 1 or len(re.findall(COLOR, focus[0])) != 1 or re.search(r"[和与及、或]|都|一起", focus[0]):
+        return ask
+    before = re.search(COLOR, focus[0])[0]
     if before in old["non_goals"]:
         return dict(old, question="新颜色与保留项可能冲突，具体要改哪一处？")
-    return dict(
-        old,
-        **{
-            key: old[key].replace(before, change[1])
-            for key in ("goal", "behavior", "acceptance")
-        },
-    )
+    spec = dict(old, question="")
+    for key in ("goal", "behavior", "acceptance"):
+        parts = re.split(r"([；。;,，])", old[key])
+        indices = [i for i, part in enumerate(parts) if target in part and before in part]
+        if not indices and before in old[key] and old[key].count(before) == 1 and old["behavior"].count(before) == 1:
+            indices = [next(i for i, part in enumerate(parts) if before in part)]
+        if len(indices) > 1:
+            return ask
+        if indices:
+            i = indices[0]
+            if parts[i].count(before) != 1:
+                return ask
+            parts[i] = parts[i].replace(before, after, 1)
+            spec[key] = "".join(parts)
+    return spec
 
 
 def dialogue_payload(turns, previous):
@@ -172,6 +203,14 @@ def resolve(content, turns, previous, scope):
     }
     raw = "。".join(turns).strip().rstrip("。")
     corrected = upper_bound(raw, old) or color_patch(raw, old)
+    if (
+        re.fullmatch(ASK_COLOR, old["question"])
+        and re.fullmatch("取消改色|颜色不改了?|不改颜色了?", raw)
+        and all(old[k] for k in FIELDS[:4])
+    ):
+        kept = dict(old, question="", scope=scope)
+        _card(kept, scope)
+        return kept, "好，保留原来的颜色。"
     if re.fullmatch(
         r"(嗯|好|好的|可以|行|就这样|这样可以|没问题|对的|没错|谢谢|明白了|，|,| )+",
         raw,
@@ -186,10 +225,12 @@ def resolve(content, turns, previous, scope):
 
     spec = {k: delta[k] or old[k] for k in FIELDS}
     ask = (answer or "具体希望改成什么样？") if kind == "追问" else ""
-    if kind == "补充" and old["behavior"]:
+    addition = kind == "补充" or (kind in ("修改", "订正") and re.match(r"^(再|另外|同时|还有|顺便)", raw))
+    if addition and old["behavior"]:
         for key in ("behavior", "acceptance"):
             spec[key] = append(old[key], delta[key])
         spec["goal"] = old["goal"] or delta["goal"]
+        ask = old["question"] or ask
     if kind == "限制" or (BOUNDARY.match(raw) and not re.search(r"[，。、,；]", raw)):
         spec = dict(old)
         prior = "" if old["non_goals"] == DEFAULT else old["non_goals"]
@@ -203,6 +244,11 @@ def resolve(content, turns, previous, scope):
     # survive a question which the user has yet to answer.
     if corrected:
         spec, ask = corrected, corrected["question"]
+    elif old["question"] and (addition or kind == "限制"):
+        ask = old["question"]
+    elif re.fullmatch(ASK_COLOR, old["question"]):
+        spec = dict(old)
+        ask = old["question"]
     elif (
         LIMIT.search(raw)
         and not COUNT.search(raw)
