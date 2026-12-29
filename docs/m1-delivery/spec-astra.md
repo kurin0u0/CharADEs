@@ -14,7 +14,7 @@
 
 ## 验收对象
 
-沿用[项目 Spec `8](../01-requirements/project-spec-opus.md#8-路线图)。用户不写 Prompt 或代码即可交付小功能。准备依赖、打开可信项目、系统授权、操作业务页面和人工核对属于试验前提与用户行为。全程三次都用语音批准是 [stack-discovery A5](../stack-discovery/ac-astra.md) 的加严路径，单独判定。
+沿用[项目 Spec 第 8 节](../01-requirements/project-spec-opus.md#8-路线图)。用户不写 Prompt 或代码即可交付小功能。准备依赖、打开可信项目、系统授权、操作业务页面和人工核对属于试验前提与用户行为。全程三次都用语音批准是 [stack-discovery A5](../stack-discovery/ac-astra.md) 的加严路径，单独判定。
 
 | 阶段 | 需要交付 | 不通过的条件 |
 | --- | --- | --- |
