@@ -79,8 +79,8 @@
 #rtPanel #rtRetry { color: var(--red) }
 #rtNotes { max-height: min(18vh, 9rem); overflow-y: auto; margin-bottom: 4px }
 #rtNotes label { display: flex; gap: 8px; align-items: baseline; padding: 5px; line-height: 1.5; overflow-wrap: anywhere }
-#rtPreferMode { display: flex; gap: 6px; align-items: center; margin: 5px 0; line-height: 1.55; cursor: pointer }
-#rtLedger input, #rtMode input, #rtAutoMode input, #rtHandsFree, #rtPreferASR { accent-color: var(--accent) }
+#rtPreferMode, #rtCompareMode { display: flex; gap: 6px; align-items: center; margin: 5px 0; line-height: 1.55; cursor: pointer }
+#rtLedger input, #rtMode input, #rtAutoMode input, #rtHandsFree, #rtPreferASR, #rtCompareOnly { accent-color: var(--accent) }
 #rtLedger .rt-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
 #rtCount { margin-right: auto }
 #rtPanel #rtOrganize { color: white; background: var(--accent) }

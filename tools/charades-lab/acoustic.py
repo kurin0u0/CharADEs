@@ -4,8 +4,11 @@ import re
 import threading
 import time
 import unicodedata
+from array import array
+from sys import byteorder
 
 import voice_approval
+from streaming_asr import MAX_PCM, WINDOW
 
 WAIT = 2.0
 MAX_AUDIO = 12 * 32000
@@ -35,13 +38,13 @@ QUALIFIER = re.compile(
 )
 
 
-def excluded(text):
+def excluded(text, *, limit=1500):
     from realtime import note_command, review_only
 
     if (
         not isinstance(text, str)
         or not text.strip()
-        or len(text) > 500
+        or len(text) > limit
         or not text.isprintable()
     ):
         return True
@@ -96,6 +99,27 @@ def decide(first, second, *, prefer=False):
     return None
 
 
+def segments(pcm):
+    """Split PCM16LE at quiet 60 ms valleys, without overlapping or dropping samples."""
+    start = 0
+    while len(pcm) - start > MAX_AUDIO:
+        # The search stays between 8 and 10 s, leaving at least 2 s of tail.
+        offset = start + 400 * WINDOW
+        samples = array("h", pcm[offset : offset + 100 * WINDOW])
+        if byteorder != "little":
+            samples.byteswap()
+        power = [
+            sum(x * x for x in samples[i : i + 320])
+            for i in range(0, len(samples), 320)
+        ]
+        cut = min(range(1, len(power) - 1), key=lambda i: sum(power[i - 1 : i + 2]))
+        end = offset + cut * WINDOW
+        yield pcm[start:end]
+        start = end
+    if start < len(pcm):
+        yield pcm[start:]
+
+
 class Listener:
     """Never queue speech or reuse the result of an abandoned inference."""
 
@@ -103,25 +127,37 @@ class Listener:
         self.decode = decode
         self.slot = threading.Lock()
 
-    def read(self, pcm, first, cancelled):
+    def read(self, pcm, first, cancelled, *, long=False):
         """Return a safe second reading, independent of any adoption policy."""
         if (
-            len(pcm) > MAX_AUDIO
-            or excluded(first)
+            not pcm
+            or len(pcm) % 2
+            or len(pcm) > (MAX_PCM if long else MAX_AUDIO)
+            or excluded(first, limit=1500 if long else 500)
+            or cancelled.is_set()
             or not self.slot.acquire(blocking=False)
         ):
             return None
-        deadline = time.monotonic() + WAIT
+        started = time.monotonic()
         ready = threading.Event()
         result = None
 
         def run():
             nonlocal result
             try:
-                if not cancelled.is_set():
-                    second = self.decode(pcm)
-                    if not excluded(second):
-                        result = second
+                parts = []
+                for chunk in chunks:
+                    if cancelled.is_set() or time.monotonic() >= deadline:
+                        return
+                    text = self.decode(chunk)
+                    if excluded(text, limit=500):
+                        return
+                    parts.append(text)
+                # Never deduplicate repetitions. A code or command can straddle
+                # a cut even when each fragment was safe on its own.
+                second = "".join(parts)
+                if not excluded(second):
+                    result = second
             except Exception:  # noqa: BLE001 - never log private inference failures
                 result = None
             finally:
@@ -129,12 +165,19 @@ class Listener:
                 ready.set()
 
         try:
+            chunks = list(segments(pcm))
+            deadline = started + min(45, WAIT * len(chunks))
             threading.Thread(target=run, daemon=True).start()
-        except RuntimeError:
+        except (RuntimeError, ValueError, MemoryError):
             self.slot.release()
             return None
-        ready.wait(max(0, deadline - time.monotonic()))
-        if ready.is_set() and not cancelled.is_set() and time.monotonic() <= deadline:
+        # A cancelled turn must not wait for a running native decode to finish.
+        while not ready.is_set() and not cancelled.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready.wait(min(remaining, 0.05))
+        if ready.is_set() and not cancelled.is_set() and time.monotonic() < deadline:
             return result
         return None
 

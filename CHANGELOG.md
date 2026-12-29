@@ -18,6 +18,7 @@
 ## 2026-12-30 · 持续中文口述 · Astra
 
 - 新增[长句、无文件对话和局部补答契约](docs/adr/0023-continuous-mandarin-astra.md)及 A7–A9 验收（#67，节点 `mandarin-asr`）
+- 新增长句自动分段、空白项目本机对话和数值或单位补答，[本机验证与限制](docs/mandarin-asr/continuity-results-astra.md)（#69，节点 `mandarin-asr`）
 
 ## 2026-12-30 · 试用本机复听 · Astra
 

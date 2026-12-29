@@ -18,25 +18,39 @@ try:
     f.lab = ProjectLab(f.project, realtime="local")
     f.addCleanup(f.lab.close)
     phrases = iter(["十个字福", "今天晴天", "请再看看", "很长的输入", "回滚", "十五个字符",
+                    "聊聊天气", "明天呢", "提醒延迟十秒", "分钟", "十五个字符", "聊聊天气",
                     "十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个字福", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
                     "改成二十个", "改成十八个", "标题改成十二个字", "十五个字符", "再提个建议",
-                    "给页首加个帮助链结", "给页首加个帮助链结"])
+                    "给页首加个帮助链结", "给页首加个帮助链结", "标题最多十五个字符，超限显示红字", "十六"])
     question = "任务名称最多几个字符？"
     def decode(pcm):
         global current
         current = next(phrases)
         return current
     def relisten(pcm):
-        return {"请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
+        return {"提醒延迟十秒":"提醒延迟十分钟", "标题最多十五个字符，超限显示红字":"标题最多五十个字符，超限显示红字",
+                "请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
                 "给页首加个帮助链结":"给页首加个帮助链接",
                 "改成十六个字福":"改成十六个字符"}.get(current, current)
     def model(*args, **kwargs):
-        raise AssertionError("Unexpected dialogue or manual draft")
+        assert not f.lab.selected and f.lab.task is None
+        text = kwargs["text"]
+        if text == "聊聊天气":
+            assert not kwargs["history"]
+            yield "早上晴天"
+        elif text == "明天呢":
+            assert kwargs["history"] == [("聊聊天气","早上晴天")]
+            yield "明天也晴"
+        else:
+            assert text == "提醒延迟十分钟" and len(kwargs["history"]) == 2
+            yield "十分钟后提醒"
     def clarify(notes, previous, scope, turn):
         assert scope == APP and f.lab.task is None and not f.query.called
         text, = notes
+        if text == "标题最多十六个字符，超限显示红字":
+            return None, "已收到完整要求。", None
         if text.startswith("给页首"):
             return None, "请说明链接指向哪里。", None
         if text == "标题改成十二个字":
@@ -86,7 +100,7 @@ finally:
 `;
 
 async function test(p, url) {
-  const actions = [], turns = [], preferred = [], checks = [], errors = [];
+  const actions = [], turns = [], preferred = [], checks = [], answers = [], chats = [], errors = [];
   p.setDefaultTimeout(12000);
   p.on("pageerror", error => errors.push(error.message));
   let release, queued;
@@ -107,6 +121,14 @@ async function test(p, url) {
     if (req.url() === url+"realtime/turn") {
       const h = req.headers();
       checks.push(h["x-lab-asr-check"]);
+      if (h["x-lab-asr-chat"]) {
+        assert(!h["x-lab-notes"] && !h["x-lab-voice"] && !preference);
+        chats.push(h["x-lab-turn"]);
+      }
+      if (h["x-lab-asr-answer"]) {
+        assert(!h["x-lab-voice"] && !h["x-lab-partial"]);
+        answers.push(h["x-lab-asr-answer"]);
+      }
       if (h["x-lab-asr-check"]) assert(!h["x-lab-voice"] && !preference);
       turns.push([h["x-lab-notes"], h["x-lab-width"], h["x-lab-height"]]);
     }
@@ -176,11 +198,14 @@ async function test(p, url) {
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
   const prefer = field("rtPreferASR");
-  // The same two switches on an empty project start a display-only comparison.
+  // Unselected speech defaults to local dialogue. Comparison is explicit.
   const beforeCheck = await state();
   assert.deepEqual(beforeCheck.selected,[]);
   await field("rtAuto").check();
   await prefer.check();
+  await see("rtASRStatus","本机对话");
+  const compare = field("rtCompareOnly");
+  await compare.check({timeout:2000});
   assert.match(await field("rtASRStatus").innerText({timeout:1500}),/仅试用/);
   await field("rtMic:enabled").click();
   await field("rtLevel").waitFor();
@@ -198,7 +223,9 @@ async function test(p, url) {
   await say();
   await pair("请再看看","本句仅有原始转写");
   await say(false,650);
-  await pair("很长的输入","超过 12 秒，未复听");
+  await pair("很长的输入","两份转写有差异");
+  await see("rtASRStatus","2 段");
+  await see("rtRelisten","很长的输入很长的输入");
   await say();
   await see("rtReply","试用");
   assert(!await field("rtUndoPanel").isVisible());
@@ -217,6 +244,43 @@ async function test(p, url) {
   assert.deepEqual(preferred,[]);
   assert.deepEqual(checks,Array(6).fill("1"));
   assert.equal(turns.splice(0).length,6);
+  await field("rtAuto").check();
+  await prefer.check();
+  assert(!await compare.isChecked());
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  await say();
+  await see("rtReply","早上晴天");
+  await say();
+  await see("rtReply","明天也晴");
+  await say();
+  await see("rtReply","单位");
+  await say();
+  await see("rtReply","十分钟后提醒");
+  await see("rtDetail","提醒延迟十分钟");
+  await say();
+  await see("rtReply","数字");
+  await field("rtRetry").click();
+  await see("rtReply","已丢弃");
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  assert.equal(turns.splice(0).length,5);
+  assert.equal(chats.length,5);
+  assert.deepEqual(answers,[chats[2]]);
+  await field("rtAuto").check();
+  assert(!await prefer.isChecked());
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  await say();
+  await see("rtReply","早上晴天");
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  assert.deepEqual(turns.splice(0),[[undefined,"0","0"]]);
+  assert.equal(chats.length,5);
+  assert.equal((await state()).revision,beforeCheck.revision);
+  assert.deepEqual(actions,[]);
   await field("file").selectOption("src/App.jsx");
   await see("selection","src/App.jsx");
   assert.equal(actions.shift().action,"select");
@@ -449,6 +513,22 @@ async function test(p, url) {
     await field("rtMic:enabled").waitFor();
   }
   assert.deepEqual(preferred,["1"]);
+  await field("rtAuto").check();
+  await prefer.check();
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  const beforeGap = actions.length;
+  await say();
+  await see("rtReply","数字");
+  assert.equal(actions.length,beforeGap);
+  assert.equal(await p.locator("#approve:enabled:visible").count(),0);
+  await say();
+  await see("rtReply","已收到完整要求");
+  assert.deepEqual(actions.at(-1).notes,["标题最多十六个字符，超限显示红字"]);
+  assert.equal(await field("rtHeard").textContent(),"十六");
+  assert.equal(answers.length,2);
+  await field("rtEnd").click();
   assert(checks.slice(6).every(header => header === undefined));
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
