@@ -15,6 +15,11 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-29 · 实时视觉模型与后台控制 · Astra
+
+- 节点文档：[realtime-preview](docs/realtime-preview/spec-astra.md)
+- 新增：实时视觉对话、并发停止与单步回滚契约（#28）。
+
 ## 2026-12-29 · 预览中的实时对话 · Astra
 
 - 节点文档：[live-dialogue](docs/live-dialogue/spec-astra.md)
