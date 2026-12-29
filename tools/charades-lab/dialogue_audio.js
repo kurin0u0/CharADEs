@@ -72,8 +72,8 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, ad
         return;
       }
       first = frame - onset;
-      // Stop output promptly, but don't clear the answer or open a new turn on
-      // a click, a short noise burst or the speaker's own first syllable.
+      // Snapshot overlap and approval context now. Only a confirmed voice can
+      // interrupt playback, otherwise even the speaker's first syllable cuts it off.
       overlap = adaptive && !!onCandidate?.();
       voiced = onset - 1;
       if (stopped) return;

@@ -186,27 +186,24 @@ test("a click followed by thirteen quiet bursts cannot start thirteen additional
   mic.close();
 });
 
-test("barge-in stops playback at 60 ms, rejects the tail, then admits a sustained interruption", async () => {
+test("short overlap keeps playing, sustained barge-in stops once at 220 ms", async () => {
   const {mic, speaker, voices, frames, calls} = rig({
     adaptive:true,
-    onCandidate() {
-      const recent = speaker.recent;
-      speaker.stop();
-      return recent;
-    },
+    onCandidate: () => speaker.recent,
   });
   await mic.ready;
   voices.push({localService:true,lang:"zh-CN"});
   speaker.speak("开");
   frames(3,0.03);
-  assert.deepEqual(calls,["silence"]);
+  assert.deepEqual(calls,[]);
   frames(5,0.03); frames(26,0);
-  assert.deepEqual(calls,["silence"]);
-  speaker.speak("开");
-  frames(11,0.03);
-  assert.deepEqual(calls,["silence","silence","voice"]);
+  assert.deepEqual(calls,[]);
+  frames(10,0.03);
+  assert.equal(speaker.active,true);
+  frames(1,0.03);
+  assert.deepEqual(calls,["silence","voice"]);
   frames(26,0);
-  assert.equal(calls.length,4);
+  assert.equal(calls.length,3);
   mic.close();
 });
 
