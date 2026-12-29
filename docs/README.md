@@ -105,3 +105,8 @@
 
 - [Spec](hands-free/spec-astra.md) · [AC](hands-free/ac-astra.md) · [TDD](hands-free/tdd-astra.md) · [HLD](hands-free/hld-astra.md) · [LLD](hands-free/lld-astra.md)
 - [ADR 0014](adr/0014-hands-free-astra.md) · [API 说明](hands-free/api-astra.md) · [HTTP 契约](03-specs/api/hands-free-api-astra.md)
+
+## 全栈项目发现与联调
+
+- [Spec](stack-discovery/spec-astra.md) · [AC](stack-discovery/ac-astra.md) · [TDD](stack-discovery/tdd-astra.md) · [HLD](stack-discovery/hld-astra.md) · [LLD](stack-discovery/lld-astra.md)
+- [ADR 0015](adr/0015-stack-discovery-astra.md) · [API 说明](stack-discovery/api-astra.md) · [HTTP 契约](03-specs/api/stack-discovery-api-astra.md)
