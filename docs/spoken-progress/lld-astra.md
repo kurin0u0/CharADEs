@@ -10,3 +10,5 @@
 ProjectLab._reset 更新 voice_scope，_milestone 根据阶段及工作区核对、恢复标记输出代号。ProjectHandler 在 /action 后及 /state 读取时让 Room.invalidate 再核对授权。校验不同时持有两个锁，关闭使用旧 sid，避免误关新授权。纯语音在没有预览 URL 时也轮询。纯语音和看图均经原有流式控制链，控制词仅接受本机 ASR 整句匹配。
 
 dialogueVad 按五个 20 ms 窗口汇报一次本机 RMS，超长先提示，静音后抛弃整句。openDialogueMic 在实时工作流中设置 3 秒数据超时，权限请求仍用原有的 20 秒上限。makeSpokenProgress 按范围、revision、milestone 去重，忙时只保留五秒以内的最新提示。makeDialogueSpeaker 只选本机中文，优先普通话，按 utterance 身份处理回调。插话会清队列。应用未收到完整用量回执时不估算 Token。
+
+在本机取消当前句后，下一条阶段提示至少等 120 ms 再尝试播放，以免与浏览器尚未完成的取消操作重叠。等待期间的插话、停播和失效仍清除待播内容，不延迟取消本身或后台停止操作，不重放任何失败的调用。

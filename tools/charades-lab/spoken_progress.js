@@ -11,12 +11,18 @@ function makeSpokenProgress(speaker) {
     ["cancelled", "任务已取消。"], ["failed", "本轮未完成，请检查状态。"],
     ["committed", "已提交到本地任务分支。"],
   ]);
-  let seen, pending, progress = false, blocked = false, enabled = false;
+  let seen, pending, settling, progress = false, blocked = false, enabled = false;
 
   function interrupt() {
     pending = null;
     progress = false;
-    speaker.stop();
+    if (speaker.active) {
+      // Native speech cancellation can also cancel a replacement queued in the same tick.
+      // Wait before starting the newest cue. A later interrupt clears pending immediately.
+      clearTimeout(settling);
+      settling = setTimeout(() => { settling = undefined; drain(); }, 120);
+      speaker.stop();
+    }
   }
 
   function enable(value) {
@@ -26,7 +32,7 @@ function makeSpokenProgress(speaker) {
   }
 
   function drain() {
-    if (!pending || blocked || speaker.active || !enabled || document.hidden) return;
+    if (!pending || settling !== undefined || blocked || speaker.active || !enabled || document.hidden) return;
     const next = pending;
     pending = null;
     if (performance.now() - next.at > 5000) return;
