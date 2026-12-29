@@ -18,6 +18,9 @@ PROMPT = """直接和对方用简洁中文对话，记录最新一句需求的�
 修改：新需求、回答上轮追问。
 补充：在之前的需求上增加细节，只写新增部分。
 订正：用户改口，用新值替代冲突旧值。
+这是中文语音定稿，可能有停顿、语气词或同音字。先结合上轮追问理解这一句，再提取有依据的变更。
+“它”“那个”只能指向追问里明确的对象。答位置时，行为和验收都写清对象和原话中的位置。
+不能编造数字、单位或替用户二选一。否定、撤回和“别动”的内容必须保留。信息不足只追问缺少的一项。
 没有变化的字段一律填空字符串，只输出 JSON。行为写实际修改效果，验收写能看到的结果。
 示例
 用户：改下导航
@@ -32,6 +35,11 @@ PROMPT = """直接和对方用简洁中文对话，记录最新一句需求的�
 {"类型":"补充","目标":"","行为":"点击后打开个人主页","限制":"","验收":"点击链接进入个人主页","回答":""}
 用户：你觉得怎么样
 {"类型":"咨询","目标":"","行为":"","限制":"","验收":"","回答":"主页简洁明了，便于用户找到入口。"}
+上轮追问：导出按钮放在哪里？
+用户：我想让它在右上角就好
+{"类型":"修改","目标":"","行为":"导出按钮放在右上角","限制":"","验收":"导出按钮在右上角","回答":""}
+用户：嗯，把按钮换成绿色，字号别动
+{"类型":"修改","目标":"调整按钮颜色","行为":"按钮换成绿色","限制":"字号别动","验收":"按钮显示绿色","回答":""}
 示例结束。"""
 
 TYPES = ("咨询", "追问", "修改", "订正", "补充", "限制")
@@ -39,7 +47,7 @@ BOUNDARY = re.compile(
     r"^(?:请|只要|但是|嗯|就|还有|记得|，|\s)*(?:保留|不改|不要改|别改|别动|不要动|保持|禁止)"
 )
 LIMIT = re.compile(
-    r"长度限制|限制.{0,10}长度|字数上限|最大长度|字符上限|最多.{0,3}个字"
+    r"长度限制|字数限制|长数限制|限制.{0,10}长度|字数上限|最大长度|字符上限|最多.{0,3}个字"
 )
 N = r"(?:[1-9][0-9]{0,4}|[一二三四五六七八九十百千两][零一二三四五六七八九十百千两]{0,6})"
 COUNT = re.compile(rf"{N}\s*个?字(?:符)?")
@@ -67,11 +75,16 @@ FIELD_CHANGE = re.compile(
 )
 
 
+def conversational(raw):
+    """Strip only complete discourse markers, never edit the transcript."""
+    return re.sub(r"^(?:[嗯哦啊呃诶，, ]|那个(?:[，, ]|(?=[一二三四五六七八九十两0-9]))|我觉得啊?[，, ]*|我[想说]的是)+", "", raw)
+
+
 def limit_question(raw, old):
     name = re.fullmatch(
         rf"(?:请|再|另外|同时|也|帮我)*(?:给|为|把|限制)?({FIELD}?)(?:的|也)?(?:增加|加上|加个|加一个|设置|设个|加)?"
-        r"(?:长度限制|字数上限|最大长度|字符上限|长度)",
-        raw,
+        r"(?:长度限制|字数限制|长数限制|字数上限|最大长度|字符上限|长度)",
+        conversational(raw).removesuffix("吧"),
     )
     if name and name[1] not in ("加", "加个", "加一个", "设置", "增加", "再", "也"):
         return name[1] + ASK_LIMIT
@@ -126,6 +139,74 @@ def join_limits(question, queue):
     return question + (WAITING + "、".join(queue) + "的上限。" if queue else "")
 
 
+INITIAL_LIMIT = re.compile(
+    rf"(?P<topic>{FIELD}?(?:长度限制|字数限制|字数上限|最大长度|字符上限))"
+    r"(?:在|为|是|[，, ]+)?(?P<answer>.+)"
+)
+# Short answers are interpreted only in a known character-limit context.
+# The model does not supply the field, number, unit or overflow suffix.
+SHORT_LIMIT = re.compile(
+    rf"(?:我想|我希望)?(?:就|那|还是|先|就先)?(?:给它|把它)?"
+    rf"(?P<edit>改成|改为|换成|调整为|定在|定为|限制在|限制为|按|用|是)?"
+    rf"(?:最多(?:允许|是)?|上限[为是]?|(?:长度|字数)限制[为是在]?)?"
+    rf"(?:不要超过|不超过)?\s*(?P<value>{N})\s*(?P<unit>个?\s*(?:字[符福服]?|紫符)?)"
+    rf"(?:以内)?(?:就行了?|就可以了?|就好|就够了?|走|好了)?[吧啊呀]?"
+)
+KEEP_END = re.compile(r"[\w ]{1,32}(?:别动|不变|不要动|保持不变|别改)")
+UNCLEAR = re.compile(r"还没|或者|不确定|左右|大概|也许|差不多|至少|下限|吗|[？?]|保留收入")
+# Prevent a concatenation or an approximation (十一二、十二三) being
+# interpreted as one value. Unsupported numbers require a clearer reply.
+DIGIT = "[一二三四五六七八九两]"
+TENS = rf"{DIGIT}十{DIGIT}?"
+HUNDREDS = rf"{DIGIT}百(?:零{DIGIT}|{TENS})?"
+EXACT_COUNT = re.compile(
+    rf"[1-9][0-9]{{0,4}}|{DIGIT}|十{DIGIT}?|{TENS}|{HUNDREDS}|{DIGIT}千(?:零(?:{DIGIT}|{TENS})|{HUNDREDS})?"
+)
+
+
+def bound_subject(old, match):
+    return re.split(r"[，。；,;]", old["behavior"][:match.start()])[-1]
+
+
+def keep_clause(text):
+    return BOUNDARY.match(text) or KEEP_END.fullmatch(text.strip())
+
+
+def spoken_limit(raw, old):
+    """Return a form accepted by upper_bound, or leave the utterance alone."""
+    question, _ = split_limits(old["question"])
+    pending = question.endswith(ASK_LIMIT)
+    bounds = list(BOUND.finditer(old["behavior"]))
+    if UNCLEAR.search(raw) or (not pending and (question or not bounds)):
+        return raw
+    # A separate restriction will be taken verbatim from the original later.
+    parts = re.split("[，,；;。]", raw)
+    while len(parts) > 1 and keep_clause(parts[-1]):
+        if re.search(N, parts[-1]):
+            return raw
+        parts.pop()
+    line = conversational("，".join(parts))
+    head, sep, effect = line.partition("，")
+    if sep and not re.match("超[过出限长]|多[了于]", effect):
+        # A pause can separate a filler or correction from the number.
+        if not re.fullmatch("不对|我?刚才?说错了|我?说错了|那|就|那个|我想的是", head):
+            return raw
+        head, sep, effect = effect.partition("，")
+    head = re.sub(r"^(?:不对|我?刚才?说错了|我?说错了)", "", head)
+    target = question.removesuffix(ASK_LIMIT) if pending else ""
+    if not pending and len(bounds) == 1:
+        target = bound_subject(old, bounds[0])
+    if target and head.startswith(target):
+        head = head[len(target):].removeprefix("呢")
+    match = SHORT_LIMIT.fullmatch(head)
+    if not match or (sep and not re.match("超[过出限长]|多[了于]", effect)):
+        return raw
+    # A number by itself is an answer only while that question is open.
+    if not pending and not (match["edit"] or "字" in match["unit"] or "上限" in head or "最多" in head):
+        return raw
+    return ("改成" if not pending else "") + match["value"] + "个字符" + sep + effect
+
+
 def upper_bound(raw, old):
     # A new question names its field. A correction must identify one
     # existing bound. Repeated numbers on different fields are independent.
@@ -137,11 +218,8 @@ def upper_bound(raw, old):
     if not pending and not bounds:
         return None
 
-    def subject(match):
-        return re.split(r"[，。；,;]", old["behavior"][:match.start()])[-1]
-
     target = question.removesuffix(ASK_LIMIT) if pending else ""
-    if re.search(r"别|不要|不想|不用|不需要|不是|取消|去掉", raw):
+    if UNCLEAR.search(raw) or re.search(r"别|不要|不想|不用|不需要|不是|取消|去掉", raw):
         return None
     # “长度限制为…” is a bare answer, not a field named “长度”.
     named = None if UPPER.fullmatch(raw) else FIELD_CHANGE.fullmatch(raw)
@@ -152,16 +230,16 @@ def upper_bound(raw, old):
             return dict(old)
         target, raw = named["name"], named["edit"]
     elif question == ASK_FIELD:
-        if re.fullmatch(FIELD, raw) and sum(subject(m) == raw for m in bounds) == 1:
+        if re.fullmatch(FIELD, raw) and sum(bound_subject(old, m) == raw for m in bounds) == 1:
             return dict(old, question=raw + ASK_LIMIT)
         return dict(old)
     if not target and not pending and len(bounds) == 1:
         # Capture the explicit field, if any, even for a bare “改成十二个”.
-        prefix = subject(bounds[0])
+        prefix = bound_subject(old, bounds[0])
         if re.fullmatch(FIELD, prefix):
             target = prefix
     if target:
-        matches = [m for m in bounds if subject(m) == target]
+        matches = [m for m in bounds if bound_subject(old, m) == target]
     else:
         matches = bounds
     current = matches[0] if len(matches) == 1 else None
@@ -173,6 +251,8 @@ def upper_bound(raw, old):
         if current and not pending and not COUNT.search(raw) and not re.search("最多|上限|改成|改为|调整为", raw):
             return None
         value = limit["limit"]
+        if not EXACT_COUNT.fullmatch(value) or re.search(rf"{N}\s*个", limit["tail"] or ""):
+            return None
         tail = limit["tail"] or (current[2] if current else "")
     elif re.match(r"(?:超[过出限长]|多[了于])(?:上限)?(?:时|后|就|则|要|的)", raw):
         if not current:
@@ -279,13 +359,13 @@ def color_patch(raw, old):
 
 def dialogue_payload(turns, previous):
     req = json.loads(card_payload(turns))
-    context = "；".join(
-        previous[k]
-        for k in FIELDS[:4]
+    context = "\n".join(
+        label + "：" + previous[k]
+        for k, label in zip(FIELDS[:4], LABELS[1:5], strict=True)
         if previous and previous[k] and previous[k] != DEFAULT
     )
     text = (
-        ("已知需求：" + context + "\n" if context else "")
+        ("已知需求\n" + context + "\n" if context else "")
         + ("上轮追问：" + previous["question"] + "\n" if previous and previous["question"] else "")
         + "用户：" + "。".join(turns)
     )
@@ -320,6 +400,13 @@ SUBJECT = re.compile(
     rf"^(?:请问[，, ]*)?(?:你希望|你想|您想)?(?:把|将)?({FIELD}?)"
     r"(?:要|应该|需要|希望|想|放在|显示在|放到|放置|摆在|位于|改成|改为|在哪里|是什么|叫什么)"
 )
+
+
+def place_phrase(line, direction):
+    """Include a reference element, e.g. 列表 in 列表下方."""
+    prefix = line[:line.index(direction)]
+    marker = re.search(r"(?:在|于|到)([a-zA-Z0-9_\u4e00-\u9fff]{0,12})$", prefix)
+    return (marker[1] if marker else "") + direction
 
 
 def revise_clauses(raw, old, delta):
@@ -375,16 +462,10 @@ def revise_clauses(raw, old, delta):
                 proposed = POSITION.findall(extra)
                 if len(positions) != 1 or len(proposed) != 1 or proposed[0] not in raw:
                     return dict(old)
-                # Keep reference elements (e.g. 列表 in 列表下方).
-                def phrase(line, direction):
-                    prefix = line[:line.index(direction)]
-                    marker = re.search(r"(?:在|于|到)([a-zA-Z0-9_\u4e00-\u9fff]{0,12})$", prefix)
-                    return (marker[1] if marker else "") + direction
-
-                new_place = phrase(extra, proposed[0])
+                new_place = place_phrase(extra, proposed[0])
                 if new_place not in raw:
                     return dict(old)
-                parts[i] = parts[i].replace(phrase(parts[i], positions[0]), new_place, 1)
+                parts[i] = parts[i].replace(place_phrase(parts[i], positions[0]), new_place, 1)
             elif re.search("位于|放在|置于|坐标|位置|在", parts[i]):
                 return dict(old)
             elif parts[i] in extra:
@@ -470,9 +551,22 @@ def resolve(content, turns, previous, scope):
         if raw == "取消本次订正":
             return confirmed, "已取消本次订正，保留原超限处理。"
         return confirmed, confirmed["question"] or "已同步订正超限处理和验收，请核对。"
+    source = raw
+    if not previous and (initial := INITIAL_LIMIT.fullmatch(conversational(raw))) and re.search(N, initial["answer"]):
+        # Bind a complete first request exactly as if answering a follow-up.
+        # Exclude the value from the goal so it can be corrected later.
+        topic, source = initial.groups()
+        ask = limit_question(topic, old)
+        old = dict(old, goal=topic, non_goals=DEFAULT, question=ask, scope=scope)
+        _card(old, scope)
+        if re.search(r"别|不|下限|取消|去掉|还是|或者|[和与及]", topic) or ask == ASK_LIMIT:
+            return None, "请明确要限制哪个字段，是否设置上限。"
     question, queue = split_limits(old["question"])
+    interpreted = spoken_limit(source, old)
+    if source != raw and not UPPER.fullmatch(interpreted):
+        return old, question
     missing_limit = (
-        LIMIT.search(raw) and not COUNT.search(raw)
+        LIMIT.search(interpreted) and not COUNT.search(interpreted) and not UPPER.fullmatch(interpreted)
         and not re.search(r"下限|至少|最小|不要|去掉|取消", raw)
     )
     if missing_limit and question:
@@ -488,10 +582,12 @@ def resolve(content, turns, previous, scope):
         waiting = dict(old, question=join_limits(question, queue), scope=scope)
         _card(waiting, scope)
         return waiting, waiting["question"]
-    bound = upper_bound(raw, old)
-    if bound == old and not old["question"] and UPPER.fullmatch(raw):
+    bound = upper_bound(interpreted, old)
+    if (bound == old and not old["question"] and UPPER.fullmatch(interpreted)
+            and not any(keep_clause(c) and c not in old["non_goals"] for c in re.split("[，,。；;]", raw))):
         return None, "这个上限已经记下，请查看屏幕上的下一步提示。"
-    corrected = bound or color_patch(raw, old)
+    color = re.sub("^那(?=还是)", "", conversational(raw))
+    corrected = bound or color_patch(color, old)
     if (
         re.fullmatch(ASK_COLOR, old["question"])
         and re.fullmatch("取消改色|颜色不改了?|不改颜色了?", raw)
@@ -507,6 +603,22 @@ def resolve(content, turns, previous, scope):
         return None, "我先保留当前方案。"
     if WITHDRAW.fullmatch(raw) or re.fullmatch(r"(我再想想|等等|我还没想好|等一下)[吧啊]?", raw):
         return None, "我会等你继续，当前方案不变。"
+    if not corrected and not missing_limit and not revoke:
+        if re.search(r"(?:别|不要|不用|不想)(?:改成|改为|换成|变成)", raw):
+            return (dict(old), old["question"]) if question else (None, "保持原方案。")
+        if re.fullmatch(r"(?:我再想想)?先?(?:别|不要)改了?[吧啊]?", raw):
+            return None, old["question"] or "先不修改，保留原来的方案。"
+        # A guessed delta must not leak into an unfinished numeric card,
+        # even if the model calls it an addition or a correction.
+        if question.endswith(ASK_LIMIT) and (not keep_clause(raw) or re.search(N, raw)):
+            return dict(old), old["question"]
+        bounds = list(BOUND.finditer(old["behavior"]))
+        if not question and bounds and not re.search(r"(?:加|增加|添加|新增)一个", raw) and re.search(
+            rf"{N}\s*(?:个|字|岁)|说错了|(?:改为|改成|换成|上限)\s*{N}|保留收入", raw
+        ):
+            target = bound_subject(old, bounds[0])
+            ask = target + ASK_LIMIT if len(bounds) == 1 else ASK_FIELD
+            return dict(old, question=ask), ask
     if kind == "咨询" and not corrected:
         if re.search(r"确认|提交|执行|批准|已改|已经|开始编码", answer):
             return None, "我只负责讨论方案，编码和提交需要在页面单独批准。"
@@ -569,10 +681,14 @@ def resolve(content, turns, previous, scope):
         and not ask
     ):
         ask = "改完后，怎样验证这个效果？"
-    if (previous and not corrected and kind == "补充" and old["question"]
-            and WHERE.search(old["question"])
-            and re.fullmatch(r"(?:就)?(?:放在?)?\w{0,12}(?:角|边|侧|方|面|顶部|底部|中间|中央)", raw)
+    if (previous and not corrected and WHERE.search(question) and POSITION.search(raw)
             and not re.match("再|另外|同时|还有|顺便", raw)):
+        places = POSITION.findall(raw)
+        if len(places) != 1 or re.search("不要|不在|别|不是|还是.+[？?]|[？?吗]", raw) or any(
+            POSITION.findall(delta[key]) != places or place_phrase(delta[key], places[0]) not in raw
+            for key in ("behavior", "acceptance")
+        ):
+            return dict(old), old["question"]
         focused = revise_clauses(raw, old, delta)
         if focused:
             spec, ask = focused, focused["question"]
@@ -585,12 +701,12 @@ def resolve(content, turns, previous, scope):
     # Model fields are deltas, never authority to erase prior restrictions.
     prior = old["non_goals"] if old["non_goals"] != DEFAULT else ""
     constraints = spec["non_goals"] if spec["non_goals"] != DEFAULT else ""
-    if delta["non_goals"] and re.search("保持|保留|不改|不要|禁止|不动|别动|不变", raw):
+    if not corrected and delta["non_goals"] and re.search("保持|保留|不改|不要|禁止|不动|别动|不变", raw):
         constraints = append(constraints, delta["non_goals"])
     # Even if the model extracts just the new behavior, retain separately
     # spoken restrictions in the same turn.
     for clause in re.split(r"[，,。；;]", raw):
-        if BOUNDARY.match(clause) and clause not in constraints:
+        if keep_clause(clause) and clause not in constraints:
             constraints = append(constraints, clause)
     spec["non_goals"] = append(prior, constraints) or DEFAULT
     if not ask and not all(spec[k] for k in FIELDS[:4]):
@@ -615,18 +731,18 @@ def clarify(stream, turns, previous, scope, turn):
         if turn.cancelled.is_set():
             raise Cancelled()
         context = updated or previous
-        data = dialogue_payload([text], context)
-        turn.usage = None
-        content = "".join(stream(turn, data))
         # An immediate correction in this batch refers to the short answer
         # just given. Never carry this inference into a later request.
         question = context["question"] if context else ""
         raw = text.strip().rstrip("。")
-        if last_limit and UPPER.fullmatch(raw):
+        if last_limit and UPPER.fullmatch(spoken_limit(raw, dict(context, question=last_limit))):
             # The next question has not been shown yet. Replay the field
             # and its pending queue, not the answer, for this correction.
             question = last_limit
             context = dict(context, question=question)
+        data = dialogue_payload([text], context)
+        turn.usage = None
+        content = "".join(stream(turn, data))
         spec, answer = resolve(content, [raw], context, scope)
         last_limit = ""
         if updated and WITHDRAW.fullmatch(raw):
@@ -635,7 +751,7 @@ def clarify(stream, turns, previous, scope, turn):
             answer = "本批修改已撤回，当前方案不变。"
         elif spec is not None:
             first, _ = split_limits(question)
-            if first.endswith(ASK_LIMIT) and UPPER.fullmatch(raw) and spec["question"] != question:
+            if first.endswith(ASK_LIMIT) and UPPER.fullmatch(spoken_limit(raw, context)) and spec["question"] != question:
                 last_limit = question
             elif (change := FIELD_CHANGE.fullmatch(raw)) and UPPER.fullmatch(change["edit"]) and not spec["question"]:
                 last_limit = change["name"] + ASK_LIMIT

@@ -6,11 +6,59 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import test_voice_session as voice
 
 LIMIT = 5_803_520
+
+
+class MandarinProbe(unittest.TestCase):
+    def test_raw_cer_keeps_digit_forms_but_values_compare_in_order(self):
+        from mandarin_probe import distance, norm, numbers
+
+        self.assertEqual(norm(" ＡPI，限制 １２。"), "api限制12")
+        self.assertEqual(distance(norm("十二个字"), norm("12 个字")), 2)
+        self.assertEqual(numbers("十个还是１２个"), [10, 12])
+        self.assertEqual(numbers("二十，不对，二十一"), [20, 21])
+        self.assertNotEqual(numbers("万十二个"), [12])
+
+    def test_missing_and_negation_stay_in_denominators(self):
+        from mandarin_probe import score
+
+        row = {"ref": "先别改成十二", "final": "改成12", "ms": 3}
+        result = score([row, dict(row, final="", ms=None)], "final")
+        self.assertEqual((result["errors"], result["chars"]), (10, 12))
+        self.assertEqual((result["numeric_ok"], result["numeric"]), (1, 2))
+        self.assertEqual((result["neg_lost"], result["negated"]), (2, 2))
+        self.assertEqual((result["missing"], result["timed"]), (1, 1))
+        timed = [dict(row, ms=i) for i in range(20, 0, -1)]
+        self.assertEqual(score(timed, "final")["p95_ms"], 19)
+
+    def test_synthesis_timeout_keeps_each_planned_pair(self):
+        from mandarin_probe import report, samples
+
+        with patch("mandarin_probe.synthesize", side_effect=TimeoutError):
+            rows = list(samples(None, None))
+        self.assertEqual([r["id"] for r in rows[:48]], [i for i in range(1, 7) for _ in range(8)])
+        result = report(rows)
+        self.assertEqual(result["turn_fail"], 192)
+        self.assertEqual(result["capture_timeout"], 192)
+        for stream in ("caption", "final", "padded"):
+            self.assertEqual(result["all"][stream]["missing"], 192)
+            self.assertIsNone(result["all"][stream]["p95_ms"])
+
+    def test_paired_pcm_and_first_decoder_failure(self):
+        from mandarin_probe import samples
+
+        decode = Mock(side_effect=[RuntimeError(), "十"])
+        feed = Mock(return_value="字幕")
+        with patch("mandarin_probe.capture", return_value=[{"turns": ["YWI="], "chunks": ["YWI="]}]):
+            row = next(samples(decode, lambda: feed))
+        feed.assert_called_once_with(b"ab")
+        self.assertEqual(decode.call_args_list, [call(b"ab"), call(bytes(5120) + b"ab")])
+        self.assertEqual((row["caption"], row["final"], row["padded"]), ("字幕", "", "十"))
+        self.assertIsNone(row["ms"])
 
 
 class StreamASR(unittest.TestCase):

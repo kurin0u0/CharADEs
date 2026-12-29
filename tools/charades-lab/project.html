@@ -122,8 +122,8 @@
       <div class="rt-body" hidden id="rtBody">
         <canvas id="rtFrame" width="0" height="0" aria-label="这一句使用的画面"></canvas>
         <div class="rt-text">
-          <div id="rtHeard" dir="auto"></div>
-          <div id="rtReply" dir="auto" aria-live="polite"></div>
+          <div><strong id="rtOriginal" hidden>原始转写</strong><span id="rtHeard" dir="auto"></span></div>
+          <div aria-live="polite"><strong id="rtResult"></strong><span id="rtDetail" dir="auto"></span><span id="rtReply" dir="auto"></span></div>
         </div>
         <button id="rtNote" hidden>用这句起草</button>
       </div>

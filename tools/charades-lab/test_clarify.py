@@ -545,6 +545,108 @@ class Intent(unittest.TestCase):
             self.assertTrue(reply["question"])
             self.assertEqual(reply["acceptance"], check)
 
+    def test_natural_answer_keeps_the_question_subject_and_raw_evidence(self):
+        q, _ = self.patch("那个，给订单备注加个字数限制吧", 行为="备注最多五个字", 验收="五个字")
+        self.assertEqual(q["question"], "订单备注" + ASK_LIMIT)
+        self.assertFalse(q["behavior"])
+        raw = "嗯，我想的是十二个字就行"
+        payload = json.loads(dialogue_payload([raw], q))["messages"][-1]["content"]
+        self.assertIn("目标：", payload)
+        self.assertIn(raw, payload)
+        self.assertNotIn("app.py", payload)
+        for text in (raw, "嗯那个十二个字就行", "我说的是十二个字", "我想改成十二个字吧",
+                     "订单备注长度限制在十二个字以内", "十二个紫符", "十二个字福", "十二个字服", "就按十二个走",
+                     "我觉得啊，就先定在十二个字符吧", "订单备注呢就给它限制在十二个字吧",
+                     "最多不要超过十二个字", "十二个字以内", "上限是十二个吧"):
+            with self.subTest(text=text):
+                spec, _ = self.patch(text, q, "追问", 目标="换目标", 行为="猜", 限制="不超过42个字", 验收="猜")
+                self.assertEqual(spec["behavior"], "订单备注最多十二个字符")
+                self.assertIn(spec["behavior"], spec["acceptance"])
+                self.assertEqual(spec["goal"], q["goal"])
+                self.assertNotIn("42", str(spec))
+                self.assertFalse(spec["question"])
+                self.assertIsNone(self.patch("嗯，还是十二个字吧", spec)[0])
+        changed, _ = self.patch("我刚说错了，改成15个吧，字号别动", spec)
+        self.assertEqual(changed["behavior"], "订单备注最多15个字符")
+        self.assertIn("字号别动", changed["non_goals"])
+        self.assertNotIn("十二", str(changed))
+        more, _ = self.patch("十个字吧，超过就显示红色提示，保留输入", q)
+        self.assertIn("超过就显示红色提示", more["acceptance"])
+        self.assertIn("保留输入", str(more))
+
+    def test_no_guess_on_uncertain_speech_even_if_the_model_confidently_edits(self):
+        q, _ = self.patch("给订单备注加个长度限制")
+        ready, _ = self.patch("十个字", q)
+        for raw in ("按十二个字或十五个字吧", "不是十二个字", "十二个岁", "十二个字节",
+                    "十到十五个字", "差不多十五个字", "至少十五个", "十二三个字", "十一二个",
+                    "先别改成十五个", "先别改纯十五个", "十五个是不是太多了", "十二个字吗？",
+                    "我刚说错了该纯实无盾吧", "十五个字，或更多", "不要改为十五个",
+                    "先改到15个字还是12个好", "十五个字，超过十二个就截掉", "十五个字左右", "十二个字，或者别改", "十二个字，别改成十个字",
+                    "换成三秒", "十二个字，超长时保留收入", "一百零十个字", "先别改了"):
+            for old in (q, ready):
+                with self.subTest(raw=raw, old=old["question"]):
+                    new, _ = self.patch(raw, old, "补充", 行为="订单备注最多15个字符", 验收="验证15个字符")
+                    for key in ("goal", "behavior", "acceptance", "non_goals"):
+                        self.assertEqual((new or old)[key], old[key])
+                    self.assertTrue(new is None or new["question"])
+        unknown, _ = self.patch("给订单备注加个长数限制", 行为="强行补五个字", 验收="五个字")
+        self.assertTrue(unknown["question"])
+        self.assertNotIn("五个字", str(unknown))
+        # A similar sound outside the length context has no numeric meaning here.
+        title, _ = self.patch("标题改成十二个字福", 行为="标题改成十二个字福", 验收="看到十二个字福")
+        self.assertIn("字福", title["behavior"])
+
+    def test_subject_and_value_in_one_sentence_do_not_depend_on_model_guesses(self):
+        for raw in ("订单备注长度限制在十二个字以内", "给订单备注加个长度限制，十二个字就行"):
+            new, _ = self.patch(raw, 行为="标题最多五个字", 验收="验收五个字")
+            self.assertEqual(new["behavior"], "订单备注最多十二个字符")
+            self.assertFalse(new["question"])
+            self.assertNotIn("五个字", str(new))
+            changed, _ = self.patch("改成十五个字吧", new)
+            self.assertNotIn("十二", str(changed))
+        for raw in ("订单备注长度限制在十二还是十五个字", "给订单备注加个长度限制，差不多十二个字",
+                    "订单备注长度限制在十二个字节"):
+            pending, _ = self.patch(raw, 行为="标题最多五个字", 验收="验收五个字")
+            self.assertTrue(pending["question"])
+            self.assertFalse(pending["behavior"])
+
+    def test_oral_answer_in_batch_does_not_fill_the_unseen_second_question(self):
+        def stream(_, payload):
+            yield json.dumps(dict.fromkeys(LABELS, "补充"))
+
+        waiting = dict(CARD, behavior="", acceptance="", question="备注" + ASK_LIMIT + "随后确认标题的上限。")
+        changed, _, _ = clarify(stream, ["嗯十二个字就行", "我说错了，改为十五个吧"],
+                                waiting, "app.py", DraftTurn(1))
+        self.assertEqual(changed["behavior"], "备注最多十五个字符")
+        self.assertEqual(changed["question"], "标题" + ASK_LIMIT)
+        self.assertEqual(changed["non_goals"], "不改布局")
+        fresh, _ = self.patch("就按九个走", changed)
+        self.assertIn("标题最多九个字符", fresh["behavior"])
+
+    def test_oral_context_for_other_elements(self):
+        color = dict(CARD, goal="按钮", behavior="按钮红色", acceptance="按钮显示红色")
+        blocked, _ = self.patch("按钮别改成绿色", color, 行为="按钮绿色", 验收="按钮绿色")
+        self.assertEqual((blocked or color)["behavior"], color["behavior"])
+        changed, _ = self.patch("嗯，那还是用蓝色吧", color, 行为="按钮绿色")
+        self.assertEqual(changed["behavior"], "按钮蓝色")
+        mixed, _ = self.patch("把那个按钮改成蓝色，字号别动", color, 行为="按钮蓝色", 验收="按钮显示蓝色")
+        self.assertIn("字号别动", mixed["non_goals"])
+        self.assertIn("不改布局", mixed["non_goals"])
+        place = dict(color, question="按钮要放在哪里？")
+        for raw, proposed, ok in (("我想让它在右上角就好", "右上角", True),
+                                  ("放到列表下方吧", "列表下方", True),
+                                  ("左上角还是右下角", "右下角", False),
+                                  ("右上角吧", "右下角", False),
+                                  ("右上角吧", "搜索框右上角", False),
+                                  ("别放在右上角", "右上角", False)):
+            updated, _ = self.patch(raw, place, "补充", 行为="按钮放在" + proposed, 验收="按钮在" + proposed)
+            if ok:
+                self.assertFalse(updated["question"])
+                self.assertIn(proposed, updated["acceptance"])
+                self.assertIn("红色", updated["behavior"])
+            else:
+                self.assertEqual(updated, place)
+
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))
         self.assertNotIn("app.py", str(req))
