@@ -137,7 +137,7 @@ class Decisions(unittest.TestCase):
         for bad in (
             "",
             " ",
-            "x" * 501,
+            "x" * 1501,
             "a\nb",
             "先停下",
             "核对了",
@@ -229,14 +229,20 @@ class LocalTurns(unittest.TestCase):
         self.assertEqual(
             self.turn(self.sid, 5, **self.check_headers), [{"control": "ignored"}]
         )
+        self.second.assert_not_called()
         self.decode.return_value = "十个字符"
         self.assertEqual(
             self.turn(
                 self.sid, 6, audio=bytes(acoustic.MAX_AUDIO + 2), **self.check_headers
             )[-1],
-            plain,
+            {
+                "done": True,
+                "tokens": None,
+                "asr_check": "十个字符十个字符",
+                "asr_segments": 2,
+            },
         )
-        self.second.assert_not_called()
+        self.assertEqual(self.second.call_count, 2)
         for n, text in enumerate(("确认编码", "回滚", "４３２１", "", "字" * 501), 7):
             self.second.return_value = text
             self.assertEqual(self.turn(self.sid, n, **self.check_headers)[-1], plain)

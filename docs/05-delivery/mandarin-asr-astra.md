@@ -34,3 +34,5 @@
 契约经两份独立审阅和 CI 合入后再开实现单。Astra 负责主实现、测试与交付。Antigravity Neon XHigh 独立审阅，Claude 周额度不足时采用 Owner 指定的独立 Neon XHigh 替补。每个 PR 修订后再次审阅当前 head，批准后重跑 CI。保留 GitHub 与 connector bot 回执。
 
 合并后从干净版本另起独立 nodefun 副本，用本机模型与 Chrome 核对 A7–A9。新入口沿用 `--realtime local --stream-notes --mandarin-relisten`。只看转写可关闭对话。关闭复听开关恢复单一识别器。若发生授权或错误拼接问题，停止新入口、保留工作区，用 `38b9ad2` 在新副本验证回退。#48 和原试用副本不动。M5 仅由本人另行参与。
+
+契约 PR [#68](https://github.com/kurin0u0/CharADEs/pull/68) 合入 `b8c9697` 后启动 [#69](https://github.com/kurin0u0/CharADEs/issues/69)。[长句验证](../mandarin-asr/continuity-results-astra.md)单列声学指标、模型对话和注入分歧。合并版部署检查及 CI 以实施单回执为准。

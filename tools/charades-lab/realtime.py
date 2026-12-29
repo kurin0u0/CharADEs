@@ -7,6 +7,7 @@ import threading
 import time
 
 import acoustic
+import spoken_quantity
 import voice_approval
 from provider import Cancelled, LabError
 from serve import unique_fields
@@ -109,6 +110,7 @@ class Room:
         self.timer = self.turn = self.sid = self.task = self.scope = None
         self.hands_free = False
         self.approval = None
+        self.pending = None
         self.history = []
         self.shutdown = False
         self.captions = captions
@@ -200,6 +202,7 @@ class Room:
             self.feed = None
             self.hands_free = False
             self.approval = None
+            self.pending = None
             self.history.clear()
         if active:
             active.cancel()
@@ -212,6 +215,8 @@ class Room:
             self.last = max(self.last, number)
             if self.approval and self.approval.turn <= number:
                 self.approval = None
+            if self.pending and self.pending[0] <= number:
+                self.pending = None
             if number >= self.caption_number:
                 self.feed = None
             if not self.turn or self.turn.number > number:
@@ -257,14 +262,19 @@ class Room:
         finally:
             self.caption_lock.release()
 
-    def begin(self, sid, number, revision, *, has_frame=False, voice=False, asr_check=False):
+    def begin(self, sid, number, revision, *, has_frame=False, voice=False, asr_check=False,
+              chat=False, answer=None, prefer=False, partial=False):
         with self.lock:
             if not self.sid or self.sid != sid:
                 raise LabError("会话已失效。")
             audio_only = self.task is None
         if audio_only and has_frame:
             raise LabError("纯语音会话不能附带画面。")
-        task, scope, phase, version = self.snapshot(revision, audio_only=audio_only, asr_check=asr_check)
+        task, scope, phase, version = self.snapshot(revision, audio_only=audio_only, asr_check=asr_check or chat)
+        binding = None
+        if asr_check or chat or prefer:
+            with self.lab.lock:
+                binding = (revision, phase, tuple(self.lab.selected), chat)
         with self.lock:
             if (
                 not self.sid
@@ -272,19 +282,28 @@ class Room:
                 or self.task is not task
                 or self.scope != scope
                 or (voice and not self.hands_free)
-                or (asr_check and self.hands_free)
+                or ((asr_check or chat) and self.hands_free)
                 or time.monotonic() >= self.deadline
                 or number <= self.last
                 or number < self.caption_number
             ):
                 raise LabError("本轮对话已失效。")
+            if answer is not None and (not self.pending or self.pending[:2] != (answer, binding)):
+                raise LabError("补答已失效，未采用这次口述。")
+            if self.pending and answer is None and not partial:
+                _, (old_revision, old_phase, files, _), _ = self.pending
+                same = (old_revision, old_phase) == (revision, phase)
+                if voice or (same and (not binding or files == binding[2])):
+                    raise LabError("请先补答或丢弃待补条件。")
             self.feed = None
             previous = self.turn
             self.turn = turn = Turn(number)
             # Each accepted turn spends the previous opportunity even if
             # ASR fails, is interrupted, or yields a non-command.
             turn.voice = voice
-            turn.asr_check = asr_check
+            turn.asr_check, turn.chat, turn.binding = asr_check, chat, binding
+            turn.gap = self.pending[2] if answer is not None else None
+            self.pending = None
             turn.revision = revision
             turn.challenge = self.approval
             self.approval = None
@@ -300,6 +319,11 @@ class Room:
                 raise Cancelled()
             audio_only = self.task is None
         task, scope, _, _ = self.snapshot(audio_only=audio_only)
+        if turn.binding:
+            with self.lab.lock:
+                lab = self.lab
+                if turn.binding != (lab.revision, lab.phase, tuple(lab.selected), turn.chat):
+                    raise Cancelled()
         with self.lock:
             if (
                 self.turn is not turn
@@ -353,40 +377,77 @@ class Room:
                 raise LabError("请核对当前版本。")
             return self.lab.action({"action": action, "revision": revision})
 
+    def _ask(self, turn, gap, event):
+        self.check(turn)
+        with self.lock:
+            if self.turn is not turn or turn.cancelled.is_set():
+                raise Cancelled()
+            self.pending = turn.number, turn.binding, gap
+        event.update(asr_question=gap.question, asr_turn=turn.number)
+        return event, None
+
     def _note_result(self, turn, pcm, text, prefer):
+        """Keep heard separate from anything eligible for downstream understanding."""
         event = {"done": True, "tokens": None}
         if self.relisten is None or turn.challenge or self.lab.realtime != "local":
-            return event
+            return event, text
         self.check(turn)
         with self.lab.lock:
             if self.lab.revision != turn.revision:
                 raise Cancelled()
             selected = tuple(self.lab.selected)
-            if turn.asr_check and (selected or self.lab.phase != "IDLE"):
-                raise Cancelled()
-        if not selected and not turn.asr_check:
-            return event
-        second = self.relisten.read(pcm, text, turn.cancelled)
+        if not selected and not (turn.asr_check or turn.chat):
+            return event, text
+        segmented = turn.asr_check or turn.chat or prefer
+        second = self.relisten.read(pcm, text, turn.cancelled, long=segmented)
         self.check(turn)
         with self.lab.lock:
-            if (self.lab.revision != turn.revision or tuple(self.lab.selected) != selected
-                    or (turn.asr_check and self.lab.phase != "IDLE")):
+            if self.lab.revision != turn.revision or tuple(self.lab.selected) != selected:
                 raise Cancelled()
         if second is None:
-            return event
-        if turn.asr_check:
-            # Display only: a trial never proposes any text to the Spec path.
+            if turn.gap:
+                event["asr_notice"] = "unavailable"
+                return event, None
+            return event, text
+        if len(pcm) > acoustic.MAX_AUDIO:
+            event["asr_segments"] = sum(1 for _ in acoustic.segments(pcm))
+        if turn.asr_check or turn.chat:
             event["asr_check"] = second
-            return event
-        if prefer:
+        if turn.asr_check:
+            return event, None
+        if prefer or turn.chat:
             event["asr_match"] = text == second
-        if suggestion := acoustic.decide(text, second, prefer=prefer):
+        if turn.gap:
+            status, resolved = turn.gap.complete(text, second)
+            if status == "retry":
+                return self._ask(turn, turn.gap, event)
+            if status != "resolved":
+                event["asr_notice"] = status
+                return event, None
+            event["asr_resolved"] = resolved
+            return event, resolved
+        suggestion = acoustic.decide(text, second, prefer=prefer or turn.chat)
+        if prefer or turn.chat:
+            disputed = suggestion and suggestion["decision"] == "repeat"
+            if disputed or spoken_quantity.changed_target(text, second):
+                if gap := spoken_quantity.dispute(text, second):
+                    return self._ask(turn, gap, event)
+                if spoken_quantity.same_value(text, second):
+                    return event, text
+                event["asr_notice"] = "conflict"
+                if prefer:
+                    event["relisten"] = {"decision": "repeat", "text": second}
+                return event, None
+        if suggestion:
+            if turn.chat:
+                return event, second
             event["relisten"] = suggestion
-        return event
+        return event, text
 
     def stream(self, context, pcm, frame, send, *, partial=False, notes=False, prefer=False):
         turn, phase, version, history = context
-        limit = threading.Timer(25, turn.cancel)
+        long = turn.binding and len(pcm) > acoustic.MAX_AUDIO
+        limit = threading.Timer(75 if long else 25, turn.cancel)
         limit.daemon = True
         limit.start()
         try:
@@ -414,7 +475,8 @@ class Room:
                 # ASR may collapse a long sentence to a single command.
                 send({"control": "unclear"})
                 return
-            if turn.asr_check and control != "end" and (control or acoustic.excluded(text)):
+            isolated = turn.asr_check or turn.chat or (turn.gap and control != "stop")
+            if isolated and control != "end" and acoustic.excluded(text):
                 send({"control": "ignored"})
                 return
             if notes and voice_approval.reserved(text):
@@ -432,9 +494,13 @@ class Room:
             if control:
                 send({"control": control, "status": PHASES[phase]})
                 return
-            if notes:
-                send(self._note_result(turn, pcm, text, prefer))
-                return
+            event = {}
+            if notes or turn.chat:
+                event, text = self._note_result(turn, pcm, text, prefer)
+                self.check(turn)
+                if notes or not text:
+                    send(event)
+                    return
             image = encode_png(frame) if frame else None
             self.check(turn)
             reply = ""
@@ -460,7 +526,7 @@ class Room:
                 if self.turn is not turn or turn.cancelled.is_set():
                     raise Cancelled()
                 self.history = (history + [(text[:320], reply[:400])])[-3:]
-            send({"done": True, "tokens": turn.usage})
+            send({**event, "done": True, "tokens": turn.usage})
         finally:
             limit.cancel()
             with self.lock:
@@ -528,6 +594,15 @@ def handle(handler):
             check = handler.headers.get_all("X-Lab-ASR-Check", [])
             if check and (check != ["1"] or not notes or room.relisten is None or prefer or voice):
                 raise ValueError
+            chat = handler.headers.get_all("X-Lab-ASR-Chat", [])
+            if chat and (chat != ["1"] or not local or not room.captions or room.relisten is None
+                         or notes or flags or size):
+                raise ValueError
+            answer = None
+            if values := handler.headers.get_all("X-Lab-ASR-Answer", []):
+                answer = handler._number("X-Lab-ASR-Answer")
+                if not _number(answer) or values != [str(answer)] or not (chat or prefer) or voice:
+                    raise ValueError
             limit = (MAX_PCM if room.captions else LOCAL_PCM) if local else SHORT_PCM
             body = handler.body(limit + size)
             n = len(body) - size
@@ -535,7 +610,8 @@ def handle(handler):
                 raise ValueError
             frame = (width, height, body[n:]) if size else None
             context = room.begin(sid, number, revision, has_frame=frame is not None,
-                                 voice=bool(voice), asr_check=bool(check))
+                                 voice=bool(voice), asr_check=bool(check), chat=bool(chat),
+                                 answer=answer, prefer=bool(prefer), partial=bool(flags))
         else:
             data = json.loads(
                 handler.body(512).decode(), object_pairs_hook=unique_fields

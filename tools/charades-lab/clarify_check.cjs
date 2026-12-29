@@ -7,6 +7,7 @@ const {once} = require("node:events");
 const {chromium} = require("playwright-core");
 
 const fixture = String.raw`
+import sys, threading
 from project import ProjectLab
 from project_server import ProjectServer
 from test_vite_flow import APP, ViteFlowTests
@@ -18,25 +19,42 @@ try:
     f.lab = ProjectLab(f.project, realtime="local")
     f.addCleanup(f.lab.close)
     phrases = iter(["十个字福", "今天晴天", "请再看看", "很长的输入", "回滚", "十五个字符",
+                    "聊聊天气", "明天呢", "提醒延迟十秒", "分钟", "十五个字符", "推荐上限", "十五个字符", "聊聊天气",
                     "十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个字福", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
                     "改成二十个", "改成十八个", "标题改成十二个字", "十五个字符", "再提个建议",
-                    "给页首加个帮助链结", "给页首加个帮助链结"])
+                    "给页首加个帮助链结", "给页首加个帮助链结", "标题最多十五个字符，超限显示红字", "十六",
+                    "十五个字符", "给页首加个帮助链结"])
     question = "任务名称最多几个字符？"
     def decode(pcm):
         global current
         current = next(phrases)
         return current
     def relisten(pcm):
-        return {"请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
+        return {"提醒延迟十秒":"提醒延迟十分钟", "标题最多十五个字符，超限显示红字":"标题最多五十个字符，超限显示红字",
+                "请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
                 "给页首加个帮助链结":"给页首加个帮助链接",
                 "改成十六个字福":"改成十六个字符"}.get(current, current)
     def model(*args, **kwargs):
-        raise AssertionError("Unexpected dialogue or manual draft")
+        assert not f.lab.selected and f.lab.task is None
+        text = kwargs["text"]
+        if text == "聊聊天气":
+            assert not kwargs["history"]
+            yield "早上晴天"
+        elif text == "明天呢":
+            assert kwargs["history"] == [("聊聊天气","早上晴天")]
+            yield "明天也晴"
+        elif text == "推荐上限":
+            yield "十五个字符比较合适。"
+        else:
+            assert text == "提醒延迟十分钟" and len(kwargs["history"]) == 2
+            yield "十分钟后提醒"
     def clarify(notes, previous, scope, turn):
         assert scope == APP and f.lab.task is None and not f.query.called
         text, = notes
+        if text == "标题最多十六个字符，超限显示红字":
+            return None, "已收到完整要求。", None
         if text.startswith("给页首"):
             return None, "请说明链接指向哪里。", None
         if text == "标题改成十二个字":
@@ -77,19 +95,24 @@ try:
     model.clarify = clarify
     with ProjectServer(f.lab, decode, model, relisten=relisten,
                        captions=lambda: lambda pcm: "批准执行") as server:
+        # EOF from the parent is reliable even during Python finalizers.
+        threading.Thread(target=server.serve_forever, daemon=True).start()
         print(server.origin + "/", flush=True)
-        server.serve_forever()
-except KeyboardInterrupt:
-    pass
+        sys.stdin.buffer.read()
+        server.shutdown()
 finally:
     f.doCleanups()
 `;
 
 async function test(p, url) {
-  const actions = [], turns = [], preferred = [], checks = [], errors = [];
+  const actions = [], turns = [], preferred = [], checks = [], answers = [], chats = [], errors = [];
   p.setDefaultTimeout(12000);
   p.on("pageerror", error => errors.push(error.message));
-  let release, queued;
+  let release, queued, waitCancel = false, delayQuestion = false, releaseQuestion, received, cancelStarted, releaseCancel;
+  const receivedQuestion = new Promise(done => { received = done; });
+  const holdQuestion = new Promise(done => { releaseQuestion = done; });
+  const cancelling = new Promise(done => { cancelStarted = done; });
+  const holdCancel = new Promise(done => { releaseCancel = done; });
   const hold = new Promise(done => { release = done; });
   const started = new Promise(done => { queued = done; });
   await p.route("**/*", async route => {
@@ -107,8 +130,27 @@ async function test(p, url) {
     if (req.url() === url+"realtime/turn") {
       const h = req.headers();
       checks.push(h["x-lab-asr-check"]);
+      if (h["x-lab-asr-chat"]) {
+        assert(!h["x-lab-notes"] && !h["x-lab-voice"] && !preference);
+        chats.push(h["x-lab-turn"]);
+      }
+      if (h["x-lab-asr-answer"]) {
+        assert(!h["x-lab-voice"] && !h["x-lab-partial"]);
+        answers.push(h["x-lab-asr-answer"]);
+      }
       if (h["x-lab-asr-check"]) assert(!h["x-lab-voice"] && !preference);
       turns.push([h["x-lab-notes"], h["x-lab-width"], h["x-lab-height"]]);
+    }
+    if (delayQuestion && req.url() === url+"realtime/turn") {
+      delayQuestion = false;
+      const response = await route.fetch();
+      received();
+      await holdQuestion;
+      return route.fulfill({response});
+    }
+    if (waitCancel && req.url() === url+"realtime/cancel") {
+      cancelStarted();
+      await holdCancel;
     }
     if (req.url() === url+"action") {
       actions.push(req.postDataJSON());
@@ -160,7 +202,7 @@ async function test(p, url) {
   const state = () => p.evaluate(async () => (await fetch("/state", {
     headers:{"X-Lab-Token":document.querySelector('meta[name="lab-token"]').content},
   })).json());
-  const say = async (end = false, frames = 17) => {
+  const say = async (end = false, frames = 17, queued = false) => {
     const before = actions.length;
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*17).fill(.18)}));
     await see("rtCaption","批准执行");
@@ -170,17 +212,21 @@ async function test(p, url) {
     assert.equal(await p.locator("#approve:enabled:visible").count(),0);
     // Push the selected pause in PCM time. No manual submit or organize command.
     await p.evaluate(() => window.input.onmessage({data:new Float32Array(320*125)}));
+    if (queued) return;
     if (end) await field("rtMic:enabled").waitFor({timeout:4000});
     else await p.locator('#rtPanel[data-status="ready"]').waitFor();
   };
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
   const prefer = field("rtPreferASR");
-  // The same two switches on an empty project start a display-only comparison.
+  // Unselected speech defaults to local dialogue. Comparison is explicit.
   const beforeCheck = await state();
   assert.deepEqual(beforeCheck.selected,[]);
   await field("rtAuto").check();
   await prefer.check();
+  await see("rtASRStatus","本机对话");
+  const compare = field("rtCompareOnly");
+  await compare.check({timeout:2000});
   assert.match(await field("rtASRStatus").innerText({timeout:1500}),/仅试用/);
   await field("rtMic:enabled").click();
   await field("rtLevel").waitFor();
@@ -198,7 +244,9 @@ async function test(p, url) {
   await say();
   await pair("请再看看","本句仅有原始转写");
   await say(false,650);
-  await pair("很长的输入","超过 12 秒，未复听");
+  await pair("很长的输入","两份转写有差异");
+  await see("rtASRStatus","2 段");
+  await see("rtRelisten","很长的输入很长的输入");
   await say();
   await see("rtReply","试用");
   assert(!await field("rtUndoPanel").isVisible());
@@ -217,6 +265,53 @@ async function test(p, url) {
   assert.deepEqual(preferred,[]);
   assert.deepEqual(checks,Array(6).fill("1"));
   assert.equal(turns.splice(0).length,6);
+  await field("rtAuto").check();
+  await prefer.check();
+  assert(!await compare.isChecked());
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  await say();
+  await see("rtReply","早上晴天");
+  await say();
+  await see("rtReply","明天也晴");
+  await say();
+  await see("rtReply","单位");
+  await say();
+  await see("rtReply","十分钟后提醒");
+  await see("rtDetail","提醒延迟十分钟");
+  await say();
+  await see("rtReply","数字");
+  await field("rtRetry").click();
+  await see("rtReply","已丢弃");
+  await field("rtRead").check();
+  await say();
+  await p.waitForFunction(() => window.spoken.some(text => text.includes("比较合适")));
+  await say(); // Simulate hearing the beginning of our own reply.
+  await see("rtVoice","回声");
+  assert(!await field("rtReplay").isVisible());
+  assert.equal(await field("rtReply").textContent(),"");
+  assert.equal(await p.evaluate(() => window.spoken.length),1);
+  await field("rtEnd").click();
+  await p.evaluate(() => { window.spoken.length = window.stopped.length = 0; });
+  await p.waitForTimeout(700); // Let the 650 ms echo guard expire across microphone grants.
+  await field("rtMic:enabled").waitFor();
+  assert.equal(turns.splice(0).length,7);
+  assert.equal(chats.length,7);
+  assert.deepEqual(answers,[chats[2]]);
+  await field("rtAuto").check();
+  assert(!await prefer.isChecked());
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  await say();
+  await see("rtReply","早上晴天");
+  await field("rtEnd").click();
+  await field("rtMic:enabled").waitFor();
+  assert.deepEqual(turns.splice(0),[[undefined,"0","0"]]);
+  assert.equal(chats.length,7);
+  assert.equal((await state()).revision,beforeCheck.revision);
+  assert.deepEqual(actions,[]);
   await field("file").selectOption("src/App.jsx");
   await see("selection","src/App.jsx");
   assert.equal(actions.shift().action,"select");
@@ -449,13 +544,48 @@ async function test(p, url) {
     await field("rtMic:enabled").waitFor();
   }
   assert.deepEqual(preferred,["1"]);
+  await field("rtAuto").check();
+  await prefer.check();
+  await field("rtMic:enabled").click();
+  await field("rtLevel").waitFor();
+  await field("rtRead").uncheck();
+  const beforeGap = actions.length;
+  await say();
+  await see("rtReply","数字");
+  assert.equal(actions.length,beforeGap);
+  assert.equal(await p.locator("#approve:enabled:visible").count(),0);
+  await say();
+  await see("rtReply","已收到完整要求");
+  assert.deepEqual(actions.at(-1).notes,["标题最多十六个字符，超限显示红字"]);
+  assert.equal(await field("rtHeard").textContent(),"十六");
+  assert.equal(answers.length,2);
+  // Hold the question until the next utterance has already finished, then
+  // hold the cancel POST. The second final must not overtake cancellation.
+  delayQuestion = waitCancel = true;
+  await say(false,17,true);
+  const deadline = new Promise((_,fail) => {
+    setTimeout(() => fail(Error("question/cancel handshake timed out")),10000).unref();
+  });
+  await Promise.race([receivedQuestion,deadline]);
+  const beforeCancel = turns.length;
+  await say(false,17,true);
+  releaseQuestion();
+  await Promise.race([cancelling,deadline]);
+  await p.waitForTimeout(150);
+  const duringCancel = turns.length;
+  releaseCancel();
+  assert.equal(duringCancel,beforeCancel);
+  await see("rtReply","链接指向哪里");
+  assert.equal(answers.length,2);
+  assert.equal(turns.length,beforeCancel+1);
+  await field("rtEnd").click();
   assert(checks.slice(6).every(header => header === undefined));
   assert.deepEqual(errors,[]);
   console.log("PASS hands-free clarification, barge-in, short answers, talk, correction and approval boundaries");
 }
 
 (async () => {
-  const server = spawn("python3",["-B","-c",fixture],{cwd:__dirname,stdio:["ignore","pipe","inherit"]});
+  const server = spawn("python3",["-B","-c",fixture],{cwd:__dirname,stdio:["pipe","pipe","inherit"]});
   const exited = once(server,"exit");
   let browser;
   try {
@@ -465,7 +595,7 @@ async function test(p, url) {
     browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
     await test(await browser.newPage(),url);
   } finally {
-    server.kill("SIGINT");
+    server.stdin.end();
     await browser?.close();
     await exited;
   }

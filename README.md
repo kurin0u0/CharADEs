@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 长句复听和局部补答（Astra）
+
+在本机勾「边聊边改 Spec」和 FireRedASR2，没选文件也能直接聊。说完一段话，模型按停顿分段复听，拼好后再理解。听成「十秒」和「十分钟」时，只要补一句「分钟」。选齐文件后，补全的整句才会进入澄清。[试用方法](tools/charades-lab/README.md) · [本机验证与限制](docs/mandarin-asr/continuity-results-astra.md)
+
 ## 2026-12-30 · 长句复听与局部追问设计（Astra）
 
 [#67](https://github.com/kurin0u0/CharADEs/issues/67) 确定下一步的[交互和验收](docs/mandarin-asr/ac-astra.md)。一段口述分段复听后再理解，没有文件时也能聊天，数值或单位不清楚时只补那一处。实现与本机验证另行记录。
