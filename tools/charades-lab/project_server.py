@@ -20,7 +20,9 @@ from visual import MAX_EDGE
 
 
 class ProjectHandler(SpeechHandler):
-    action_limit = 2048
+    @property
+    def action_limit(self):
+        return 32768 if self.server.lab.stream_notes else 2048
 
     def do_POST(self):
         try:
@@ -71,7 +73,12 @@ class VisualHandler(ProjectHandler):
 
     def do_POST(self):
         if self.path.startswith("/realtime/"):
-            return realtime.handle(self)
+            try:
+                return realtime.handle(self)
+            except (BrokenPipeError, ConnectionResetError):
+                # The browser aborts pending caption requests on retry or close.
+                self.close_connection = True
+                return None
         if self.server.lab.dialogue and self.path in {"/dialogue", "/utterance"}:
             return self._dialogue()
         if self.path != "/visual-draft" or not self.server.lab.visual:
@@ -167,6 +174,7 @@ class ProjectServer(LocalServer):
         if captions is not None and lab.realtime != "local":
             raise ValueError("流式字幕仅支持本机模式。")
         lab.stream_notes = captions is not None
+        lab.local_draft = getattr(model, "draft", None) if lab.stream_notes else None
         capture = lab.visual or lab.dialogue or lab.realtime
         self.room = None
         super().__init__(lab, VisualHandler if capture else ProjectHandler)

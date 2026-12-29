@@ -35,7 +35,7 @@ const trustMessage = s => s.api_entry ?
   "只批准可信项目。Vite 配置、npm 包和 Node API 以当前用户权限运行，能访问本机文件和网络。浏览器会执行前端改动。请使用无真实数据的本地服务。"
   : trustNote;
 const workingPhases = new Set(["EXECUTING","SPEC_DRAFTING","RUNNING_PREVIEW","STOPPING"]);
-const protectedActions = new Set(["run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
+const protectedActions = new Set(["local_spec","run","undo","note","reject","finish","draft","approve","resume","commit","discard","reset"]);
 
 let state, warning = "", busy = false, offline = false, reading = 0;
 let recorder, recording = false, pendingMic = false, seconds = 8;
@@ -286,7 +286,7 @@ function render() {
   $("repo").title = s.repo;
   $("base").textContent = "HEAD " + s.base.slice(0,8);
   showSelection(s);
-  $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : "最长 8 秒";
+  $("clock").textContent = recording ? "还剩 " + seconds + " 秒" : s.stream_notes && realtime.active ? "本次整理的原话" : "最长 8 秒";
   $("speech").classList.toggle("active", recording);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
   const hint = missingSide ? "请先选好前端和后端文件。" : settling ? "等待本机任务结束。" : !s.file ? "先选择文件，再说想改什么。" :
@@ -305,8 +305,10 @@ function render() {
   dialogue.sync(s, offline, busy);
   const note = settling ? "正在等待本机任务结束。" :
     frozen ? "任务已冻结，请保留现场，手动检查进程和任务目录。" :
+    attention && s.stream_notes && realtime.active ? "继续口述补充信息，再整理 Spec 核对。" :
     attention ? dialogue.active ? "直接口述补充信息，再核对修改后的卡片。" :
       "点“口述修订”补充以上信息，重新生成后再确认。" :
+    s.phase === "AWAITING_APPROVAL" && s.stream_notes && !allowed("approve") ? "请核对需求。本次试用仅支持本机整理。" :
     s.iteration && s.phase === "TRANSCRIBED" ? feedbackNote : notes[s.phase];
   const approvalNote = s.api_entry ? "本次批准只生成候选，核对后再决定是否运行。" : trustMessage(s);
   $("note").textContent = note + (s.vite && allowed("approve") ? approvalNote : "") +
@@ -326,7 +328,7 @@ function renderVoiceControls() {
   const allowed = id => s.actions.includes(id);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
   realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
-  $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED");
+  $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED" && !(s.stream_notes && s.transcript));
   visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
   for (const id of ["listen","cancel","finish","draft","approve","run","reject","stop","resume","commit","undo","discard","reset"]) {
     const show = id === "finish" ? recording : allowed(id) &&
@@ -334,7 +336,7 @@ function renderVoiceControls() {
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
     $(id).disabled = !show || busy || offline || replacing || dialogue.blocked() ||
-      (id !== "stop" && realtime.blocked()) ||
+      (id !== "stop" && realtime.blocked()) || realtime.hasNotes(id) ||
       (protectedActions.has(id) && performance.now() < unlock);
   }
 }

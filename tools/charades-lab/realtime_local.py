@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack, closing, contextmanager, suppress
 from functools import partial
 
+from local_spec import generate
 from provider import Cancelled, LabError, stop_process
 from setup_vision import MODEL, ROOT, RUNTIME, VISION, verify
 
@@ -68,7 +69,9 @@ def local_model():
         except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
             msg = "本机视觉服务启动失败，请运行 python3.13 -B setup_vision.py 核对安装。"
             raise LabError(msg) from None
-        yield partial(_reply, path)
+        model = partial(_reply, path)
+        model.draft = partial(generate, partial(_stream, path))
+        yield model
 
 
 def _payload(text, image, history, phase, iteration):
@@ -147,6 +150,10 @@ def _events(response, turn):
 
 def _reply(path, turn, *, text, audio, image, history, phase, iteration):
     # The local model only sees text and the current PNG. PCM stays with SenseVoice.
+    yield from _stream(path, turn, _payload(text, image, history, phase, iteration))
+
+
+def _stream(path, turn, payload):
     try:
         if turn.cancelled.is_set():
             raise Cancelled()
@@ -165,7 +172,7 @@ def _reply(path, turn, *, text, audio, image, history, phase, iteration):
             conn.request(
                 "POST",
                 "/v1/chat/completions",
-                _payload(text, image, history, phase, iteration),
+                payload,
                 {"Content-Type": "application/json"},
             )
             with conn.getresponse() as response:

@@ -143,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.body(self.action_limit), object_pairs_hook=unique_fields)
             self.server.touched = time.monotonic()
             self.reply(200, self.server.lab.action(payload))
-        except (ValueError, TimeoutError):
+        except (ValueError, TimeoutError, RecursionError):
             self.reply(400, {"error": "请求格式无效。"})
         except LabError as exc:
             self.reply(409, {"error": str(exc)})

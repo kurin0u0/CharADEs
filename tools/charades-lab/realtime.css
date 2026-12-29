@@ -64,3 +64,15 @@
 #rtLive { margin: 6px 0; padding: 7px 12px; background: white; border-left: 3px solid var(--accent); border-radius: 4px }
 #rtCaptionLabel { font-size: .78rem; color: var(--accent) }
 #rtCaption { margin-top: 3px; line-height: 1.45; max-height: 4.35em; overflow: auto; overflow-wrap: anywhere; font-size: 1.04rem }
+
+#rtMode { display: inline-flex; margin: 6px 0 6px 12px; gap: 6px; align-items: center; flex-wrap: wrap }
+#rtLedger { padding: 9px 0; border-top: 1px solid #c4d6cb; margin-top: 5px }
+#rtLedger small { display: block; margin-top: 6px; line-height: 1.45 }
+#rtNotes { max-height: min(18vh, 9rem); overflow-y: auto; margin-bottom: 4px }
+#rtNotes label { display: flex; gap: 8px; align-items: baseline; padding: 5px; line-height: 1.5; overflow-wrap: anywhere }
+#rtLedger input, #rtMode input { accent-color: var(--accent) }
+#rtLedger .rt-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+#rtCount { margin-right: auto }
+#rtPanel #rtOrganize { color: white; background: var(--accent) }
+#rtPanel:has(#rtLedger:not([hidden])) { position: static }
+#heard { white-space: pre-wrap }
