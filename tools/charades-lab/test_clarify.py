@@ -369,6 +369,16 @@ class Intent(unittest.TestCase):
         self.assertNotIn("标题", changed["acceptance"])
         self.assertEqual(changed["question"], "标题" + ASK_LIMIT)
         self.assertEqual(reply, changed["question"])
+        for raw in ("不对，十二个", "不对十二个字符", "最多十二个", "限制为十二个", "十二个字符"):
+            changed, _, _ = clarify(run, ["十个字符", raw], waiting, "app.py", DraftTurn(1))
+            self.assertEqual(changed["behavior"], "任务名称最多十个字符；备注最多十二个字符")
+            self.assertEqual(changed["question"], "标题" + ASK_LIMIT)
+        for notes in (["取消刚才的限制", "算了"], ["改成十二个", "取消刚才的限制", "别改了"]):
+            result, _, _ = clarify(run, notes, CARD, "app.py", DraftTurn(1))
+            self.assertIsNone(result)
+        for original in (None, dict(CARD, non_goals="不改无关功能")):
+            result, _, _ = clarify(run, ["取消字号限制"], original, "app.py", DraftTurn(1))
+            self.assertIsNone(result)
 
     def test_explicitly_remove_only_the_named_constraint(self):
         old = dict(CARD, non_goals="不改布局；不改字号")
@@ -382,6 +392,10 @@ class Intent(unittest.TestCase):
         unclear, _ = self.patch("取消刚才的限制", old, 行为="随意改动", 验收="都改了")
         self.assertTrue(unclear["question"])
         self.assertEqual(unclear["non_goals"], old["non_goals"])
+        for text in ("算了", "不取消了", "保留原限制", "别改了"):
+            kept, reply = self.patch(text, unclear, "咨询")
+            self.assertEqual(kept, old)
+            self.assertIn("保留", reply)
         resolved, _ = self.patch("取消不改布局的限制", unclear, "限制")
         self.assertEqual(resolved["non_goals"], "不改字号")
         self.assertFalse(resolved["question"])
@@ -397,6 +411,23 @@ class Intent(unittest.TestCase):
         card, _, _ = clarify(run, ["改成十二个", "算了", "改成八个"], CARD, "app.py", DraftTurn(2))
         self.assertEqual(card["behavior"], "最多八个字符")
         self.assertEqual(CARD["behavior"], "最多十个字符")
+
+    def test_short_answer_inherits_a_unique_question_subject(self):
+        old = dict(CARD, goal="任务页", behavior="按钮绿色；新增任务后显示剩余数",
+                   acceptance="按钮显示绿色；剩余数加一", question="按钮要放在哪里？")
+        card, _ = self.patch("右下角", old, 行为="按钮置于右下角", 验收="按钮在右下角")
+        self.assertFalse(card["question"])
+        for key in ("behavior", "acceptance"):
+            self.assertIn("绿色", card[key])
+            self.assertIn("右下角", card[key])
+            self.assertIn("剩余数", card[key])
+        more, _ = self.patch("列表下方", old, "补充", 行为="按钮放在列表下方", 验收="按钮位于列表下方")
+        self.assertIn("列表下方", more["behavior"])
+        self.assertFalse(more["question"])
+        both = dict(old, behavior="按钮绿色；次要按钮蓝色")
+        unsure, _ = self.patch("右下角", both, 行为="按钮置于右下角", 验收="按钮在右下角")
+        self.assertTrue(unsure["question"])
+        self.assertEqual(unsure["behavior"], both["behavior"])
 
     def test_schema_and_model_data_boundary(self):
         req = json.loads(dialogue_payload(["短答"], CARD))

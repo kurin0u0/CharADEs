@@ -280,7 +280,33 @@ def revise_clauses(raw, old, delta):
     if not any(re.search(r"[；;。]", old[k].rstrip("。")) for k in fields):
         return None
     ask = dict(old, question="具体要把哪一项改成什么？")
-    if not target or not all(delta[k] for k in fields):
+    if not all(delta[k] for k in fields):
+        return ask
+    if not target and old["question"]:
+        # A short answer can omit the noun the question just introduced.
+        # Require common wording to identify exactly one clause in BOTH
+        # fields. The answer adds detail, it does not replace that clause.
+        question = old["question"]
+        anchors = {
+            question[i:i + 2] for i in range(len(question) - 1)
+            if question[i:i + 2].isalnum()
+            and all(question[i:i + 2] in delta[k] for k in fields)
+        }
+        spec = dict(old, question="")
+        for key in fields:
+            parts = re.split(r"([；;。])", old[key])
+            indices = [i for i, part in enumerate(parts) if any(a in part for a in anchors)]
+            if len(indices) != 1:
+                return dict(old)
+            i = indices[0]
+            extra = delta[key].rstrip("。")
+            if parts[i] in extra:
+                parts[i] = extra
+            elif extra not in parts[i]:
+                parts[i] += "，" + extra
+            spec[key] = "".join(parts)
+        return spec
+    if not target:
         return ask
     spec = dict(old, question="")
     for key in fields:
@@ -323,6 +349,8 @@ def resolve(content, turns, previous, scope):
     if revoke:
         # A constraint may be removed only by naming one whole clause.
         # Never delegate permission changes to the model.
+        if old["non_goals"] in ("", DEFAULT):
+            return None, "当前没有单独的保留项可取消，方案不变。"
         parts = old["non_goals"].split("；")
         name = revoke[1]
         if not name or name == DEFAULT or parts.count(name) != 1:
@@ -342,6 +370,9 @@ def resolve(content, turns, previous, scope):
             _card(kept, scope)
             return kept, previous_ask or "已更新草稿中的保留项，请核对。"
     elif old["question"] == ASK_CONSTRAINT:
+        if WITHDRAW.fullmatch(raw) or re.fullmatch(r"不取消了?|不撤销了?|保留原限制|保留原样", raw):
+            ask = "" if all(old[k] for k in FIELDS[:4]) else "具体要改成什么样？"
+            return dict(old, question=ask, scope=scope), ask or "保留原有限制，方案不变。"
         return dict(old), ASK_CONSTRAINT
     question, queue = split_limits(old["question"])
     missing_limit = (
@@ -439,6 +470,13 @@ def resolve(content, turns, previous, scope):
         and not ask
     ):
         ask = "改完后，怎样验证这个效果？"
+    if (previous and not corrected and kind == "补充" and old["question"]
+            and re.search("哪里|什么位置|哪边|哪儿", old["question"])
+            and re.fullmatch(r"(?:就)?(?:放在?)?\w{0,12}(?:角|边|侧|方|面|顶部|底部|中间|中央)", raw)
+            and not re.match("再|另外|同时|还有|顺便", raw)):
+        focused = revise_clauses(raw, old, delta)
+        if focused and not focused["question"]:
+            spec, ask = focused, ""
     if (previous and not corrected and not addition and not ask
             and kind in ("订正", "修改") and old["behavior"] and delta["behavior"]):
         revision = revise_clauses(raw, old, delta)
@@ -485,25 +523,24 @@ def clarify(stream, turns, previous, scope, turn):
         # just given. Never carry this inference into a later request.
         question = context["question"] if context else ""
         raw = text.strip().rstrip("。")
-        if (last_limit and UPPER.fullmatch(raw)
-                and re.match(r"(?:不对[，, ]*)?(?:改为|改成|换成|调整为)", raw)):
+        if last_limit and UPPER.fullmatch(raw):
             # The next question has not been shown yet. Replay the field
             # and its pending queue, not the answer, for this correction.
             question = last_limit
             context = dict(context, question=question)
         spec, answer = resolve(content, [raw], context, scope)
         last_limit = ""
-        if spec is not None:
+        if updated and WITHDRAW.fullmatch(raw):
+            # Withdrawal takes precedence over every outstanding question.
+            updated = None
+            answer = "本批修改已撤回，当前方案不变。"
+        elif spec is not None:
             first, _ = split_limits(question)
             if first.endswith(ASK_LIMIT) and UPPER.fullmatch(raw) and spec["question"] != question:
                 last_limit = question
             elif (change := FIELD_CHANGE.fullmatch(raw)) and UPPER.fullmatch(change["edit"]) and not spec["question"]:
                 last_limit = change["name"] + ASK_LIMIT
             updated = spec
-        elif updated and WITHDRAW.fullmatch(raw):
-            # Withdraw only the uncommitted updates in this atomic batch.
-            updated = None
-            answer = "本批修改已撤回，当前方案不变。"
         elif updated:
             answer = updated["question"] or "本批草稿已更新。" + updated["behavior"][:80] + "。请核对。"
         if usage is not None and turn.usage is not None:
