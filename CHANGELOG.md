@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-30 · 语音与视频规划 · Astra
+
+- 新增[下一步建议](docs/02-design/backend/voice-video-plan-astra.md)与[合成预览、语音决策对照](docs/02-design/backend/voice-video-observations-astra.md)，区分只读实验与后续增量 Spec 的验收边界（#71，M2–M3 规划）
+
 ## 2026-12-30 · 持续中文口述 · Astra
 
 - 新增[长句、无文件对话和局部补答契约](docs/adr/0023-continuous-mandarin-astra.md)及 A7–A9 验收（#67，节点 `mandarin-asr`）

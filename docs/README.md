@@ -14,6 +14,10 @@
 
 没有链接的文件夹还没建，写第一份文档时再建。
 
+## M2–M3 产品规划建议
+
+[从口述到看懂预览操作](02-design/backend/voice-video-plan-astra.md) · [本机语音与画面对照](02-design/backend/voice-video-observations-astra.md) · [M2 原计划](02-design/backend/m2-plan-astra.md)
+
 ## #55 本机中文口述与上下文理解
 
 [Spec](mandarin-asr/spec-astra.md) · [AC](mandarin-asr/ac-astra.md) · [TDD](mandarin-asr/tdd-astra.md) · [HLD](mandarin-asr/hld-astra.md) · [LLD](mandarin-asr/lld-astra.md) · [API 影响](mandarin-asr/api-astra.md) · [ADR 0019](adr/0019-local-speech-context-astra.md) · [ADR 0020](adr/0020-local-acoustic-relisten-astra.md) · [ADR 0021](adr/0021-local-asr-preference-astra.md) · [ADR 0022](adr/0022-asr-check-astra.md) · [ADR 0023](adr/0023-continuous-mandarin-astra.md) · [独立复听评测](mandarin-asr/acoustic-evaluation-astra.md) · [长句与补答验证](mandarin-asr/continuity-results-astra.md) · [交付计划](05-delivery/mandarin-asr-astra.md) · [合成配对结果](mandarin-asr/evaluation-astra.md)
