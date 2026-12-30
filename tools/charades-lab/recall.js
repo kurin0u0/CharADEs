@@ -4,10 +4,10 @@
 // even when video callbacks stall, and clear on any interruption or scope change.
 function createRecall() {
   const windowMs = 3000, maxGap = 250;
-  let clock, lastAt, base, pending, active, saved, priorAt;
+  let clock, lastAt, base, pending, active, saved, recentAt;
 
   function clear() {
-    clock = lastAt = priorAt = -Infinity;
+    clock = lastAt = recentAt = -Infinity;
     base = pending = active = saved = null;
   }
   clear();
@@ -15,6 +15,7 @@ function createRecall() {
   function expire(at) {
     if (!Number.isFinite(at) || at < clock) return clear();
     clock = at;
+    if (at - recentAt > windowMs) recentAt = -Infinity;
     if (base && at - base.at > windowMs) base = pending = active = null;
     if (saved && at - saved.at > windowMs) saved = null;
   }
@@ -96,7 +97,9 @@ function createRecall() {
     if (!Number.isFinite(at) || at < clock || !Number.isInteger(width) ||
         !Number.isInteger(height) || width < 1 || height < 1 || Math.max(width,height) > 480 ||
         !(data instanceof Uint8ClampedArray) || data.length !== width * height * 4) return clear();
-    if (at - lastAt > maxGap || (base && (width !== base.width || height !== base.height))) clear();
+    if (base && (width !== base.width || height !== base.height)) clear();
+    // A gap invalidates every image, but cannot make a second event unique.
+    if (at - lastAt > maxGap) base = pending = active = saved = null;
     if (at === lastAt) return;
     expire(at);
     lastAt = at;
@@ -111,7 +114,6 @@ function createRecall() {
       base = frame;
     } else if (kind === "restored") {
       if (active) {
-        priorAt = saved?.at ?? -Infinity;
         saved = active;
       } else if (pending) saved = null; // A later, unreadable flash supersedes the old one.
       base = frame;
@@ -123,13 +125,16 @@ function createRecall() {
       if (!active) base = frame;
       else active.kind = "multiple";
     } else {
-      if (active && (active.kind !== kind || !sameInk(active.frame.data,data))) {
-        active.kind = "multiple";
+      const matches = pending && pending.kind === kind && sameInk(pending.frame.data,data);
+      // Preserve overlapping labels and replacements even before the first
+      // stable pair. A single mixed sample must not certify either text.
+      const mixed = kind === "multiple" || (pending && (pending.mixed || !matches));
+      if (matches && !active) active = {...pending, priorAt:recentAt};
+      if (active) {
+        if (mixed) active.kind = "multiple";
+        recentAt = at;
       }
-      if (pending && pending.kind === kind && sameInk(pending.frame.data,data)) {
-        if (!active) active = pending;
-      }
-      pending = {kind, frame, at};
+      pending = {kind, frame, at, mixed};
     }
   }
 
@@ -139,7 +144,7 @@ function createRecall() {
     expire(at);
     let kind = "none", frame = null;
     if (saved) {
-      if (active || saved.kind === "multiple" || at - priorAt <= windowMs) kind = "multiple";
+      if (active || saved.kind === "multiple" || at - saved.priorAt <= windowMs) kind = "multiple";
       else if (!pending) ({kind, frame} = saved);
     }
     clear();

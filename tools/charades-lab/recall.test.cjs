@@ -26,7 +26,10 @@ function sample(at, draw = () => {}, width = 200, height = 120) {
 const one = label => label(15, 44);
 const other = label => label(15, 44, "EEOOR");
 const empty = {kind:"none", frame:null};
-const ambiguous = {kind:"multiple", frame:null};
+function ambiguous(result) {
+  assert.equal(result.kind, "multiple");
+  assert.equal(result.frame, null);
+}
 
 function replay(...draws) {
   const recall = createRecall();
@@ -60,16 +63,16 @@ test("blank, solid motion, cursor, one sample and still-visible text do not qual
 
 test("separate events, replacement and multiple regions never return pixels", () => {
   assert.deepEqual(replay(undefined, one, one, undefined, other, undefined).take(600), empty);
-  assert.deepEqual(replay(undefined, one, one, other, undefined).take(500), ambiguous);
+  ambiguous(replay(undefined, one, one, other, undefined).take(500));
   const separate = [one,one,undefined,other,other];
   const split = label => { one(label); label(108,44); };
   const stacked = label => { one(label); label(15,90); };
   const stroke = (label, box) => { one(label); box(18,46,2,1); };
   for (const sequence of [separate, [one,one,other,other], [one,one,stroke,stroke],
       [split,split], [stacked,stacked]]) {
-    assert.deepEqual(replay(undefined, ...sequence, undefined).take(800), ambiguous);
+    ambiguous(replay(undefined, ...sequence, undefined).take(800));
   }
-  assert.deepEqual(replay(one, stacked, stacked, one).take(400), ambiguous);
+  ambiguous(replay(one, stacked, stacked, one).take(400));
 });
 
 test("expire without callbacks and roll older events out of the three-second window", () => {
@@ -80,7 +83,32 @@ test("expire without callbacks and roll older events out of the three-second win
   recall.expire(3101);
   assert.deepEqual(recall.take(3101), empty);
   const twice = replay(undefined, one, one, undefined, other, other, undefined);
-  assert.equal(twice.take(3101).frame.at, 400);
+  assert.equal(twice.take(3201).frame.at, 400);
+});
+
+test("losing the first image must not hide another recent event", () => {
+  const cursor = (_,box) => box(15,20,2,18);
+  for (const interruption of [cursor,one]) {
+    const r = replay(undefined, one, one, undefined, interruption, undefined, other, other, undefined);
+    ambiguous(r.take(900));
+  }
+  const gap = replay(undefined, one, one, undefined);
+  for (const [i,draw] of [undefined,other,other,undefined].entries()) gap.push(sample(800+i*100,draw));
+  ambiguous(gap.take(1200));
+});
+
+test("ambiguity lasts three seconds after the last supporting sample", () => {
+  const pair = () => replay(undefined, ...Array(19).fill(one), undefined, other, other, undefined);
+  ambiguous(pair().take(3101));
+  ambiguous(pair().take(4900));
+  assert.equal(pair().take(4901).kind, "middle");
+});
+
+test("a brief overlap cannot be overwritten by the remaining label", () => {
+  const upper = label => label(15,10);
+  const lower = label => label(15,90);
+  const both = label => { upper(label); lower(label); };
+  ambiguous(replay(undefined,upper,both,lower,lower,undefined).take(600));
 });
 
 test("duplicate timestamp and missing samples cannot fake stability", () => {
