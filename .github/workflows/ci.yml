@@ -72,6 +72,7 @@ jobs:
       - name: Check project approval, model boundaries and isolated Git changes
         working-directory: tools/charades-lab
         run: |
+          python -B -m unittest -v test_preview_recall
           python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech test_project_preview test_project_iterations
           python -B -m unittest -v test_visual test_visual_model test_spoken test_dialogue_spec test_realtime test_realtime_local test_realtime_openai test_voice_session test_stream_asr test_local_spec test_clarify test_mandarin_context test_acoustic test_acoustic_segments test_spoken_quantity test_spoken_followup test_acoustic_probe test_setup_acoustic test_hands_free test_locator
 
@@ -85,6 +86,8 @@ jobs:
         working-directory: tools/charades-lab
         run: |
           npm ci --prefix vite --ignore-scripts --no-fund --no-audit
+          node --test recall.test.cjs
+          NODE_PATH="$PWD/vite/node_modules" node recall_check.cjs
           python -B -m unittest -v test_stack_start test_stack_discovery
           NODE_PATH="$PWD/vite/node_modules" node visual_check.cjs
           python -B -m unittest -v test_vite_process test_vite_flow test_project_stack test_stack_flow test_joint_edit test_dialogue test_realtime_rollback

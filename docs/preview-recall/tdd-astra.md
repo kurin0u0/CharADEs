@@ -10,3 +10,17 @@
 ## 生命周期回归
 
 独立假时钟测 3 秒边界、静帧无下一次回调、越序、丢帧、尺寸突变、事件替换和释放。模拟媒体测授权失败、未 restrict、同 iframe 切版再回滚、异步开通和模型迟到、切后台、失联、撤权、打断、停止后重开。用合成指令和假模型验证画面或回答不能进入操作链。真实模型另跑，CI 不拉权重。
+
+## #76 复跑
+
+在 `tools/charades-lab` 按[工具说明](../../tools/charades-lab/README.md)准备 Chrome、Vite 依赖。以下前三步进入 CI。最后一步需要已校验的本机视觉模型与项目 Python 3.13 环境。测试不访问用户项目或设备。
+
+```sh
+export NODE_PATH="$PWD/vite/node_modules"
+node --test recall.test.cjs
+node recall_check.cjs
+python3 -B -m unittest test_preview_recall
+python3.13 -EBs recall_probe.py
+```
+
+[回放](../../tools/charades-lab/recall_check.cjs)按逻辑时钟合成帧。真实模型路径通过内存管道单独提供句尾、候选和已知时刻图给[评分器](../../tools/charades-lab/recall_probe.py)。评分器不向选择器回传标签，不把场景数据加入模型问题。首尾比较不额外调用模型。

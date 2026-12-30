@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 找回已经消失的红字（Astra）
+
+[合成回放](docs/preview-recall/r1-results-astra.md)里，句尾图在 12 对中一对也没答对，按口述时刻选取过程帧后 12 对都读对了。8 个反例都拒答或追问。仅离线，尚未接入真人共享。
+
 ## 2026-12-30 · 预览里一闪而过的提示（Astra）
 
 [只读回看契约](docs/preview-recall/spec-astra.md)确定如何验证「刚才那个」，[中文口述对照](docs/mandarin-asr/neutral-differences-astra.md)固定哪些差异不该要求重说。本单只写设计，原入口不变。
