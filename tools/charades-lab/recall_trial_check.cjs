@@ -149,6 +149,7 @@ async function check(page, url, stop) {
   }
   await stop();
   await field("message").filter({hasText:"Recall.command"}).waitFor();
+  assert(await field("trialGuide").isHidden());
   assert.equal(await field("live").count(),0);
   assert.equal(await page.locator("button:visible").count(),0);
   assert.deepEqual(problems,[]);

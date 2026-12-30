@@ -176,7 +176,7 @@ def instance(directory):
             elif result == b"O":
                 print("已请 Google Chrome 重新打开本次试用。")
             elif result == b"E":
-                raise LabError("重开失败，请检查原启动窗口并重试。") from None
+                raise LabError("未能重开预览。请再双击一次，若仍失败，在原窗口按 Ctrl+C 后再启动。") from None
             else:
                 print("已有窗口正在准备或退出，请看原窗口，必要时稍后再双击。")
             yield None
@@ -197,10 +197,12 @@ def reopen(server):
         with server.room.lock:
             if server.room.sid:
                 return b"A"
-        ready(server)
         try:
+            ready(server)
             chrome(server)
-        except LabError:
+        except (LabError, OSError, ValueError, http.client.HTTPException):
+            # A failed probe must not tear down the original instance. The
+            # service loop independently checks process liveness and expiry.
             return b"E"
         server.touched = time.monotonic()
         return b"O"

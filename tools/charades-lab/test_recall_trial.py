@@ -120,6 +120,19 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue(trial.expired(server, 3604))
         self.assertTrue(trial.expired(server, 4805))
 
+    def test_failed_warm_check_can_be_retried_without_renewing_idle_time(self):
+        server = Mock(touched=4.0)
+        server.lab.activation = threading.Lock()
+        server.room.lock, server.room.sid = threading.Lock(), None
+        errors = (LabError("preview"), TimeoutError(), http.client.BadStatusLine("invalid"))
+        with patch.object(trial, "ready", side_effect=[*errors, None]), patch.object(trial, "chrome") as launch:
+            for _ in errors:
+                self.assertEqual(trial.reopen(server), b"E")
+                self.assertEqual(server.touched, 4.0)
+            launch.assert_not_called()
+            self.assertEqual(trial.reopen(server), b"O")
+            launch.assert_called_once_with(server)
+
     def test_no_chrome_when_preview_fails(self):
         with patch.object(trial.Vite, "prepare", side_effect=LabError("prepare")), \
              patch.object(trial.Vite, "close") as close, patch.object(trial, "chrome") as launch:

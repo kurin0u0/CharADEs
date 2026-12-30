@@ -267,7 +267,7 @@ function showLive(s) {
   const mounted = {revision:s.revision, iteration:s.iteration, branch:s.branch, address, loads:0};
   mounts.set(frame, mounted);
   if (s.recall_trial) setTimeout(() => {
-    if (!frame.isConnected || mounted.ready) return;
+    if (!frame.isConnected || (mounted.ready && mounted.loads === 1)) return;
     mounted.overdue = true;
     renderVoiceControls();
   }, 5000);
@@ -397,6 +397,7 @@ function sampleMounted(event) {
 
 function renderTrial(s) {
   const lost = offline || !liveAddress(s);
+  $("trialGuide").hidden = lost;
   $("refresh").hidden = true;
   $("notice").hidden = !lost;
   $("message").textContent = lost ? "试用已断开。请重新双击原来的启动脚本（Recall.command 或它的桌面快捷方式），在 Google Chrome 的新标签页继续。" : "";
@@ -525,7 +526,6 @@ function accept(next) {
       for (const child of $("workspace").children) child.hidden = child !== $("outcome");
       $("outcome").setAttribute("aria-label", "只读回看样例");
       $("title").textContent = "刚才那个";
-      $("trialGuide").hidden = false;
       document.querySelector("footer").replaceChildren(
         entry("span", "回看只显示回答，不改项目。"),
         entry("span", "空闲 60 分钟自动关闭。再双击 Recall.command 即可重开。"));
