@@ -12,6 +12,7 @@
   <script defer src="/recorder.js"></script>
   <script defer src="/visual.js"></script>
   <script defer src="/dialogue_audio.js"></script>
+  <script defer src="/recall.js"></script>
   <script defer src="/dialogue_frame.js"></script>
   <script defer src="/dialogue.js"></script>
   <script defer src="/spoken_progress.js"></script>
@@ -117,6 +118,14 @@
         <div id="rtCaption" dir="auto"></div>
       </div>
       <p id="rtConsent"></p>
+      <div id="rtRecallBox" hidden>
+        <div>
+          <strong>刚才闪过什么？</strong>
+          <p id="rtRecallConsent">仅共享当前标签内的预览和麦克风，最多 5 分钟。请避开私密内容。起声前 3 秒内自动寻找闪过的单行红字，每句至多一张图留给本机识别，用完清除。只显示回答，不执行操作。</p>
+        </div>
+        <button id="rtRecall" aria-describedby="rtRecallConsent" hidden>开麦并共享预览 · 只读回看</button>
+        <button id="rtRemount" hidden>重载预览后再授权</button>
+      </div>
       <div id="rtProgress" hidden>
         <label id="rtReading" hidden><input type="checkbox" id="rtRead" autocomplete="off" checked> 朗读回答</label>
         <label id="rtSpeakerMode"><input type="checkbox" id="rtSpeaker" autocomplete="off"> 外放保护 · 读回答时暂停收音</label>

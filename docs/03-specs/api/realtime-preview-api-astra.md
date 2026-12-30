@@ -27,3 +27,7 @@
 turn 使用 application/octet-stream，单个 X-Lab-Session 以及十进制 X-Lab-Turn、X-Lab-Revision、X-Lab-Width 和 X-Lab-Height。先非空偶数字节的 PCM，后 width × height × 3 字节 RGB。没有可见帧时宽高均为 0。控制台取帧长边最多 480，服务端硬上限 640。模型仅接收本机重编码的 PNG。响应为 application/x-ndjson，依次呈现 heard、phase 和 iteration，然后是 control 或若干 delta，模型答复以 done 和 tokens 结束。空识别只返回 control=unclear。error 或缺少最终回执时不得重放。模型返回的文字只写入文本节点，无法产生控制事件。
 
 /action 增加 note 和 undo，均仅在稳定 PREVIEW_ALIGN 可用。note 只附 text（1–500 个可打印字符），进入 TRANSCRIBED 后由用户核对并发起草稿。undo 仅在快照可用时出现，不接收路径或文件内容。已有 stop 的版本门控不变。接口适配依据 [Realtime 事件](https://developers.openai.com/api/docs/guides/realtime-conversations)；仅 openai 模式会建立外部 WSS。
+
+## 本机只读试验
+
+[回看扩展](preview-recall-api-astra.md)需单独开通，替代这一会话的单帧语义和历史，不与原审批、字幕和记录共用。

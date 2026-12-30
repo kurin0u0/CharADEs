@@ -42,14 +42,30 @@ function createRecall() {
   function inspect({data, width, height}) {
     const old = base.data;
     const rows = new Uint16Array(height);
+    const changedRows = new Uint8Array(height);
     let changed = 0;
     for (let i = 0; i < data.length; i += 4) {
       if (Math.abs(old[i] - data[i]) > 36 || Math.abs(old[i+1] - data[i+1]) > 36 ||
-          Math.abs(old[i+2] - data[i+2]) > 36) changed++;
+          Math.abs(old[i+2] - data[i+2]) > 36) {
+        changed++;
+        changedRows[Math.floor(i / (4 * width))] = 1;
+      }
       if (red(data,i)) rows[Math.floor(i / (4 * width))]++;
     }
     if (changed > width * height / 8) return "reset";
     if (changed <= 3) return "restored";
+    // A few pixels of the input field may change with the warning. Require
+    // the entire warning band to return to baseline, with no residual red.
+    if (active && active.kind !== "multiple" && changed <= width * height / 50 && !rows.some(Boolean)) {
+      const prior = active.frame.data;
+      let top = height, bottom = -1;
+      for (let i=0; i<prior.length; i+=4) {
+        if (!red(prior,i)) continue;
+        bottom = Math.floor(i / (4 * width));
+        top = Math.min(top,bottom);
+      }
+      if (bottom >= top && !changedRows.subarray(top,bottom+1).some(Boolean)) return "restored";
+    }
 
     let lines = 0, region = null;
     for (const {start:y, end:b} of bands(rows, 1)) {

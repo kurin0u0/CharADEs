@@ -51,7 +51,27 @@ const visual = setupVisual({
   },
   send: crop => write("visual", crop),
 });
-const realtime = setupRealtime({token, request, render:renderVoiceControls, write, poll});
+// Only a freshly mounted preview can establish which revision is on screen.
+// A hot update or undo can reuse both the URL and the iteration number.
+const mounts = new WeakMap();
+function recallMount(frame, s) {
+  const mounted = mounts.get(frame);
+  return mounted?.loads === 1 && mounted.revision === s.revision &&
+    mounted.iteration === s.iteration && mounted.branch === s.branch &&
+    frame.src === s.dev_url && mounted.address === frame.src;
+}
+function canOpenRecall() {
+  return previewReady(state) && performance.now() >= unlock && !replacing &&
+    !realtime.active && !visual.active && !dialogue.active && !pendingMic && !recorder;
+}
+function remount() {
+  if (!canOpenRecall()) return;
+  $("live")?.remove();
+  showLive(state);
+  renderVoiceControls();
+}
+const realtime = setupRealtime({token, request, render:renderVoiceControls, write, poll,
+  recallMount, canOpenRecall, remount});
 const dialogue = setupDialogue({
   request, render,
   acceptTurn(next) {
@@ -244,6 +264,12 @@ function showLive(s) {
   frame.setAttribute("sandbox", "allow-scripts allow-same-origin" + (s.stack ? " allow-forms" : ""));
   frame.referrerPolicy = "no-referrer";
   frame.allow = $("site").allow;
+  const mounted = {revision:s.revision, iteration:s.iteration, branch:s.branch, address, loads:0};
+  mounts.set(frame, mounted);
+  frame.addEventListener("load", () => {
+    mounted.loads++;
+    if (frame.isConnected && state) renderVoiceControls();
+  });
   frame.src = address;
   $("stage").append(frame);
 }

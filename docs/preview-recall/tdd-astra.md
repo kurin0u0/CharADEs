@@ -24,3 +24,7 @@ python3.13 -EBs recall_probe.py
 ```
 
 [回放](../../tools/charades-lab/recall_check.cjs)按逻辑时钟合成帧。真实模型路径通过内存管道单独提供句尾、候选和已知时刻图给[评分器](../../tools/charades-lab/recall_probe.py)。评分器不向选择器回传标签，不把场景数据加入模型问题。首尾比较不额外调用模型。
+
+## #80 试用
+
+[单元测试、集成与本人步骤](trial-astra.md)。保留中间缺少空白基准帧的失败记录。

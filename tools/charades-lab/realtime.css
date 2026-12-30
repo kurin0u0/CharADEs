@@ -38,6 +38,14 @@
   .rt-body { height: 100px }
 }
 #rtPanel #rtMic { color: white; background: var(--accent); border-color: var(--accent) }
+#rtRecallBox {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 12px;
+  padding: 12px 14px; border: 1px solid #b9d5c7; background: white; border-radius: 8px;
+}
+#rtRecallBox > div { flex: 1 1 310px }
+#rtRecallBox p { margin: 3px 0 0; line-height: 1.6; color: #415f54 }
+#rtPanel #rtRecall { color: #fff; background: var(--accent); border-color: var(--accent) }
+#rtPanel[data-recall] #rtDevices { display: none }
 #rtProgress {
   margin-top: 10px; padding-top: 9px; border-top: 1px solid #c6d6ce;
   display: flex; flex-wrap: wrap; gap: 5px 13px; align-items: center;
