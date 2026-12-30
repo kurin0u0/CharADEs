@@ -92,3 +92,7 @@ A1 原始 CER 与删除数始终用上轮 `norm`，完整保留字形差异。�
 ### #69 回归入口
 
 在 `tools/charades-lab` 运行 `python3 -B -m unittest test_acoustic_segments test_acoustic test_spoken_quantity test_spoken_followup test_voice_session test_hands_free`。本机已准备 Chrome 和 vite 依赖时运行 `NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs`。前者不需要模型，后者验证真实 HTTP 与模拟输入。模型试验方法见[独立长句结果](continuity-results-astra.md)。
+
+## 第四轮保护范围
+
+见[自然停顿与真实分歧](neutral-differences-astra.md)。仅影响已授权本机普通口述的冲突判断，不改变协议。

@@ -14,6 +14,10 @@
 
 没有链接的文件夹还没建，写第一份文档时再建。
 
+## #73 刚才那条提示
+
+[规格与验收](preview-recall/spec-astra.md) · [ADR 0024](adr/0024-preview-recall-astra.md) · [交付](05-delivery/preview-recall-astra.md) · [#55 口述回归](mandarin-asr/neutral-differences-astra.md)
+
 ## M2–M3 产品规划建议
 
 [从口述到看懂预览操作](02-design/backend/voice-video-plan-astra.md) · [本机语音与画面对照](02-design/backend/voice-video-observations-astra.md) · [M2 原计划](02-design/backend/m2-plan-astra.md)
