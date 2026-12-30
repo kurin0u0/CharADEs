@@ -198,6 +198,8 @@ flowchart TB
 
 首个实例为 [M2.1 需求 #48](https://github.com/kurin0u0/CharADEs/issues/48) 的[预览与提交反馈 Spec](../completion-feedback/spec-astra.md)和[本机交付安排](../05-delivery/completion-feedback-astra.md)。沿用当前本地优先边界，不将 CI 通过视为真人验收。
 
+在 macOS 交付本机试用时，提供可重复启动的脚本和 Terminal 命令，核实 Google Chrome 能打开就绪的页面。服务过期后用户可自行重开，媒体授权不继承。记录启动验收和本人试用各自的结果。见[试用交接](../05-delivery/iteration-playbook-astra.md)及[回看入口契约](../preview-recall/spec-astra.md)。
+
 ## 9. 待决策
 
 1. **先接哪个引擎？** 第 1 轮建议只打通一个：Claude Code CLI 或 Codex CLI，看手头哪个订阅额度更顺手。

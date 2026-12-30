@@ -9,3 +9,7 @@
 ## #80 HTTP
 
 [只读回看接口](../03-specs/api/preview-recall-api-astra.md)已接入。不会升级已有授权。客户端独立处理只读回复。
+
+## #82 试用范围
+
+`Recall.command` 无参数，退出码零表示正常结束或已处理重复启动，非零表示启动失败。内部单实例通知只支持请求重开，不接受 URL、路径、命令或媒体。现有项目模式 API 不变。试用收窄为[回看子集](../03-specs/api/preview-recall-api-astra.md)。
