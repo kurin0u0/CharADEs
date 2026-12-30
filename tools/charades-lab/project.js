@@ -56,7 +56,7 @@ const visual = setupVisual({
 const mounts = new WeakMap();
 function recallMount(frame, s) {
   const mounted = mounts.get(frame);
-  return mounted?.loads === 1 && mounted.revision === s.revision &&
+  return mounted?.loads === 1 && (!s.recall_trial || mounted.ready) && mounted.revision === s.revision &&
     mounted.iteration === s.iteration && mounted.branch === s.branch &&
     frame.src === s.dev_url && mounted.address === frame.src;
 }
@@ -242,7 +242,7 @@ function showLive(s) {
   const current = $("live");
   $("stage").hidden = !address || offline;
   $("runtime").hidden = false;
-  $("narrow").hidden = !address;
+  $("narrow").hidden = s.recall_trial || !address;
   $("entry").textContent = s.stack ? "React / Vite + API" : "React / Vite";
   const status = offline ? "状态未知" : s.dev_pending ? "正在停止" :
     address ? "运行中 · HMR" : s.dev_url ? "地址无效" : "已停止";
@@ -266,6 +266,11 @@ function showLive(s) {
   frame.allow = $("site").allow;
   const mounted = {revision:s.revision, iteration:s.iteration, branch:s.branch, address, loads:0};
   mounts.set(frame, mounted);
+  if (s.recall_trial) setTimeout(() => {
+    if (!frame.isConnected || (mounted.ready && mounted.loads === 1)) return;
+    mounted.overdue = true;
+    renderVoiceControls();
+  }, 5000);
   frame.addEventListener("load", () => {
     mounted.loads++;
     if (frame.isConnected && state) renderVoiceControls();
@@ -381,8 +386,32 @@ function renderDiscovery(s) {
   });
 }
 
+function sampleMounted(event) {
+  const frame = $("live");
+  if (event.data !== "charades:sample-mounted" || !state?.recall_trial || !mounts.has(frame) ||
+      event.source !== frame.contentWindow || frame.src !== liveAddress(state) ||
+      event.origin !== new URL(frame.src).origin) return;
+  mounts.get(frame).ready = true;
+  renderVoiceControls();
+}
+
+function renderTrial(s) {
+  const lost = offline || !liveAddress(s);
+  $("trialGuide").hidden = lost;
+  $("refresh").hidden = true;
+  $("notice").hidden = !lost;
+  $("message").textContent = lost ? "试用已断开。请重新双击原来的启动脚本（Recall.command 或它的桌面快捷方式），在 Google Chrome 的新标签页继续。" : "";
+  $("workspace").hidden = lost;
+  $("outcome").hidden = lost;
+  $("iteration").textContent = "第 1 版";
+  if (lost) $("live")?.remove();
+  else showLive(s);
+  renderVoiceControls();
+}
+
 function render() {
   const s = state;
+  if (s?.recall_trial) return renderTrial(s);
   $("notice").hidden = !(s?.error || warning);
   $("message").textContent = warning || s?.error || "";
   $("refresh").hidden = !offline || !!receipt;
@@ -455,6 +484,18 @@ function renderVoiceControls() {
   const allowed = id => s.actions.includes(id);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
   realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
+  if (s.recall_trial) {
+    $("rtPanel").hidden = offline || !liveAddress(s);
+    const mounted = mounts.get($("live"));
+    const ready = recallMount($("live"), s);
+    const waiting = !ready && !mounted?.overdue && !(mounted?.loads > 1);
+    $("runtime").textContent = ready ? "样例运行中" : waiting ? "正在加载样例…" : "样例未加载";
+    $("runtime").classList.toggle("running", !!ready);
+    $("limits").textContent = ready ? "每次只试一个提示。等几秒再换另一个。" :
+      waiting ? "看到两个按钮后即可开始。" : "请重载预览。若仍然空白，请在原启动窗口按 Ctrl+C，再双击 Recall.command。";
+    if (waiting) $("rtRemount").hidden = true;
+    return;
+  }
   showDelivery(s);
   $("speech").hidden = dialogue.active || (realtime.active && s.phase !== "TRANSCRIBED" && !(s.stream_notes && s.transcript));
   visual.sync(s, busy || offline || replacing || realtime.active, performance.now() < unlock);
@@ -475,6 +516,20 @@ function accept(next) {
       (next.commit && next.phase !== "COMMITTED")) throw new Error("无法核对当前版本。");
   const newCandidate = next.phase === "AWAITING_RUN" && state?.revision !== next.revision;
   if (!state) {
+    if (next.recall_trial) {
+      document.body.classList.add("recall-trial");
+      window.addEventListener("message", sampleMounted);
+      document.title = "刚才那个 · CharADEs";
+      document.querySelector(".edition").textContent = "只读回看";
+      document.querySelector(".local").textContent = "本机试用";
+      document.querySelector(".path").hidden = true;
+      for (const child of $("workspace").children) child.hidden = child !== $("outcome");
+      $("outcome").setAttribute("aria-label", "只读回看样例");
+      $("title").textContent = "刚才那个";
+      document.querySelector("footer").replaceChildren(
+        entry("span", "回看只显示回答，不改项目。"),
+        entry("span", "空闲 60 分钟自动关闭。再双击 Recall.command 即可重开。"));
+    }
     if (next.vite) {
       $("vite").hidden = false;
       $("app").textContent = next.vite === "." ? "仓库根目录" : next.vite;
@@ -611,6 +666,7 @@ $("receiptCheck").onclick = async () => {
 };
 
 async function write(action, extra = {}, voice = null) {
+  if (state?.recall_trial) return false;
   if (busy || offline || receipt || !state || (replacing && action !== "select")) return false;
   if (voice && (document.hidden || voice.revision !== state.revision || !state.hands_free)) return false;
   const permission = action === "visual" ? "draft" : action;

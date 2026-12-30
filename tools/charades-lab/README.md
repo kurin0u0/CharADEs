@@ -1,5 +1,21 @@
 # CharADEs 本地执行实验
 
+## 随时重开「刚才那个」
+
+在 Finder 双击 [Recall.command](Recall.command)，或在本目录运行 `open ./Recall.command`。保留打开的 Terminal 窗口，Google Chrome 会显示「触发超长」和「触发重名」。这是固定的只读样例，不需要选择仓库或登录编码工具。第一次打开时不会启动麦克风或共享。
+
+空闲 60 分钟后本次服务退出。过一小时、第二天或重启 Mac 后都能再次双击同一文件，每次用新打开的标签页。需要提前退出，在启动窗口按 Ctrl+C。请保留仓库和依赖，可在桌面放一个指向脚本的快捷方式。[授权、试用和排错](../../docs/preview-recall/trial-astra.md)。
+
+**第一次安装**需要 Apple Silicon Mac、Google Chrome、Python 3.13 和 Node.js 24 或更高版本。Node 应位于系统路径、`/opt/homebrew/bin` 或 `/usr/local/bin`。首次安装联网下载，已有环境可跳过。以下命令在本目录运行，`npm ci` 会重建 `vite/node_modules`。
+
+```sh
+python3.13 -B setup_speech.py
+python3.13 -B setup_vision.py
+npm ci --prefix vite --ignore-scripts --no-fund --no-audit
+```
+
+脚本只使用已安装的本机模型，不下载依赖、不接收参数、不调用付费 API。若依赖缺失，按 Terminal 提示检查对应步骤。
+
 ## 边说边看本机字幕
 
 先完成下方本机 SenseVoice 和 Qwen3-VL 的安装。在本目录运行 `python3.13 -B setup_captions.py` 安装校验过的 Zipformer 权重。启动项目时在 `--realtime local` 后加 `--stream-notes`。需要联网下载一次，推理只用本机。普通模式不需要安装字幕模型。

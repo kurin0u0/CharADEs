@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 双击脚本重开「刚才那个」（Astra）
+
+macOS 在 Finder 双击 [Recall.command](tools/charades-lab/Recall.command)，或从仓库根目录执行 `open ./tools/charades-lab/Recall.command`，即可用 Google Chrome 试两个短提示。空闲一小时后再次双击即可。开麦和共享需要本人另行授权。[安装与试用](docs/preview-recall/trial-astra.md)。
+
 ## 2026-12-30 · 过期后怎样重新打开「刚才那个」（Astra）
 
 已在[试用契约](docs/preview-recall/spec-astra.md)里约定固定脚本、Google Chrome、重复双击和空闲退出后的重开行为。实现另单交付，真人验收仍待本人授权。

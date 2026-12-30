@@ -97,6 +97,8 @@ jobs:
           NODE_PATH="$PWD/vite/node_modules" node dialogue_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node realtime_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node recall_flow_check.cjs
+          python -B -m unittest -v test_recall_trial
+          NODE_PATH="$PWD/vite/node_modules" node recall_trial_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node spoken_progress_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node stream_notes_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node ledger_check.cjs

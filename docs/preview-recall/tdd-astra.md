@@ -36,3 +36,16 @@ python3.13 -EBs recall_probe.py
 - **CI** 用模拟 Chrome 打开器、假模型和真实临时 loopback 服务检查 L1–L5。覆盖参数、启动失败、重复启动、失效通知、错误来源、旧令牌、非回看请求与退出。用可控时钟测 3599 和 3600 秒，确保轮询不会意外续期。用隔离 Chrome 验证样例交互、授权前无媒体和断线提示。
 - **本机** 从其他目录使用含空格的路径和桌面入口，验证实际 Google Chrome 与两个按钮。实测完整空闲周期，检查旧监听和子进程清理，再以相同脚本启动。记录版本、时间差、清理与重开结果。若只测快进须明确标注。
 - **本人** 按[试用手册](trial-astra.md)独立完成 D 层。不得把模型加载、合成音频或页面打开计为真人成功。
+
+## #84 可执行检查
+
+在 `tools/charades-lab` 按[安装说明](../../tools/charades-lab/README.md)准备对应依赖。
+
+```sh
+python3 -B -m unittest test_recall_trial
+export NODE_PATH="$PWD/vite/node_modules"
+node recall_trial_check.cjs
+PYLOCAL="$HOME/Library/Application Support/CharADEs/sensevoice-20250909/venv/bin/python" node recall_trial_check.cjs --local-model
+```
+
+前两组进入 CI。[生命周期测试](../../tools/charades-lab/test_recall_trial.py)覆盖本机脚本、启动失败、旧令牌、允许的 HTTP 子集、重入、时限和退出。缺少 zsh 时跳过桌面快捷方式的 shell 检查。[隔离 Chrome](../../tools/charades-lab/recall_trial_check.cjs)阻断 JSX、伪造宿主挂载消息、再经按钮重载，核对可见控件、短提示、窗口宽度及断线提示。最后一组另在本机以合成语音和样例画面验证模型路径。

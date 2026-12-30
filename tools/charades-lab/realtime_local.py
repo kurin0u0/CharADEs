@@ -72,6 +72,7 @@ def local_model():
             msg = "本机视觉服务启动失败，请运行 python3.13 -B setup_vision.py 核对安装。"
             raise LabError(msg) from None
         model = partial(_reply, path)
+        model.running = lambda: proc.poll() is None
         stream = partial(_stream, path)
         model.draft = partial(generate, stream)
         model.clarify = partial(clarify, stream)

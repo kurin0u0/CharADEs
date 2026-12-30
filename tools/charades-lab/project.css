@@ -189,3 +189,29 @@ body:has(#visualDialog[open]) { overflow: hidden }
 #routeList small, #routeList span { color: var(--muted); font-size: .82rem }
 #routeList span.received { color: #166047; font-weight: 700 }
 #routeList span.rejected { color: #a13614; font-weight: 700 }
+
+/* Keep the sample visible when the microphone panel changes height. */
+.recall-trial .heading { align-items: start; flex-direction: column; gap: 10px }
+.recall-trial #trialGuide { font-size: 1.05rem; line-height: 1.75; color: #41564d }
+.recall-trial #live { height: 352px }
+.recall-trial #outcome { border: none; padding: 0 }
+.recall-trial #rtPanel { margin: 0; padding: 18px 20px; overflow-wrap: anywhere }
+.recall-trial #rtRecallBox { gap: 18px }
+.recall-trial #rtPanel #rtRecall { width: 100%; min-height: 46px }
+.recall-trial #rtRecallBox p { margin-top: 8px; font-size: .97rem }
+.recall-trial #rtPanel .rt-body { min-height: 88px; height: auto }
+.recall-trial #rtPanel #rtReply { display: block; margin-top: 8px; font-weight: 600; font-size: 1.12rem }
+.recall-trial #runtime { margin-left: auto }
+.recall-trial #iteration { font-size: 19px }
+.recall-trial footer { margin-top: 36px; flex-wrap: wrap; line-height: 1.6 }
+@media (min-width: 881px) {
+  .recall-trial main { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr); column-gap: 32px; align-items: start }
+  .recall-trial :is(.heading, #notice) { grid-column: 1 / -1 }
+  .recall-trial #workspace { grid-column: 1; grid-row: 2 }
+  .recall-trial #rtPanel { grid-column: 2; grid-row: 2; margin-top: 43px }
+}
+@media (max-width: 880px) {
+  .recall-trial #rtPanel { margin-bottom: 16px }
+  .recall-trial .heading { margin-block: 20px }
+  .recall-trial #live { height: 336px }
+}

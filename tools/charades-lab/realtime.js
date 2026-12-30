@@ -1124,6 +1124,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
 
   start.onclick = mic.onclick = probe.onclick = recall.onclick = async event => {
     const button = event.currentTarget, recalling = button === recall, audioOnly = button !== start && !recalling;
+    if (state?.recall_trial && !recalling) return;
     if (!event.isTrusted || session || releasing || button.hidden || button.disabled || document.hidden ||
         !navigator.onLine || !(audioOnly ? audioAllowed(state) : usable(state))) return;
     const frame = el("live"), stage = el("stage");
@@ -1372,7 +1373,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
     if (panel.hidden) return;
     el("rtPace").hidden = !next.stream_notes || !!job;
     syncNotes(job, busy || offline || locked);
-    el("rtProgress").hidden = !local || !!job?.check || !!job?.recall;
+    el("rtProgress").hidden = !!next.recall_trial || !local || !!job?.check || !!job?.recall;
     if (local) {
       el("rtCue").textContent = progress.sync(next, !!job?.notes || blocked() || !!job?.turn || offline);
       announce.disabled = offline || next.phase === "LISTENING";
@@ -1386,7 +1387,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
     const status = !job ? "off" : job.opening ? "opening" : job.probe ? "test" : job.listening ? "speaking" :
       job.turn ? "processing" : "ready";
     panel.dataset.status = status;
-    el("rtStatus").textContent = {off:message || (local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
+    el("rtStatus").textContent = {off:message || (next.recall_trial ? "尚未开麦" : local ? "语音对话" : "看图对话"),opening:"正在授权",test:"正在检测输入",
       speaking:"正在听…",processing:job?.turn?.transcribed && !job.notes ? "正在回答…" :
         "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = job?.check ? "SenseVoice + FireRedASR2 · 本机" : cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
@@ -1396,8 +1397,8 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
     }
     mic.textContent = !next.hands_free ? "只开麦" :
       hands.checked ? "只开麦 · 允许语音确认" : "只开麦 · 无语音确认";
-    start.hidden = !!job || !vision || (next.stream_notes && modes.some(mode => mode.checked));
-    probe.hidden = mic.hidden = !!job || !audio;
+    start.hidden = !!next.recall_trial || !!job || !vision || (next.stream_notes && modes.some(mode => mode.checked));
+    probe.hidden = mic.hidden = !!next.recall_trial || !!job || !audio;
     device.disabled = !!job || next.phase === "LISTENING" || busy;
     el("rtInput").hidden = level.hidden = !job || job.opening;
     el("rtReading").hidden = retry.hidden = !local || !job || job.probe || job.opening;
