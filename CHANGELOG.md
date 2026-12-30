@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-30 · 本机中文口述 · Astra
+
+- 修复[语气词误拦与字段上限理解](docs/mandarin-asr/neutral-results-astra.md)，补充长句提前复听的离线估计（#78，节点 mandarin-asr）
+
 ## 2026-12-30 · 预览回放 · Astra
 
 - 新增[合成提示选择与本机模型评测](docs/preview-recall/r1-results-astra.md)，覆盖过期、撤销、不同提示接替及无证据拒答（#76，节点 preview-recall）

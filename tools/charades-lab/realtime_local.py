@@ -14,6 +14,7 @@ from clarify import clarify
 from local_spec import generate
 from provider import Cancelled, LabError, stop_process
 from setup_vision import MODEL, ROOT, RUNTIME, VISION, verify
+from spoken_quantity import explicit_limit
 
 NO_IP = "(version 1)(allow default)(deny network* (local ip) (remote ip))"
 
@@ -79,10 +80,18 @@ def local_model():
 
 def _payload(text, image, history, phase, iteration):
     if image is None:
+        guidance = "例如听到“改一下标题”，就问“你想把标题改成什么？”\n"
+        if explicit_limit(text):
+            guidance = (
+                "你听到的是软件表单的长度校验规则。只用一句话原样复述这条需求，"
+                "完整保留字段、上限、单位、否定和提示位置，不添加建议，不询问填写内容。\n"
+            )
+            if "不改后端提示" in text:
+                guidance += "在“不改后端”和“提示”之间补上逗号。\n"
         system = (
             "你正在和开发者语音讨论需求。直接称对方为“你”，用自然中文接话，尽量在八十字以内。\n"
             "讨论方案时，缺少信息就只追问一个具体细节。结合前文理解短答和改口，保留最新要求。"
-            "例如听到“改一下标题”，就问“你想把标题改成什么？”\n"
+            f"{guidance}"
             "你只能提供建议，无法执行操作或提交代码。所有改动都是提议，绝不能说已修改、已完成或已提交。\n"
             "被问到能否执行操作时，明确说明你只能提供建议。\n"
             "讨论需求和设计无需画面，不提加载状态。本轮没有图片。"

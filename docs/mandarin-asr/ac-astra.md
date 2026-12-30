@@ -41,4 +41,4 @@ A1–A6 固定语料及历史成绩保留。新长句单独计，不修改旧分
 
 ## 第四轮保护范围
 
-见[自然停顿与真实分歧](neutral-differences-astra.md)。仅影响已授权本机普通口述的冲突判断，不改变协议。
+见[自然停顿与真实分歧](neutral-differences-astra.md)。更新本机普通口述的冲突判断与完整字段上限的无图理解提示。原话、授权和协议不变。[实测与复跑](neutral-results-astra.md)。
