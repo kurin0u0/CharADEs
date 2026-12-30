@@ -41,6 +41,12 @@ _HEARD_UNIT = re.compile(
     "|".join(sorted(_UNCERTAIN.union(_UNITS), key=len, reverse=True))
 )
 _NUM = re.compile(r"[零〇一二两兩三四五六七八九十百千万萬亿億\d]+")
+# ASR may omit punctuation. Prove the clause boundaries with the full
+# request grammar before comparing either optional discourse marker.
+_NEUTRAL_LIMIT = re.compile(
+    rf"(?P<lead>[嗯呃][，,]?)?{acoustic.FIELD}最多(?P<count>{_NUM.pattern})个?字符?"
+    r"(?:[，,]?不改后端)?(?:[，,]?提示(?P<particle>就)?放在输入框下方)?。?"
+)
 _FILLER = re.compile(
     r"一下(?!午)|(?<=[加增给设做有])一个(?:提醒|需求|问题|想法|功能|按钮|输入框"
     r"|(?:长度|字数)?(?:限制|上限)|(?:红色|超长)?提示)"
@@ -231,6 +237,27 @@ def dispute(first, second):
 def same_value(first, second):
     gap = _aligned(first, second)
     return bool(gap and not gap.need_number and not gap.need_unit)
+
+
+def explicit_limit(text):
+    """A complete field limit, never a guess about ambiguous or missing words."""
+    match = _NEUTRAL_LIMIT.fullmatch(text)
+    return bool(match and _integer(match["count"]) is not None and not acoustic.excluded(text))
+
+
+def neutral_difference(first, second):
+    """Prove one harmless insertion without rewriting either transcript."""
+    if acoustic.excluded(first) or acoustic.excluded(second):
+        return False
+    longer, shorter = sorted((first, second), key=len, reverse=True)
+    match = _NEUTRAL_LIMIT.fullmatch(longer)
+    if not match or _integer(match["count"]) is None:
+        return False
+    for marker in ("lead", "particle"):
+        start, end = match.span(marker)
+        if start >= 0 and longer[:start] + longer[end:] == shorter:
+            return True
+    return False
 
 
 def changed_target(first, second):

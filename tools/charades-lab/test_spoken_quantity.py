@@ -3,10 +3,75 @@
 import unittest
 
 import acoustic
-from spoken_quantity import dispute
+from spoken_quantity import dispute, neutral_difference
 
 
 class SpokenQuantity(unittest.TestCase):
+    def test_one_marker_in_a_complete_limit_request(self):
+        base = "标题最多十个字符，不改后端，提示放在输入框下方"
+        compact = "标题最多十个字符不改后端提示就放在输入框下方"
+        for text, other in (
+            (base, "嗯，" + base),
+            (base, "呃，" + base),
+            (base, base.replace("提示放", "提示就放")),
+            (compact, "呃" + compact),
+            (compact, compact.replace("就", "")),
+            ("备注最多十个字符", "呃备注最多十个字符"),
+            ("任务名称最多15个字。", "嗯,任务名称最多15个字。"),
+        ):
+            for first, second in ((text, other), (other, text)):
+                with self.subTest(first=first, second=second):
+                    self.assertTrue(neutral_difference(first, second))
+
+    def test_no_exemption_for_changed_scope_or_another_edit(self):
+        base = "标题最多十个字符，不改后端，提示放在输入框下方"
+        positioned = base.replace("提示放", "提示就放")
+        for other in (
+            base,
+            "嗯，" + positioned,
+            "嗯，嗯，" + base,
+            "嗯" + base.replace("十", "10"),
+            "呃" + base.replace("字符", "字"),
+            positioned.replace("十", "十五"),
+            positioned.replace("字符", "字节"),
+            positioned.replace("不改", "改"),
+            positioned.replace("标题", "备注"),
+            positioned.replace("下方", "上方"),
+            positioned.replace("，", ""),
+            positioned + "。",
+            base.replace("最多", "就最多"),
+        ):
+            with self.subTest(other=other):
+                self.assertFalse(neutral_difference(base, other))
+                self.assertFalse(neutral_difference(other, base))
+        self.assertFalse(neutral_difference("嗯" + base, "呃" + base))
+
+    def test_never_exempt_unbounded_or_ambiguous_input(self):
+        for text in (
+            "最多十个字符",
+            "标题至少十个字符",
+            "标题最多零个字符",
+            "标题最多十二三个字符",
+            "标题最多10到20个字符",
+            "标题最多十个字服",
+            "标题最多十个字符，备注最多五个字符",
+            "标题最多十个字符，超限就提示",
+            "标题最多十个字符，提示放在输入框下方吗",
+            "标题最多十个字符，不改后端，提示放在输入框下方，确认运行",
+            "标题最多十个字符，停止编码",
+            "标题最多1234个字符",
+            "“标题最多十个字符”",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(neutral_difference(text, "呃" + text))
+        for prefix in (
+            "标题最多十个字符，超限时",
+            "标题最多十个字符，文案改成",
+            "如果不改后端，",
+        ):
+            text = prefix + "提示放在输入框下方"
+            self.assertFalse(neutral_difference(text, text.replace("放", "就放")))
+
     def test_frozen_focused_questions_and_original_context(self):
         for before, other, field, reply, expected in (
             (

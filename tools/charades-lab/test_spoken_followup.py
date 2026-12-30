@@ -12,6 +12,7 @@ NOTES = {"X-Lab-Notes": "1", "X-Lab-Prefer-ASR": "1"}
 ANSWER = "X-Lab-ASR-Answer"
 TITLE = "标题最多十五个字符，超限显示红字"
 OTHER = TITLE.replace("十五", "五十")
+LIMIT = "标题最多十个字符，不改后端，提示放在输入框下方"
 
 
 class Followup(unittest.TestCase):
@@ -189,6 +190,77 @@ class Followup(unittest.TestCase):
         for i, other in enumerate(("备注十五个字", "备注十个字"), 2):
             done = self.say(i, "标题十五个字", other, NOTES)[-1]
             self.assertEqual(done["asr_notice"], "conflict")
+
+    def test_one_neutral_difference_keeps_first_reading_in_chat_and_notes(self):
+        compact = "标题最多十个字符不改后端提示就放在输入框下方"
+        cases = (
+            (LIMIT, "嗯，" + LIMIT),
+            (LIMIT, "呃，" + LIMIT),
+            (LIMIT, LIMIT.replace("提示放", "提示就放")),
+            (LIMIT, LIMIT.replace("十", "10")),
+            (compact, "呃" + compact),
+            ("备注最多十个字符", "呃备注最多十个字符"),
+        )
+        number = 0
+        for headers in (CHAT, NOTES):
+            self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+            for a, b in cases:
+                for first, second in ((a, b), (b, a)):
+                    with self.subTest(headers=headers, first=first, second=second):
+                        number += 1
+                        self.model.reset_mock()
+                        heard, *reply, done = self.say(number, first, second, headers)
+                        self.assertEqual(heard["heard"], first)
+                        expected = {"done": True, "tokens": None, "asr_match": False}
+                        if headers == CHAT:
+                            expected["asr_check"] = second
+                            self.assertEqual(reply, [{"delta": "好"}])
+                            self.model.assert_called_once()
+                            self.assertEqual(self.model.call_args.kwargs["text"], first)
+                            self.assertEqual(self.room.history[-1], (first, "好"))
+                        else:
+                            self.model.assert_not_called()
+                            self.assertFalse(reply)
+                        self.assertEqual(done, expected)
+                        self.assertIsNone(self.room.pending)
+                        self.assertIsNone(self.room.approval)
+
+    def test_real_conflicts_still_block_and_exact_disputes_need_short_answers(self):
+        number = 0
+        for headers in (CHAT, NOTES):
+            self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+            for other, question in (
+                (LIMIT.replace("不改", "改"), None),
+                (LIMIT.replace("标题", "备注"), None),
+                (LIMIT.replace("下方", "上方"), None),
+                ("呃，" + LIMIT.replace("提示放", "提示就放"), None),
+                (LIMIT.replace("十", "十五"), "数字"),
+                (LIMIT.replace("字符", "字节"), "单位"),
+            ):
+                for first, second in ((LIMIT, other), (other, LIMIT)):
+                    with self.subTest(headers=headers, first=first, second=second):
+                        number += 1
+                        heard, done = self.say(number, first, second, headers)
+                        self.assertEqual(heard["heard"], first)
+                        if question:
+                            self.assertEqual(
+                                done["asr_question"], f"请只补充{question}。"
+                            )
+                            self.cancel(number)
+                        else:
+                            self.assertEqual(done["asr_notice"], "conflict")
+                        self.assertIsNone(self.room.approval)
+        self.model.assert_not_called()
+        self.assertFalse(self.room.history)
+
+    def test_neutrality_does_not_apply_to_manual_notes_or_pending_answers(self):
+        self.lab.selected = ["form.tsx"]
+        other = LIMIT.replace("提示放", "提示就放")
+        manual = {"X-Lab-Notes": "1"}
+        done = self.say(1, LIMIT, other, manual)[-1]
+        self.assertEqual(done["relisten"]["decision"], "repeat")
+        self.question(2, NOTES)
+        self.question(3, NOTES, LIMIT, other, answer=2)
 
     def test_short_answer_without_binding_never_reaches_dialogue(self):
         self.question()

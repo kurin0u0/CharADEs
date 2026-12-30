@@ -432,7 +432,10 @@ class Room:
             if disputed or spoken_quantity.changed_target(text, second):
                 if gap := spoken_quantity.dispute(text, second):
                     return self._ask(turn, gap, event)
-                if spoken_quantity.same_value(text, second):
+                if (
+                    spoken_quantity.same_value(text, second)
+                    or spoken_quantity.neutral_difference(text, second)
+                ):
                     return event, text
                 event["asr_notice"] = "conflict"
                 if prefer:

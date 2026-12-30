@@ -29,6 +29,21 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(text["text"], "左边呢？")
         self.assertNotIn(b"image_url", local._payload("x", None, [], "FAILED", 1))
 
+    def test_only_complete_audio_limits_receive_field_guidance(self):
+        for text, image, expected in (
+            ("呃备注最多十个字符", None, True),
+            ("昵称最多八个字符不改后端", None, True),
+            ("备注最多15个字符提示放在输入框下方", None, True),
+            ("标题最多十个字符", b"image", False),
+            ("标题最多十个字符吗", None, False),
+            ("提示写成“标题最多十个字符”", None, False),
+            ("确认编码", None, False),
+        ):
+            with self.subTest(text=text, visual=bool(image)):
+                messages = json.loads(local._payload(text, image, [], "IDLE", 0))["messages"]
+                self.assertEqual("长度校验规则" in messages[0]["content"], expected)
+                self.assertEqual(messages[-1]["content"][-1]["text"], text)
+
     def test_no_frame_discusses_requirements_without_guessing_preview_state(self):
         history = [("增加搜索框", "建议支持关键词过滤。")]
         text = "下一步改标题"
