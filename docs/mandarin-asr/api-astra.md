@@ -27,3 +27,7 @@
 ## 第三轮
 
 沿用 [流式协议](../03-specs/api/stream-notes-api-astra.md) 的鉴权与本机处理边界。为无文件聊天和单次补答增加可选头，复听段数、待补问题与复原文本只属于当前轮。既有 `/action`、`/realtime/confirm`、授权凭据及 Spec 格式不变。
+
+## 第四轮保护范围
+
+见[自然停顿与真实分歧](neutral-differences-astra.md)。仅影响已授权本机普通口述的冲突判断，不改变协议。

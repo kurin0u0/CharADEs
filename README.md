@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-30 · 预览里一闪而过的提示（Astra）
+
+[只读回看契约](docs/preview-recall/spec-astra.md)确定如何验证「刚才那个」，[中文口述对照](docs/mandarin-asr/neutral-differences-astra.md)固定哪些差异不该要求重说。本单只写设计，原入口不变。
+
 ## 2026-12-30 · 下一步，听懂「刚才那个」（Astra）
 
 如果红字在说完前消失，AI 还能认出是哪条提示吗？[本机对照](docs/02-design/backend/voice-video-observations-astra.md)记录了现有模型能读对什么、何时会错过。[下一步建议](docs/02-design/backend/voice-video-plan-astra.md)把自动选帧、减少语音误拦和增量 Spec 分开验收。本次只更新文档。
