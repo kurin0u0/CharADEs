@@ -16,7 +16,7 @@
 
 ## #73 刚才那条提示
 
-[试用步骤](preview-recall/trial-astra.md) · [规格与验收](preview-recall/spec-astra.md) · [ADR 0024](adr/0024-preview-recall-astra.md) · [交付](05-delivery/preview-recall-astra.md) · [#55 口述回归](mandarin-asr/neutral-differences-astra.md)
+[试用步骤](preview-recall/trial-astra.md) · [规格与验收](preview-recall/spec-astra.md) · [ADR 0024](adr/0024-preview-recall-astra.md) · [ADR 0025 启动入口](adr/0025-restartable-chrome-trial-astra.md) · [交付](05-delivery/preview-recall-astra.md) · [#55 口述回归](mandarin-asr/neutral-differences-astra.md)
 
 ## M2–M3 产品规划建议
 

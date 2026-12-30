@@ -13,3 +13,9 @@
 ## #80 调用链
 
 [预览挂载](../../tools/charades-lab/project.js)核对首次加载的版本。[限制取帧](../../tools/charades-lab/dialogue_frame.js)只在专用授权后启动。[对话](../../tools/charades-lab/realtime.js)在起声绑定证据、完整答复后核对最新状态。[服务](../../tools/charades-lab/realtime.py)独立校验、解码和取消。回看结果不经过可执行的口令分发。现有手动控制与普通口述另行授权。
+
+## #82 本机试用
+
+Finder 或 Terminal → 固定脚本 → 本用户的启动锁 → SenseVoice、Qwen3-VL 和隔离的 Vite 样例 → 就绪检查 → Google Chrome。重复启动仅向本机实例提出重开请求。实例选址和打开地址都在持锁进程内完成。
+
+样例由固定的 HTML、JSX 和样式组成，Vite 用现有受限 runner。宿主复用挂载校验、Element Capture、回看服务与授权结束路径。模型不读样例源码或标准答案。无工作仓库、外部项目配置、Git 操作、编码会话或审批入口。
