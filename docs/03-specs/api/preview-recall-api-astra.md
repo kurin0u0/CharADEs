@@ -17,3 +17,8 @@
 - `GET /`、随附静态资源和带本次令牌的 `GET /state`。状态增加 `recall_trial: true`，仅用于显示样例操作和断线引导。项目动作列表为空，不暴露用户路径。状态查询不更新空闲时间。
 - POST 仅开放 `/realtime/open`、`/realtime/turn`、`/realtime/cancel` 和 `/realtime/close`，沿用 Host、Origin、令牌与请求格式校验。仅接受 local 且显式 recall 的授权，模式不符返回 409，未开放的 POST 返回 403。不开启普通麦克风、审批、Spec 或写项目通路。
 - 无 HTTP 重启、选址或指定样例接口。普通项目模式不增加字段或改变协议。
+
+## #84 页面令牌和挂载消息
+
+- 宿主页校验 Host 后，在 `GET /` 的 HTML 中把本轮随机令牌写入 `<meta name="lab-token">`。响应为 `no-store`，不开放跨源读取。状态查询校验 Host 与 `X-Lab-Token`，写请求另验 Origin 和类型。重启后令牌轮换。此机制用于约束跨源网页，同一台机器上能访问 loopback 的其他进程也能读取根页面并取得令牌。仅在可信的本机环境运行。
+- 固定样例挂载后通过 `postMessage` 发送常量 `charades:sample-mounted`，目标为 `*`，消息不含用户内容、令牌或地址。宿主只在样例模式接收，校验来源窗口、预览 origin、当前挂载地址与加载次数。这条消息只确认渲染，不能开麦、授权或发起操作。

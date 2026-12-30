@@ -30,3 +30,7 @@
 先合[启动契约](../preview-recall/spec-astra.md)，再开实现单。Astra 交付脚本和隔离检查，Antigravity Neon XHigh 审阅，涉及媒体与试用隔离时请 Claude Code 的 CharADEs 项目独立复核。作者按最终 head 验证批准、CI 和主干。之后从干净 main 再启动一次，附脚本和终止方法，Owner 自选时间验 D。
 
 入口不稳定、串到真实项目或出现默认采集就停用该脚本，退出本次进程，必要时用单独 PR 回退。原有项目入口继续使用，保留 #48 和 #56。不得靠延长权限、后台常驻或替用户授权来修复重开。
+
+## #84 重开试用
+
+安装依赖后，在干净的 main 从 Finder 双击 [Recall.command](../../tools/charades-lab/Recall.command) 或从仓库根目录执行 `open ./tools/charades-lab/Recall.command`。检查实际 Google Chrome 中的初始无授权状态、两个按钮、服务退出和重新启动。[手册](../preview-recall/trial-astra.md)列出 D 层步骤与排错。[交付单](https://github.com/kurin0u0/CharADEs/issues/84)记录长时试验、最终 head 审阅、CI 与主干复验。停止时先结束共享，再在原 Terminal 按 Ctrl+C。若有回归，停用固定样例并按 #82 回退，不改变原项目或复用原授权。

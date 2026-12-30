@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-30 · 预览回看启动器 · Astra
+
+- 修复聊天里的临时地址失效后无法重开的问题，增加[可重复启动的 Chrome 只读样例](tools/charades-lab/Recall.command)和[操作说明](docs/preview-recall/trial-astra.md)（#84，节点 preview-recall）
+
 ## 2026-12-30 · 预览回看启动契约 · Astra
 
 - 补充[本机入口和审阅渠道](docs/05-delivery/iteration-playbook-astra.md)及[重开与隔离测试](docs/preview-recall/tdd-astra.md)（#82，节点 preview-recall）

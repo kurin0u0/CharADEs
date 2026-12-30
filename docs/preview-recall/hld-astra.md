@@ -19,3 +19,7 @@
 Finder 或 Terminal → 固定脚本 → 本用户的启动锁 → SenseVoice、Qwen3-VL 和隔离的 Vite 样例 → 就绪检查 → Google Chrome。重复启动仅向本机实例提出重开请求。实例选址和打开地址都在持锁进程内完成。
 
 样例由固定的 HTML、JSX 和样式组成，Vite 用现有受限 runner。宿主复用挂载校验、Element Capture、回看服务与授权结束路径。模型不读样例源码或标准答案。无工作仓库、外部项目配置、Git 操作、编码会话或审批入口。
+
+## #84 隔离方式
+
+[入口](../../tools/charades-lab/Recall.command)调用[专用控制器](../../tools/charades-lab/recall_trial.py)。控制器提供回看所需的固定版本快照和专用 HTTP 白名单，不创建 ProjectLab。临时目录中将[样例](../../tools/charades-lab/recall_sample/index.html)和 Vite 缓存分开放置。只有本机模型、控制器和这个固定预览参与试用。共享与收音仍需本人在 Chrome 授权。

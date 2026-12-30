@@ -1,0 +1,11 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #213b34 }
+main { max-width: 540px; margin: auto; padding: 28px clamp(16px, 6vw, 36px) }
+p { margin: 0; font-size: 14px; color: #4d6760 }
+h1 { margin: 10px 0 18px; font-size: 30px }
+.field { border: 1px solid #93aaa3; border-radius: 8px; padding: 13px 16px; font-size: 18px }
+[role=alert] { display: flex; align-items: center; height: 64px; color: #bb0000; font-size: clamp(20px, 5vw, 26px); font-weight: 650 }
+.actions { display: flex; gap: 12px; flex-wrap: wrap }
+button { font: inherit; font-weight: 600; color: #0c5043; background: #eff8f5; padding: 10px 16px; border: 1px solid #96b4af; border-radius: 8px; cursor: pointer }
+button:hover { background: #e5f3ed }
+button:focus-visible { outline: 3px solid #2d8371; outline-offset: 3px }
