@@ -71,6 +71,19 @@ function rig(handlers = {}) {
     pendingResume() { resume = new Promise(() => {}); }};
 }
 
+test("a false onset releases its hint and cannot anchor the next real question", async () => {
+  const events = [];
+  const {mic, frames} = rig({
+    adaptive:true, onCandidate() { events.push("candidate"); },
+    onVoice() { events.push("voice"); }, onFalseStart() { events.push("drop"); },
+  });
+  await mic.ready;
+  frames(3,0.2); frames(27,0);
+  frames(12,0.2); frames(30,0);
+  assert.deepEqual(events, ["candidate","drop","candidate","voice"]);
+  mic.close();
+});
+
 test("two speech turns, short pause, pre-roll, little endian and last voice clock", async () => {
   const {mic, frames, calls} = rig();
   await mic.ready;

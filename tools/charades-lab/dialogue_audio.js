@@ -4,7 +4,7 @@ const LOCAL_TURN_SECONDS = 60, STREAM_TURN_SECONDS = 180;
 
 // Mono, 16 kHz. Split variable AudioWorklet messages into 20 ms RMS windows.
 // Keep a longer local pre-roll for quiet prefixes such as "不要" before a control.
-function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, adaptive = false,
+function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, onFalseStart, adaptive = false,
                       onChunk, pauseMs = 2400}) {
   const size = 320, pre = adaptive ? 60 : 10, onset = 3, tail = 8;
   const stream = adaptive && !!onChunk;
@@ -91,7 +91,10 @@ function dialogueVad({onVoice, onTurn, onLong, onLevel, onLimit, onCandidate, ad
       quiet = 0;
     } else {
       ++quiet;
-      if (!confirmed && quiet >= 26) return reset();
+      if (!confirmed && quiet >= 26) {
+        onFalseStart?.();
+        return reset();
+      }
     }
     // Stream pre-roll once, then only new windows. A slow caption request
     // cannot stall capture or consume the final PCM buffer.

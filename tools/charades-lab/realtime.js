@@ -1,9 +1,10 @@
 "use strict";
 
 // Model text is display-only. Commands arrive as a separate local ASR event.
-function setupRealtime({token, request, render, write, poll}) {
+function setupRealtime({token, request, render, write, poll, recallMount, remount}) {
   const el = id => document.getElementById(id);
   const panel = el("rtPanel"), start = el("rtStart"), end = el("rtEnd"), canvas = el("rtFrame");
+  const recall = el("rtRecall"), reload = el("rtRemount");
   const heard = el("rtHeard"), reply = el("rtReply"), latency = el("rtLatency"), scope = el("rtScope");
   const original = el("rtOriginal"), result = el("rtResult"), detail = el("rtDetail");
   const tts = makeDialogueSpeaker();
@@ -494,6 +495,10 @@ function setupRealtime({token, request, render, write, poll}) {
     // messages. Never retry an HTTP request or cancel the background task.
     clearChallenge(job);
     interrupt(job);
+    if (job.recall) {
+      forgetHint(job);
+      job.video.clearRecall();
+    }
     if (job.gap) cancelTurn(job,job.gap.number);
     job.gap = job.pending = null;
     job.stream?.discard();
@@ -523,13 +528,22 @@ function setupRealtime({token, request, render, write, poll}) {
     headers:{"Content-Type":"application/json"}, body: JSON.stringify(data),
   });
   const allowed = action => state.actions.includes(action);
-  const blocked = () => !!(session?.opening || session?.listening || session?.probe || session?.protected);
+  const blocked = () => !!(session?.recall || session?.opening || session?.listening || session?.probe || session?.protected);
   const canTalk = s => !s.dev_pending &&
     !["LISTENING","COMMITTED","ROLLED_BACK"].includes(s.phase) &&
     !(s.phase === "FAILED" && !s.actions.includes("resume"));
 
   const usable = s => s.realtime && s.iteration && s.dev_url && s.phase !== "IDLE" && canTalk(s);
   const audioAllowed = s => s.realtime === "local" && s.voice_scope && canTalk(s);
+  const recallScope = s => usable(s) && s.realtime === "local" && s.phase === "PREVIEW_ALIGN" &&
+    !s.dev_pending && !!s.vite && !s.decoding;
+  const samePreview = (job, s) => recallScope(s) && job.frame === el("live") &&
+    job.initialRevision === s.revision && job.branch === s.branch && job.url === s.dev_url &&
+    recallMount(job.frame, s);
+  reload.onclick = event => {
+    if (!event.isTrusted || reload.hidden || reload.disabled || session || !recallScope(state)) return;
+    if (window.confirm("重载会清空预览中尚未保存的输入。重载后仍需单独授权回看。继续吗？")) remount();
+  };
 
   const commands = {approve:"确认编码", run:"确认运行", commit:"确认提交"};
   const enableVoice = "请结束对话，勾选「本次允许语音确认」，再点「只开麦 · 允许语音确认」。";
@@ -664,6 +678,11 @@ function setupRealtime({token, request, render, write, poll}) {
 
   function clearFrame() { canvas.width = canvas.height = 0; }
 
+  function forgetHint(job) {
+    clearTimeout(job.hintTimer);
+    job.hint = null;
+  }
+
   function cancelTurn(job, number) {
     // Only a later cancellation can supersede this barrier. The server
     // cancels all turns up to the given number, including a pending question.
@@ -676,6 +695,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const turn = job.turn;
     if (!turn) return;
     job.turn = null;
+    forgetHint(turn);
     clearTimeout(turn.timer);
     turn.abort.abort();
     if (turn.sent) cancelTurn(job,turn.number);
@@ -709,6 +729,7 @@ function setupRealtime({token, request, render, write, poll}) {
     clearTimeout(job.resumeTimer);
     clearTimeout(job.cueTimer);
     clearTimeout(job.stopProbe);
+    forgetHint(job);
     interrupt(job);
     job.stream?.discard();
     clearCaption();
@@ -735,6 +756,10 @@ function setupRealtime({token, request, render, write, poll}) {
     if (job !== session) return false;
     if (document.hidden || !navigator.onLine || performance.now() >= job.deadline) {
       finish(job,"授权已结束，请重新开启。");
+      return false;
+    }
+    if (job.recall && (!samePreview(job,state) || (job.videoReady && !job.video.recallValid()))) {
+      finish(job,"预览已变化，回看和麦克风已关闭。");
       return false;
     }
     return true;
@@ -792,10 +817,8 @@ function setupRealtime({token, request, render, write, poll}) {
     }
   }
 
-  function rgb() {
-    const {width:w, height:h} = canvas;
-    const pixels = canvas.getContext("2d").getImageData(0,0,w,h).data;
-    const out = new Uint8Array(w*h*3);
+  function rgb(pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data) {
+    const out = new Uint8Array(pixels.length / 4 * 3);
     for (let i=0,j=0; i<pixels.length; i+=4) {
       out[j++]=pixels[i]; out[j++]=pixels[i+1]; out[j++]=pixels[i+2];
     }
@@ -807,6 +830,9 @@ function setupRealtime({token, request, render, write, poll}) {
   async function speak(job, pcm, when, partial = false) {
     if (!valid(job)) return;
     job.listening = false;
+    if (job.recall && (partial || pcm.byteLength > 12*32000 || !job.hint || performance.now() >= job.hintUntil)) {
+      return finish(job,"回看只接受短问，已清除画面并关麦。");
+    }
     const take = {pcm, when, partial, revision:job.revision, files:job.files, version:job.version, start:job.start,
       number:job.stream?.finish() ?? ++job.sequence, overlaps:job.overlaps};
     if (job.notes && job.turn) {
@@ -819,11 +845,54 @@ function setupRealtime({token, request, render, write, poll}) {
     return sendTurn(job, take);
   }
 
+  function postHint(job, turn, pcm) {
+    if (!turn.hint || performance.now() >= turn.hintUntil) throw Error();
+    const {kind, frame} = turn.hint;
+    forgetHint(turn);
+    scope.textContent = "第 " + turn.version + " 版 · 只读回看 · " + (frame ? "一张候选图" : "未发送画面");
+    turn.sent = true;
+    return fetch("/realtime/turn", {
+      method:"POST", redirect:"error", signal:turn.abort.signal,
+      body:frame ? new Blob([pcm,rgb(frame.data)]) : pcm,
+      headers:{"Content-Type":"application/octet-stream","X-Lab-Token":token,
+        "X-Lab-Session":job.sid,"X-Lab-Turn":String(turn.number),"X-Lab-Revision":String(turn.revision),
+        "X-Lab-Recall":kind,"X-Lab-Width":String(frame?.width || 0),"X-Lab-Height":String(frame?.height || 0)},
+    });
+  }
+
+  // This response never enters the ordinary command, playback or drafting paths.
+  // Keep even a complete delta off screen until the server and mount agree.
+  async function recallReply(job, turn, result, current, when) {
+    if (!result.ok || result.headers.get("Content-Type") !== "application/x-ndjson") throw Error();
+    const raw = await result.text();
+    if (!current()) return;
+    if (!raw.endsWith("\n") || raw.length > 8192) throw Error();
+    const events = raw.trimEnd().split("\n").map(line => JSON.parse(line));
+    if (events.length === 1 && events[0].control === "end") return finish(job);
+    const [first, second, last] = events;
+    const controlOnly = events.length === 1 && ["ignored","unclear"].includes(first.control);
+    if (!controlOnly && (events.length !== 3 || !first.heard || first.phase !== "PREVIEW_ALIGN" ||
+        first.iteration !== turn.version || typeof second.delta !== "string" || last.done !== true)) throw Error();
+    const latest = await request("/state", {signal:turn.abort.signal, cache:"no-store", redirect:"error"});
+    if (!current()) return;
+    if (!samePreview(job,latest)) return finish(job,"预览版本已变化，回看已结束。");
+    heard.textContent = controlOnly ? "" : first.heard;
+    reply.textContent = controlOnly ? "只读回看未执行操作。请问“刚才那个”。" : second.delta;
+    latency.textContent = "完整回答 " + Math.round(performance.now()-when) + " ms";
+  }
+
   async function sendTurn(job, {pcm, when, partial, ...identity}) {
     if (!valid(job)) return;
     job.last = identity.number;
     comparison(job);
     const turn = job.turn = {...identity, abort:new AbortController()};
+    if (job.recall) {
+      // Bind before the first await, even when a previous cancellation is pending.
+      turn.hint = job.hint;
+      turn.hintTimer = job.hintTimer;
+      turn.hintUntil = job.hintUntil;
+      job.hint = job.hintTimer = null;
+    }
     const current = () => valid(job) && job.turn === turn;
     turn.timer = setTimeout(() => {
       if (current()) finish(job,"本轮超时，对话已结束。");
@@ -840,6 +909,12 @@ function setupRealtime({token, request, render, write, poll}) {
           return;
         }
         job.cancelling = null;
+      }
+      if (job.recall) {
+        if (!current()) return;
+        const result = await postHint(job,turn,pcm);
+        if (current()) await recallReply(job,turn,result,current,when);
+        return;
       }
       const frame = !partial && job.video?.visible() ? await job.video.capture() : null;
       if (!current()) return;
@@ -1024,6 +1099,7 @@ function setupRealtime({token, request, render, write, poll}) {
     } catch {
       if (current()) finish(job,"本轮未收到完整结果，对话已结束，未重发。");
     } finally {
+      forgetHint(turn);
       clearTimeout(turn.timer);
       if (job.turn === turn) {
         job.turn = null;
@@ -1046,16 +1122,21 @@ function setupRealtime({token, request, render, write, poll}) {
     }
   }
 
-  start.onclick = mic.onclick = probe.onclick = async event => {
-    const button = event.currentTarget, audioOnly = button !== start;
+  start.onclick = mic.onclick = probe.onclick = recall.onclick = async event => {
+    const button = event.currentTarget, recalling = button === recall, audioOnly = button !== start && !recalling;
     if (!event.isTrusted || session || releasing || button.hidden || button.disabled || document.hidden ||
         !navigator.onLine || !(audioOnly ? audioAllowed(state) : usable(state))) return;
-    if (state.realtime === "openai" && !window.confirm(el("rtConsent").textContent + " 确认外发并使用 API 额度？")) return;
     const frame = el("live"), stage = el("stage");
     if (!audioOnly && !frame) return;
+    if (recalling) {
+      if (!recallScope(state) || !recallMount(frame,state) || modes.some(mode => mode.checked)) return;
+      quiet();
+    }
+    if (state.realtime === "openai" && !window.confirm(el("rtConsent").textContent + " 确认外发并使用 API 额度？")) return;
     progress.interrupt();
     test.textContent = "试听本机语音";
     const job = session = {audioOnly, probe:button === probe, peak:0, scope:state.voice_scope,
+      recall:recalling, initialRevision:state.revision,
       frame, url:frame?.src, branch:state.branch, provider:state.realtime,
       deadline:performance.now()+300000, last:0, sequence:0, opening:true};
     job.hands = !!(state.hands_free && state.stream_notes && hands.checked && button === mic);
@@ -1066,7 +1147,7 @@ function setupRealtime({token, request, render, write, poll}) {
     job.chat = !!(blank && job.preferASR && !job.check);
     if (blank && !job.check) job.auto = false;
     if (state.stream_notes && (collect.checked || job.auto) && button === mic) job.notes = [];
-    read.checked = !job.check && (job.auto || !job.notes);
+    read.checked = !recalling && !job.check && (job.auto || !job.notes);
     message = "";
     rollback = null;
     job.timer = setInterval(() => tick(job), 500);
@@ -1077,12 +1158,14 @@ function setupRealtime({token, request, render, write, poll}) {
       window.speechSynthesis?.getVoices();
       if (!audioOnly) {
         stage.scrollIntoView({block:"center",behavior:"instant"});
-        job.video = openDialogueFrame({stage,frame,canvas,onLost,pixelsOnly:true});
+        job.video = openDialogueFrame({stage,frame,canvas,onLost,pixelsOnly:true,recall:recalling});
         await job.video.ready;
+        job.videoReady = true;
         if (!valid(job)) return;
       }
       if (!job.probe) {
         const data = {revision:state.revision,provider:job.provider};
+        if (recalling) data.recall = true;
         if (audioOnly) data.audio_only = true;
         if (job.hands) data.hands_free = true;
         job.grant = post("open",data);
@@ -1094,8 +1177,8 @@ function setupRealtime({token, request, render, write, poll}) {
       hint.textContent = "正在等待第一帧音频…";
       let low = 0;
       const local = job.provider === "local";
-      const streaming = local && !!state.stream_notes && !job.probe;
-      const seconds = streaming ? STREAM_TURN_SECONDS : local ? LOCAL_TURN_SECONDS : 8;
+      const streaming = local && !!state.stream_notes && !job.probe && !recalling;
+      const seconds = recalling ? 12 : streaming ? STREAM_TURN_SECONDS : local ? LOCAL_TURN_SECONDS : 8;
       const pauseMs = Number(pace.value);
       const timing = !streaming ? "停顿约半秒自动转写" :
         pauseMs ? "停顿 " + pauseMs/1000 + " 秒后校对" : "点「说完了」收尾";
@@ -1118,10 +1201,12 @@ function setupRealtime({token, request, render, write, poll}) {
             const elapsed = Math.min(duration/1000,seconds);
             hint.textContent = job.over ? "请先停顿，下一句将单独识别。" :
               (elapsed.toFixed(1) + " / " + seconds + " 秒 · ") +
-              (local && elapsed >= seconds-10 ? "接近上限，请点「说完了」" :
+              (local && elapsed >= seconds-(recalling ? 3 : 10) ? "接近上限，请点「说完了」" :
                 streaming && quietMs && pauseMs ? "等待续说 · " +
                   Math.max(0,(pauseMs-quietMs)/1000).toFixed(1) + " 秒" :
                 !streaming && quietMs ? "正在判断停顿…" : timing);
+          } else if (recalling) {
+            hint.textContent = "红字消失后尽快问“刚才那个” · 仅文字回答";
           } else if (job.notes) {
             hint.textContent = job.check ? "直接说一句，结束后自动对照。" :
               job.auto ? "可以直接说需求、补充或改口。" : "只记需求 · 说完可说“整理一下方案”";
@@ -1143,6 +1228,13 @@ function setupRealtime({token, request, render, write, poll}) {
         },
         onCandidate() {
           if (!valid(job)) return false;
+          if (recalling) {
+            forgetHint(job);
+            job.hint = job.video.takeRecall();
+            job.hintUntil = performance.now()+12000;
+            job.hintTimer = setTimeout(() => finish(job,"短问超时，回看已结束。"),12000);
+            return false;
+          }
           const recent = tts.recent;
           if (job.hands) {
             // Freeze at VAD onset, before interrupting speech or a late ASR reply.
@@ -1152,6 +1244,7 @@ function setupRealtime({token, request, render, write, poll}) {
           }
           return recent;
         },
+        onFalseStart() { if (recalling) forgetHint(job); },
         onVoice(overlap) {
           if (!valid(job)) return;
           // An answer can also start between the candidate and confirmed onset.
@@ -1162,7 +1255,7 @@ function setupRealtime({token, request, render, write, poll}) {
           if (overlap) job.lastOverlap = now;
           if (job.hands && (!job.start || overlap)) clearChallenge(job);
           job.asrStatus = "";
-          if (job.check) heard.textContent = reply.textContent = "";
+          if (job.check || recalling) heard.textContent = reply.textContent = "";
           comparison(job);
           if (!job.notes) interrupt(job);
           else if (tts.active) progress.interrupt();
@@ -1210,7 +1303,8 @@ function setupRealtime({token, request, render, write, poll}) {
         render();
         return;
       }
-      reply.textContent = job.check ? timing + "，只显示当前句。试用期间不会回答或执行指令。" :
+      reply.textContent = recalling ? "触发一条短暂的红色提示。等它消失后，问“刚才那个”。" :
+        job.check ? timing + "，只显示当前句。试用期间不会回答或执行指令。" :
         job.chat ? timing + "。可以直接聊天、打断回答，或说“结束对话”。" :
         (audioOnly ? "只听语音，不看画面。" : "可以问画面里的细节。") +
         timing + "。直接插话可打断，说“先停下”停止后台任务。";
@@ -1243,6 +1337,7 @@ function setupRealtime({token, request, render, write, poll}) {
     const changed = state && state.voice_scope !== next.voice_scope;
     state = next;
     const vision = usable(next), audio = audioAllowed(next);
+    const lostRecall = session?.recall && !samePreview(session,next);
     const lost = session && (session.provider !== next.realtime || ((session.check || session.chat) && !emptyProject()) ||
       (session.gap && (session.gap.revision !== next.revision || session.gap.files !== next.selected.join("\n"))) ||
       (session.audioOnly ? !audio || session.scope !== next.voice_scope :
@@ -1251,6 +1346,9 @@ function setupRealtime({token, request, render, write, poll}) {
       if (offline || !navigator.onLine || next.realtime !== "local") forgetDevices();
       quiet();
       close("项目或连接已变化，对话结束。");
+    } else if (lostRecall) {
+      quiet();
+      close("预览版本已变化，回看和麦克风已关闭。");
     } else if (lost) {
       // A first-turn failure invalidates the mic, not consent to hear the failure.
       const failed = next.realtime === "local" && next.phase === "FAILED" &&
@@ -1260,6 +1358,12 @@ function setupRealtime({token, request, render, write, poll}) {
     }
     if (next.revision !== rollback) rollback = null;
     const job = session, local = next.realtime === "local";
+    panel.toggleAttribute("data-recall", !!job?.recall);
+    const showRecall = !job && recallScope(next) && !modes.some(mode => mode.checked);
+    el("rtRecallBox").hidden = !showRecall;
+    recall.hidden = !showRecall || !recallMount(el("live"),next);
+    reload.hidden = !showRecall || !recall.hidden;
+    recall.disabled = reload.disabled = busy || offline || releasing || rollback !== null;
     const cloud = next.realtime === "openai";
     panel.hidden = !vision && !local;
     if (job?.hands) job.locked = busy || locked || offline;
@@ -1267,7 +1371,7 @@ function setupRealtime({token, request, render, write, poll}) {
     if (panel.hidden) return;
     el("rtPace").hidden = !next.stream_notes || !!job;
     syncNotes(job, busy || offline || locked);
-    el("rtProgress").hidden = !local || !!job?.check;
+    el("rtProgress").hidden = !local || !!job?.check || !!job?.recall;
     if (local) {
       el("rtCue").textContent = progress.sync(next, !!job?.notes || blocked() || !!job?.turn || offline);
       announce.disabled = offline || next.phase === "LISTENING";
@@ -1285,6 +1389,7 @@ function setupRealtime({token, request, render, write, poll}) {
       speaking:"正在听…",processing:job?.turn?.transcribed && !job.notes ? "正在回答…" :
         "正在本机转写…",ready:"麦克风已开启"}[status];
     el("rtModel").textContent = job?.check ? "SenseVoice + FireRedASR2 · 本机" : cloud ? "OpenAI Realtime · 云端" : "Qwen3-VL · 本机";
+    if (job?.recall) el("rtModel").textContent = "只读回看 · 第 " + next.iteration + " 版 · 本机最近 3 秒";
     if (next.hands_free && job && !job.probe && !job.opening) {
       el("rtModel").textContent += job.hands ? " · 语音确认已开启" : " · 未开启语音确认";
     }
@@ -1331,7 +1436,7 @@ function setupRealtime({token, request, render, write, poll}) {
       mic.textContent = compare.checked ? "只开麦 · 只对照转写" : "只开麦 · 本机对话";
     }
     end.hidden = !job;
-    end.textContent = job?.probe ? "取消检测" : "结束对话";
+    end.textContent = job?.recall ? "结束回看并关麦" : job?.probe ? "取消检测" : "结束对话";
     if (!job) el("rtTime").textContent = "";
     el("rtStop").hidden = !job || !allowed("stop");
     el("rtStop").disabled = busy || offline;

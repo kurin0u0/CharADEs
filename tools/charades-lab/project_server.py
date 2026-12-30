@@ -53,6 +53,7 @@ class ProjectHandler(SpeechHandler):
         "/realtime.css": ("realtime.css", "text/css"),
         "/dialogue.js": ("dialogue.js", "text/javascript"),
         "/dialogue_audio.js": ("dialogue_audio.js", "text/javascript"),
+        "/recall.js": ("recall.js", "text/javascript"),
         "/dialogue_frame.js": ("dialogue_frame.js", "text/javascript"),
         "/dialogue.css": ("dialogue.css", "text/css"),
         "/project.css": ("project.css", "text/css"),

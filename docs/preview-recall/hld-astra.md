@@ -9,3 +9,7 @@
 | 评测器 | 隔离生成与评分，复用生产选择器和读字路径 | 不读用户页面，不存媒体，不接 Harness |
 
 沿用 [Realtime](../03-specs/api/realtime-preview-api-astra.md) 的本机进程与单轮取消。只读回看使用独立授权，不混用连续口述、语音审批、当前单帧对话或手动圈选。全图变化会漏掉小字，决策依据见 [ADR 0024](../adr/0024-preview-recall-astra.md)。
+
+## #80 调用链
+
+[预览挂载](../../tools/charades-lab/project.js)核对首次加载的版本。[限制取帧](../../tools/charades-lab/dialogue_frame.js)只在专用授权后启动。[对话](../../tools/charades-lab/realtime.js)在起声绑定证据、完整答复后核对最新状态。[服务](../../tools/charades-lab/realtime.py)独立校验、解码和取消。回看结果不经过可执行的口令分发。现有手动控制与普通口述另行授权。

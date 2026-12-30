@@ -120,6 +120,28 @@ test("duplicate timestamp and missing samples cannot fake stability", () => {
   }
 });
 
+test("a small field edit outside the restored warning band can remain", () => {
+  function mark(x,y,w,h) {
+    return (label,box) => {
+      box(x,y,w,h);
+    };
+  }
+  function afterEdit(draw) {
+    const r = replay(undefined,one,one);
+    const end = sample(300,draw);
+    for (let i=0; i<end.data.length; i+=4) {
+      if (end.data[i] !== 255) end.data.fill(0,i,i+3);
+    }
+    r.push(end);
+    return r.take(400);
+  }
+  assert.equal(afterEdit(mark(15,15,12,10)).kind,"middle");
+  assert.equal(afterEdit(mark(15,45,12,6)).kind,"none");
+  assert.equal(afterEdit(mark(15,15,48,10)).kind,"middle");
+  assert.equal(afterEdit(mark(15,15,49,10)).kind,"none");
+  assert.equal(replay(undefined,one,one,mark(15,15,4,10)).take(400).kind,"none");
+});
+
 test("clear, gap, unknown activity, time reversal, invalid pixels, resize or scene switch drop evidence", () => {
   const ready = () => replay(undefined, one, one, undefined);
   assert.deepEqual(ready().take(290), empty);

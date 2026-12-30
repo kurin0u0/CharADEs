@@ -7,6 +7,7 @@ import threading
 import time
 
 import acoustic
+import preview_recall
 import spoken_quantity
 import voice_approval
 from provider import Cancelled, LabError
@@ -15,6 +16,7 @@ from streaming_asr import MAX_PCM, finalize
 from visual import encode_png
 
 SHORT_PCM = 8 * 16000 * 2
+RECALL_PCM = 12 * 16000 * 2
 # 60 s of local speech plus 60 pre-roll and 8 tail windows of 20 ms.
 LOCAL_PCM = (60 * 50 + 60 + 8) * 640
 
@@ -108,6 +110,7 @@ class Room:
         self.lab, self.decode, self.model = lab, decode, model
         self.lock = threading.RLock()
         self.timer = self.turn = self.sid = self.task = self.scope = None
+        self.recall = False
         self.hands_free = False
         self.approval = None
         self.pending = None
@@ -119,7 +122,7 @@ class Room:
         self.caption_number = 0
         self.feed = None
 
-    def snapshot(self, revision=None, *, audio_only=False, asr_check=False):
+    def snapshot(self, revision=None, *, audio_only=False, asr_check=False, recall=False):
         lab = self.lab
         with lab.lock:
             if (
@@ -133,6 +136,8 @@ class Room:
                 raise LabError("当前预览或版本已失效。")
             if asr_check and (not audio_only or lab.phase != "IDLE" or lab.selected):
                 raise LabError("试用复听需要空闲且未选文件。")
+            if recall and (audio_only or lab.realtime != "local" or lab.phase != "PREVIEW_ALIGN"):
+                raise LabError("只读回看需要稳定的本机预览。")
             if audio_only:
                 if lab.realtime != "local" or not lab.voice_scope:
                     raise LabError("仅本机支持纯语音。")
@@ -142,34 +147,38 @@ class Room:
             url = lab.runtime.url if lab.runtime else ""
             if lab.phase == "IDLE" or not lab.iteration or not lab.task or not url:
                 raise LabError("预览未就绪。")
-            return lab.task, url, lab.phase, lab.iteration
+            # HMR retains the URL and undo reuses an iteration. Only a recall
+            # grant pins both counters, so ordinary speech can still span edits.
+            scope = (url, lab.revision, lab.iteration) if recall else url
+            return lab.task, scope, lab.phase, lab.iteration
 
     def invalidate(self):
         # Do not nest the project and room locks or revoke a newer grant.
         with self.lock:
             if not self.sid:
                 return
-            sid, task, scope, deadline = self.sid, self.task, self.scope, self.deadline
+            sid, task, scope, deadline, recall = self.sid, self.task, self.scope, self.deadline, self.recall
         try:
-            current, key, _, _ = self.snapshot(audio_only=task is None)
+            current, key, _, _ = self.snapshot(audio_only=task is None, recall=recall)
             if task is current and scope == key and time.monotonic() < deadline:
                 return
         except LabError:
             pass
         self.close(sid)
 
-    def open(self, revision, provider, audio_only=False, hands_free=False):
+    def open(self, revision, provider, audio_only=False, hands_free=False, recall=False):
         if hands_free and not (audio_only and self.captions and getattr(self.lab, "hands_free", False)):
             raise LabError("未启用纯语音审批。")
         if provider != self.lab.realtime:
             raise LabError("服务不匹配。")
         self.invalidate()
-        task, scope, _, _ = self.snapshot(revision, audio_only=audio_only)
+        task, scope, _, _ = self.snapshot(revision, audio_only=audio_only, recall=recall)
         with self.lock:
             if self.shutdown or self.sid:
                 raise LabError("已有实时对话，请先结束。")
-            if self.clear_reply:
+            if self.clear_reply and not recall:
                 self.clear_reply()
+            self.recall = recall
             self.hands_free = hands_free
             self.approval = None
             self.task, self.scope = task, scope
@@ -193,13 +202,14 @@ class Room:
                 self.shutdown = True
             elif sid != self.sid:
                 return
-            if self.clear_reply:
+            if self.clear_reply and not self.recall:
                 self.clear_reply()
             if self.timer:
                 self.timer.cancel()
             active = self.turn
             self.timer = self.sid = self.task = self.scope = self.turn = None
             self.feed = None
+            self.recall = False
             self.hands_free = False
             self.approval = None
             self.pending = None
@@ -231,7 +241,7 @@ class Room:
         try:
             self.invalidate()
             with self.lock:
-                if sid != self.sid or number <= self.last or number < self.caption_number:
+                if self.recall or sid != self.sid or number <= self.last or number < self.caption_number:
                     raise LabError("字幕已失效。")
                 if number > self.caption_number:
                     if index != 1:
@@ -263,14 +273,16 @@ class Room:
             self.caption_lock.release()
 
     def begin(self, sid, number, revision, *, has_frame=False, voice=False, asr_check=False,
-              chat=False, answer=None, prefer=False, partial=False):
+              chat=False, answer=None, prefer=False, partial=False, recall=None):
         with self.lock:
-            if not self.sid or self.sid != sid:
+            if not self.sid or self.sid != sid or self.recall != (recall is not None):
                 raise LabError("会话已失效。")
             audio_only = self.task is None
         if audio_only and has_frame:
             raise LabError("纯语音会话不能附带画面。")
-        task, scope, phase, version = self.snapshot(revision, audio_only=audio_only, asr_check=asr_check or chat)
+        task, scope, phase, version = self.snapshot(
+            revision, audio_only=audio_only, asr_check=asr_check or chat, recall=recall is not None,
+        )
         binding = None
         if asr_check or chat or prefer:
             with self.lab.lock:
@@ -301,6 +313,7 @@ class Room:
             # Each accepted turn spends the previous opportunity even if
             # ASR fails, is interrupted, or yields a non-command.
             turn.voice = voice
+            turn.recall = recall
             turn.asr_check, turn.chat, turn.binding = asr_check, chat, binding
             turn.gap = self.pending[2] if answer is not None else None
             self.pending = None
@@ -318,7 +331,7 @@ class Room:
             if self.turn is not turn:
                 raise Cancelled()
             audio_only = self.task is None
-        task, scope, _, _ = self.snapshot(audio_only=audio_only)
+        task, scope, _, _ = self.snapshot(audio_only=audio_only, recall=turn.recall is not None)
         if turn.binding:
             with self.lab.lock:
                 lab = self.lab
@@ -447,6 +460,26 @@ class Room:
             event["relisten"] = suggestion
         return event, text
 
+    def _recall(self, turn, text, frame, version, send):
+        def emit(event):
+            self.check(turn)
+            send(event)
+
+        # Reject controls before echoing any transcript. Neither the model
+        # nor the selected pixels can produce an action or a project note.
+        if command(text) == "end":
+            emit({"control": "end"})
+            return
+        if acoustic.excluded(text):
+            emit({"control": "ignored"})
+            return
+        emit({"heard": text, "phase": "PREVIEW_ALIGN", "iteration": version})
+        reply = preview_recall.answer(
+            self.model, turn, text, turn.recall, frame, version, lambda: self.check(turn),
+        )
+        emit({"delta": reply})
+        emit({"done": True, "tokens": turn.usage})
+
     def stream(self, context, pcm, frame, send, *, partial=False, notes=False, prefer=False):
         turn, phase, version, history = context
         long = turn.binding and len(pcm) > acoustic.MAX_AUDIO
@@ -455,7 +488,7 @@ class Room:
         limit.start()
         try:
             self.check(turn)
-            maximum = 1500 if self.captions else 500
+            maximum = 1500 if self.captions and turn.recall is None else 500
             if self.captions:
                 text = finalize(pcm, self.decode, lambda: self.check(turn))
             else:
@@ -467,6 +500,9 @@ class Room:
                 return
             if not text or len(text) > maximum or not text.isprintable():
                 send({"control": "unclear"})
+                return
+            if turn.recall is not None:
+                self._recall(turn, text, frame, version, send)
                 return
             # A new microphone grant may be plain chat even with a reviewed
             # Spec. Don't let the dialogue model answer or echo an approval.
@@ -546,6 +582,23 @@ def _sid(s):
     return isinstance(s, str) and bool(re.fullmatch("[0-9a-f]{48}", s))
 
 
+def _recall_header(headers, width, height):
+    if "X-Lab-Recall" not in headers:
+        return None
+    (kind,) = headers.get_all("X-Lab-Recall")
+    # Keep this opt-in path closed to notes, approvals, partial audio,
+    # caption chunks, ASR flags and future extensions of normal turns.
+    allowed = {"x-lab-" + name for name in ("token", "session", "revision", "turn", "width", "height", "recall")}
+    if (
+        any(name.lower().startswith("x-lab-") and name.lower() not in allowed for name in headers)
+        or kind not in (*preview_recall.REGIONS, "none", "multiple")
+        or (kind in preview_recall.REGIONS) != bool(width)
+        or max(width, height) > preview_recall.MAX_EDGE
+    ):
+        raise ValueError
+    return kind
+
+
 def handle(handler):
     """Same origin loopback only. A turn is PCM followed by tightly packed RGB."""
     room = handler.server.room
@@ -554,7 +607,7 @@ def handle(handler):
     if not room or not handler.valid_write(mime):
         return handler.reply(403, {"error": "未授权。"})
     try:
-        if "Content-Encoding" in handler.headers:
+        if "Content-Encoding" in handler.headers or (op != "turn" and "X-Lab-Recall" in handler.headers):
             raise ValueError
         if op == "caption":
             (sid,) = handler.headers.get_all("X-Lab-Session", [])
@@ -581,6 +634,7 @@ def handle(handler):
             ):
                 raise ValueError
             size = width * height * 3
+            recall = _recall_header(handler.headers, width, height)
             local = room.lab.realtime == "local"
             flags = handler.headers.get_all("X-Lab-Partial", [])
             if flags and (not local or size or flags != ["1"]):
@@ -607,6 +661,8 @@ def handle(handler):
                 if not _number(answer) or values != [str(answer)] or not (chat or prefer) or voice:
                     raise ValueError
             limit = (MAX_PCM if room.captions else LOCAL_PCM) if local else SHORT_PCM
+            if recall is not None:
+                limit = RECALL_PCM
             body = handler.body(limit + size)
             n = len(body) - size
             if n <= 0 or n % 2:
@@ -614,7 +670,7 @@ def handle(handler):
             frame = (width, height, body[n:]) if size else None
             context = room.begin(sid, number, revision, has_frame=frame is not None,
                                  voice=bool(voice), asr_check=bool(check), chat=bool(chat),
-                                 answer=answer, prefer=bool(prefer), partial=bool(flags))
+                                 answer=answer, prefer=bool(prefer), partial=bool(flags), recall=recall)
         else:
             data = json.loads(
                 handler.body(512).decode(), object_pairs_hook=unique_fields
@@ -623,8 +679,10 @@ def handle(handler):
                 raise ValueError
             if (
                 op == "open"
-                and set(data) in ({"revision", "provider"}, {"revision", "provider", "audio_only"},
+                and set(data) in ({"revision", "provider"}, {"revision", "provider", "recall"},
+                                  {"revision", "provider", "audio_only"},
                                   {"revision", "provider", "audio_only", "hands_free"})
+                and data.get("recall", True) is True
                 and data.get("hands_free", True) is True
                 and data.get("audio_only", True) is True
                 and _number(data["revision"])
