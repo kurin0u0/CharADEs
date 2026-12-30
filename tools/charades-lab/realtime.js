@@ -1,7 +1,7 @@
 "use strict";
 
 // Model text is display-only. Commands arrive as a separate local ASR event.
-function setupRealtime({token, request, render, write, poll, recallMount, remount}) {
+function setupRealtime({token, request, render, write, poll, recallMount, canOpenRecall, remount}) {
   const el = id => document.getElementById(id);
   const panel = el("rtPanel"), start = el("rtStart"), end = el("rtEnd"), canvas = el("rtFrame");
   const recall = el("rtRecall"), reload = el("rtRemount");
@@ -541,7 +541,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, remoun
     job.initialRevision === s.revision && job.branch === s.branch && job.url === s.dev_url &&
     recallMount(job.frame, s);
   reload.onclick = event => {
-    if (!event.isTrusted || reload.hidden || reload.disabled || session || !recallScope(state)) return;
+    if (!event.isTrusted || reload.hidden || reload.disabled || !canOpenRecall() || !recallScope(state)) return;
     if (window.confirm("重载会清空预览中尚未保存的输入。重载后仍需单独授权回看。继续吗？")) remount();
   };
 
@@ -1129,7 +1129,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, remoun
     const frame = el("live"), stage = el("stage");
     if (!audioOnly && !frame) return;
     if (recalling) {
-      if (!recallScope(state) || !recallMount(frame,state) || modes.some(mode => mode.checked)) return;
+      if (!canOpenRecall() || !recallScope(state) || !recallMount(frame,state) || modes.some(mode => mode.checked)) return;
       quiet();
     }
     if (state.realtime === "openai" && !window.confirm(el("rtConsent").textContent + " 确认外发并使用 API 额度？")) return;
@@ -1363,7 +1363,8 @@ function setupRealtime({token, request, render, write, poll, recallMount, remoun
     el("rtRecallBox").hidden = !showRecall;
     recall.hidden = !showRecall || !recallMount(el("live"),next);
     reload.hidden = !showRecall || !recall.hidden;
-    recall.disabled = reload.disabled = busy || offline || releasing || rollback !== null;
+    recall.disabled = reload.disabled = !showRecall || busy || offline || locked || releasing ||
+      rollback !== null || !canOpenRecall();
     const cloud = next.realtime === "openai";
     panel.hidden = !vision && !local;
     if (job?.hands) job.locked = busy || locked || offline;

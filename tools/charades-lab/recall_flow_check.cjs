@@ -216,6 +216,34 @@ async function check(page, url, server) {
   const first = await read(), frame = page.frame({url:first.dev_url});
   const source = () => fs.readFileSync(path.join(first.worktree,"src/App.jsx"),"utf8");
   const before = source();
+  async function gated() {
+    // Exercise stale-click guards as well as the rendered disabled state.
+    // CLI modes are exclusive. Simulate an occupied peer inside the fixture.
+    return page.evaluate(() => {
+      const buttons = ["rtRecall","rtRemount"].map(id => document.getElementById(id));
+      const original = document.getElementById("live");
+      const locked = () => {
+        renderVoiceControls();
+        remount();
+        return buttons.every(b => b.disabled) && original === document.getElementById("live");
+      };
+      const results = [];
+      const prior = unlock;
+      unlock = performance.now()+1000;
+      try { results.push(locked()); }
+      finally { unlock = prior; }
+      for (const owner of [visual,dialogue]) {
+        const descriptor = Object.getOwnPropertyDescriptor(owner,"active");
+        Object.defineProperty(owner,"active",{configurable:true,value:true});
+        try { results.push(locked()); }
+        finally { Object.defineProperty(owner,"active",descriptor); }
+      }
+      renderVoiceControls();
+      return results;
+    });
+  }
+  await field("rtRecall:enabled").waitFor();
+  assert.deepEqual(await gated(),[true,true,true]);
   await frame.evaluate(() => { window.sameDocument = true; });
   assert.equal(await page.evaluate(() => fixture.calls + fixture.screens),0);
   await start();

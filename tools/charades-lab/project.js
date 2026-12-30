@@ -60,13 +60,18 @@ function recallMount(frame, s) {
     mounted.iteration === s.iteration && mounted.branch === s.branch &&
     frame.src === s.dev_url && mounted.address === frame.src;
 }
+function canOpenRecall() {
+  return previewReady(state) && performance.now() >= unlock && !replacing &&
+    !realtime.active && !visual.active && !dialogue.active && !pendingMic && !recorder;
+}
 function remount() {
-  if (busy || offline || realtime.active || visual.active || state.phase !== "PREVIEW_ALIGN") return;
+  if (!canOpenRecall()) return;
   $("live")?.remove();
   showLive(state);
   renderVoiceControls();
 }
-const realtime = setupRealtime({token, request, render:renderVoiceControls, write, poll, recallMount, remount});
+const realtime = setupRealtime({token, request, render:renderVoiceControls, write, poll,
+  recallMount, canOpenRecall, remount});
 const dialogue = setupDialogue({
   request, render,
   acceptTurn(next) {
