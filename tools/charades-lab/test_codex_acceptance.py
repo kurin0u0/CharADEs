@@ -55,6 +55,19 @@ class RoutingTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_local_schema_turn_is_tool_free_without_changing_input_or_schema(self):
+        from codex_relay import model_request
+        data = {"model": "charades-local", "stream": True, "input": [{"role": "user"}],
+                "text": {"format": {"type": "json_schema", "schema": {"type": "object"}}}}
+        extra = {"tools": [{"name": "message_user", "type": "namespace"}],
+                 "tool_choice": "auto", "parallel_tool_calls": True}
+        self.assertEqual(json.loads(model_request(data | extra)), data)
+        self.assertEqual(json.loads(model_request(data)), data)
+        for invalid in ({"tools": [{"name": "shell"}]}, {"tool_choice": "required"},
+                        {"text": {}}, {"stream": False}, {"model": "other"}):
+            with self.assertRaises(ValueError):
+                model_request(data | extra | invalid)
+
     def test_relay_accepts_one_explicit_target(self):
         from codex_relay import admitted
         fields = {"Content-Length": "8", "Host": "127.0.0.1:9876", "X-Charades": "one"}

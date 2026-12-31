@@ -18,8 +18,10 @@ import provider
 import test_project
 import test_project_iterations
 import test_project_stack
+import test_vite_process
 from project import ProjectLab
-from project_git import Task, git
+from project_git import Project, Task, git
+from project_vite import Vite, configure
 from provider import Cancelled, LabError
 from spoken import json_receipt
 
@@ -292,6 +294,89 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(done["usage"][-1]["tokens"], test_project.USAGE)
         f.task.apply.assert_not_called()
         f.task.commit.assert_not_called()
+
+
+class ServingTests(unittest.TestCase):
+    """Only an unpublished first preview belongs to this execution."""
+
+    def setUp(self):
+        repo = test_vite_process.ViteProcessTests()
+        self.addCleanup(repo.doCleanups)
+        repo.setUp()
+        runner = repo.home / "vite" / "runner.mjs"
+        runner.parent.mkdir()
+        runner.write_text(test_vite_process.RUNNER)
+        self.enterContext(patch("project_vite.RUNNER", runner))
+        self.enterContext(patch("project_vite.check_runtime", return_value=sys.executable))
+        project = Project(repo.repo, repo.home / "tasks", dynamic=True)
+        configure(project, "ui")
+        self.f = f = test_project_iterations.IterationTests()
+        f.lab = ProjectLab(project)
+        self.addCleanup(f.lab.close)
+        f.lab.origin = test_vite_process.ORIGIN
+        f.act("select", file=test_vite_process.APP)
+        f.query = self.enterContext(patch("project_model.query"))
+        f.draft()
+        f.query.return_value = {"edits": [{"old": "old", "new": "edited"}]}, TOKENS
+
+    def stop(self, before):
+        f = self.f
+        entered, release = threading.Event(), threading.Event()
+        launch, spawn = Vite._start, subprocess.Popen
+        children = []
+
+        def pause(*args):
+            if not before:
+                launch(*args)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError
+            if before:
+                launch(*args)
+
+        def observe(argv, *args, **kwargs):
+            child = spawn(argv, *args, **kwargs)
+            if argv[-1] == "serve":
+                children.append(child)
+            return child
+
+        with patch.object(Vite, "_start", pause), patch("project_vite.subprocess.Popen", observe):
+            f.act("approve")
+            try:
+                self.assertTrue(entered.wait(8))
+                f.act("stop")
+            finally:
+                release.set()
+            state = f.wait("CANCELLED")
+        self.assertEqual(state["actions"], ["discard"])
+        self.assertEqual(state["usage"][-1]["tokens"], TOKENS)
+        self.assertFalse(state["diff"] or state["dev_url"])
+        self.assertEqual(len(children), 0 if before else 1)
+        if not before:
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(children[0].pid, 0)
+            report = f.lab.cancel.report()
+            self.assertIn("vite_serve", report["resources"])
+            serve = report["resources"]["vite_serve"]
+            self.assertTrue(serve["confirmed"])
+            self.assertLessEqual(report["t0_ns"], serve["term_ns"])
+            self.assertLessEqual(serve["term_ns"], serve["exited_ns"])
+            self.assertLessEqual(serve["exited_ns"], report["sealed_ns"])
+            self.assertGreaterEqual(report["total_ms"], (serve["exited_ns"]-report["t0_ns"])/1e6)
+
+    def test_e2_stop_before_server_admission(self):
+        self.stop(True)
+
+    def test_e5_stop_with_unpublished_server(self):
+        self.stop(False)
+
+    def test_e1_published_server_is_transferred_not_exited(self):
+        self.f.act("approve")
+        self.assertEqual(self.f.wait("PREVIEW_ALIGN")["dev_url"], test_vite_process.ADDRESS)
+        self.assertTrue(self.f.lab.runtime.running)
+        report = self.f.lab.cancel.report()
+        self.assertFalse(report["uncertain"])
+        self.assertNotIn("vite_serve", report["resources"])
 
 
 class WorktreeTests(unittest.TestCase):
