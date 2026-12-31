@@ -33,17 +33,17 @@ _QUOTES = {"「": "」", "『": "』", "“": "”", "‘": "’", '"': '"', "'"
 
 
 def _unquoted(text):
-    """Never parse an example inside a quotation, including an unfinished one."""
+    """Skip quoted contents, retaining the delimiters as barriers for ^ and $."""
     ends = []
     start = 0
     for i, char in enumerate(text):
         if ends and char == ends[-1]:
             ends.pop()
             if not ends:
-                start = i + 1
+                start = i  # The closing quote still precedes the following words.
         elif char in _QUOTES:
             if not ends:
-                yield text[start:i]
+                yield text[start:i + 1]  # An opener, even unmatched, is not end of input.
             ends.append(_QUOTES[char])
     if not ends:
         yield text[start:]
