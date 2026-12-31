@@ -9,6 +9,35 @@ import test_voice_session as voice
 
 
 class Decisions(unittest.TestCase):
+    def test_preference_cannot_change_an_explicit_target(self):
+        for a, b in (
+            ("嗯，把长度提示改成深蓝色。", "把输入框改成深蓝色"),
+            ("把备注改成墨绿色", "呃把重名提示改成墨绿色"),
+            ("给搜索框加个长度限制", "给标题加个长度限制"),
+        ):
+            for first, second in ((a, b), (b, a)):
+                with self.subTest(first=first, second=second):
+                    self.assertEqual(
+                        acoustic.decide(first, second, prefer=True),
+                        {"decision": "repeat", "text": second},
+                    )
+                    self.assertIsNone(acoustic.decide(first, second))
+
+    def test_target_comparison_is_limited_to_the_same_complete_operation(self):
+        for first, second in (
+            ("把标题改成蓝色", "把标题改成绿色"),
+            ("把标题改成蓝色", "把备注改成绿色"),
+            ("给标题加个长度限制", "把备注改成红色"),
+            ("把标题改成红色再加粗", "把备注改成红色再加粗"),
+            ("把标题改成红色", "把小标题改成红色"),
+            ("给备注加个长限制", "给备注加个长度限制"),
+        ):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(
+                    acoustic.decide(first, second, prefer=True),
+                    {"decision": "use", "text": second},
+                )
+
     def test_only_complete_equivalent_phrases_can_replace_the_final(self):
         for first, second in (
             ("十个字福", "十个字符"),
