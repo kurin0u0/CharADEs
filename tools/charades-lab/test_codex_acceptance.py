@@ -171,6 +171,32 @@ class ReceiptTests(unittest.TestCase):
 
 
 class LocalStopTests(unittest.TestCase):
+    def test_relay_delay_does_not_delay_model_stop(self):
+        from codex_local import LocalCall
+        from execution import Execution
+        from provider import ExitUnconfirmed
+        turn = Execution(local=True)
+        call = LocalCall(turn)
+        signalled = threading.Event()
+        observed = []
+        for role in ("model", "relay"):
+            turn.begin(role)
+            proc = call.groups[role] = Mock()
+            proc.poll.return_value = None
+
+        def stop(proc, *, execution, name):
+            if name == "relay":
+                observed.append(signalled.wait(1))
+                raise ExitUnconfirmed("delayed")
+            signalled.set()
+
+        turn.set()
+        with patch("codex_local.stop_process", stop), self.assertRaises(ExitUnconfirmed):
+            call._retire()
+        self.assertTrue(turn.uncertain)
+        self.assertTrue(turn.resources["model"]["confirmed"])
+        self.assertEqual(observed, [True])
+
     def test_stop_reaches_model_while_cli_still_running(self):
         from codex_local import LocalCall
         from execution import Execution
