@@ -34,6 +34,24 @@ def command(exit_code=0, status="completed"):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_usage_must_be_safe_for_the_browser(self):
+        limit = 2**53 - 1
+        for value in (0, limit, limit + 1, -1, True, 1.5, None):
+            with self.subTest(value=value):
+                counts = {"input_tokens": value, "output_tokens": 0}
+                expected = counts if type(value) is int and 0 <= value <= limit else None
+                self.assertEqual(provider.verify_turn(
+                    0, stream(START, command(), dict(END, usage=counts))
+                ), expected)
+
+    def test_duplicate_keys_are_not_receipts(self):
+        raw = stream(START, command()) + (
+            '{"type":"turn.completed","usage":{"input_tokens":2,'
+            '"input_tokens":3,"output_tokens":1}}\n'
+        )
+        with self.assertRaises(provider.LabError):
+            provider.verify_turn(0, raw)
+
     def test_valid_turn_with_warning(self):
         warning = {"type": "item.completed", "item": {"type": "error", "severity": "warning"}}
         provider.verify_turn(0, stream(START, warning, command(), END))
