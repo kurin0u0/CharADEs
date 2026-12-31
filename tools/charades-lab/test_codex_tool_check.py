@@ -90,3 +90,38 @@ class FixtureTests(unittest.TestCase):
             tool.sample("first")
         listener.assert_not_called()
         run.assert_not_called()
+
+    def test_timeout_seals_before_harness_release_and_keeps_directory(self):
+        seals = []
+
+        def observe(probe, future):
+            probe.pids["tool"] = 99
+            probe.execution.begin("tool")
+            return True
+
+        def release(probe):
+            seals.append(probe.execution.sealed)
+
+        with patch.object(tool, "preflight"), patch.object(tool, "LoopbackServer"), \
+                patch.object(tool.tempfile, "mkdtemp", return_value=str(self.home)), \
+                patch.object(tool, "run_cli", side_effect=tool.Cancelled()), \
+                patch.object(tool.Probe, "observe", observe), patch.object(tool.Probe, "release", release), \
+                patch.object(tool, "time") as clock, patch.object(tool.os, "kill", side_effect=ProcessLookupError):
+            # First deadline expires before a proof. The harness then sees the exit.
+            clock.monotonic.side_effect = [0, 3, 4, 4]
+            result = tool.sample("tool")
+        self.assertEqual(seals, [True])
+        self.assertTrue(result["failed"])
+        self.assertTrue(result["report"]["uncertain"])
+        self.assertIsNone(result["report"]["resources"]["tool"]["exited_ns"])
+        self.assertTrue((self.home / "tool").exists())
+
+    def test_permission_loss_cannot_confirm_exit(self):
+        job = self.job
+        job.pids["tool"] = 99
+        job.execution.begin("tool")
+        with patch.object(tool.os, "kill", side_effect=PermissionError):
+            self.assertFalse(job.reap_tools())
+        self.assertTrue(job.execution.uncertain)
+        self.assertFalse(job.execution.resources["tool"]["timed_out"])
+        self.assertIsNone(job.execution.resources["tool"]["exited_ns"])

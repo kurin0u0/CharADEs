@@ -268,6 +268,22 @@ class ExitTests(unittest.TestCase):
         e.finish("relay")
         self.assertEqual(e.report(), before)
 
+    def test_unconfirmed_exit_is_final_before_seal(self):
+        for timeout in (True, False):
+            e = Execution()
+            e.begin("tool")
+            e.set()
+            e.finish("tool", confirmed=False, timed_out=timeout)
+            original = e.report()
+            e.finish("tool")
+            e.not_started("tool")
+            e.signal("tool", forced=True)
+            self.assertEqual(e.report(), original)
+            e.seal()
+            self.assertTrue(e.uncertain)
+            self.assertIsNone(e.report()["resources"]["tool"]["exited_ns"])
+            self.assertIsNone(e.report()["on_time"])
+
     def test_termination_handler_flushes_while_pipes_under_pressure(self):
         # Readiness FD is independent of the full stdin and flooded stderr.
         ready, writer = os.pipe()
