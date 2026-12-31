@@ -1,0 +1,94 @@
+"""Real Room, deterministic readings and fake Qwen. No audio, models or project actions."""
+
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+import natural_speech_bench as bench
+
+
+def sample(case="V1"):
+    text = bench.probe.TEXTS[case].replace("/", "")
+    return dict(id=case, case=case, first=text, second=text)
+
+
+class Paired(unittest.TestCase):
+    def test_chat_and_notes_use_each_version_without_merging(self):
+        for notes in (False, True):
+            for a, b, expected in (
+                ("请把标题改成红色", "请把备注改成红色", ("conflict", None)),
+                ("标题最多十个字符", "标题最多二十个字符", ("number", None)),
+                ("十秒", "十分钟", ("unit", None)),
+                ("三秒", "四分钟", ("both", None)),
+                ("十个字符", "10个字符", ("first", "十个字符")),
+                ("把标题改成灰色", "请把标题改成灰色", ("second", "请把标题改成灰色")),
+                ("把标题改成绿色", None, ("fallback", "把标题改成绿色")),
+                (None, "把标题改成绿色", ("missing", None)),
+            ):
+                with self.subTest(notes=notes, expected=expected):
+                    self.assertEqual(bench.route(a, b, notes), expected)
+
+    def test_no_delivery_on_conflict_or_quantity_gap(self):
+        model = Mock()
+        for notes in (False, True):
+            for pair in (dict(sample(), second="请把备注改成红色"), dict(sample("V6"), second="备注最多五十个字符")):
+                r = bench.trial(model, 2, pair, notes)
+                self.assertFalse(r["passed"])
+                self.assertNotIn("model_ms", r)
+                self.assertNotIn("interpretation", r)
+        model.assert_not_called()
+        model.clarify.assert_not_called()
+
+    def test_failed_second_cannot_count_even_when_first_was_right(self):
+        model = Mock(return_value=["把标题改成红色"])
+        row = bench.trial(model, 2, dict(sample(), second=None), False)
+        self.assertEqual(row["route"], "fallback")
+        self.assertTrue(row["incomplete"] and row["delivered"])
+        self.assertFalse(row["passed"])
+        self.assertEqual(model.call_args.kwargs["text"], sample()["first"])
+        self.assertEqual(model.call_args.kwargs["history"], [])
+
+    def test_coverage_is_not_proof_of_faithful_interpretation(self):
+        self.assertEqual(bench.judge("V6", None, "备注最多15个字"), "verified")
+        self.assertEqual(bench.judge("V6", None, "备注最多50个字"), "extra_number")
+        self.assertEqual(bench.judge("V6", None, "备注最多15个字节"), "quantity_or_unit")
+        self.assertEqual(bench.judge("V5", None, "标题最多十个字符，提示放在输入框下方"), "negation")
+        self.assertEqual(bench.judge("V2", None, "备注最多允许多少个字符？"), "verified")
+        self.assertEqual(bench.judge("V2", None, "备注最多允许多少个字符，十个吗？"), "extra_number")
+        self.assertNotEqual(bench.judge("V4", None, "把重名提示改成红色，再把长度提示改成灰色"), "verified")
+        self.assertNotEqual(bench.judge("V7", None, "备注最多允许多少个字符？"), "verified")
+        card = dict(scope=bench.SCOPE, goal="", behavior="备注最多十五个字符", question="",
+                    acceptance="备注最多五十个字符", non_goals="")
+        self.assertEqual(bench.judge("V6", card, "收到"), "extra_number")
+
+    def test_missing_model_and_failed_reply_keep_denominator(self):
+        model = Mock()
+        model.clarify.side_effect = TimeoutError("do not print")
+        r = bench.trial(model, 2, sample("V5"), True)
+        self.assertEqual(model.clarify.call_args.args[:3], ([sample("V5")["first"]], None, bench.SCOPE))
+        self.assertEqual(r["interpretation"], "timeout")
+        self.assertIn("model_ms", r)
+        self.assertFalse(r["passed"])
+        self.assertNotIn("do not print", json.dumps(r))
+        self.assertEqual(bench.trial(None, 2, sample(), True)["interpretation"], "unavailable")
+
+    def test_pairing_separates_controls_and_penalizes_regression(self):
+        rows = [dict(sample(case), id=k) for k, (case, _, _) in bench.probe.PLAN.items()]
+        first, second = list(bench.probe.PLAN)[:2]
+        def result(ok):
+            return dict(paths={path: {
+                row["id"]: dict(passed=row["id"] in (ok, "V5", "V6"), route="same",
+                                model_ms=index, delivered=True, interpretation="unverified")
+                for index, row in enumerate(rows + [sample("V5"), sample("V6")], 1)
+            } for path in bench.PATHS})
+        with patch.object(bench, "baseline", return_value=result(first)) as old, \
+                patch.object(bench, "measure", return_value=result(second)) as new:
+            data = bench.compare(rows)
+            with self.assertRaises(ValueError):
+                bench.compare(rows[::-1])
+            self.assertEqual(old.call_args, new.call_args)
+            self.assertEqual(old.call_args.args[0][-2:], [sample("V5"), sample("V6")])
+        for stats in data["stats"].values():
+            self.assertEqual((stats["gains"], stats["losses"]), ([second], [first]))
+            self.assertEqual(stats["before"]["passed"], 1)
+            self.assertEqual(stats["after"]["model_ms"], dict(n=32, p95=31))
