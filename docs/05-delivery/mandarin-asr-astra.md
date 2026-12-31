@@ -44,3 +44,9 @@
 3. 本轮不部署新服务，不改变本机模型。M5 由本人单独验收，保留 #55。#48 和 #56 不参与。
 
 契约 [#89](https://github.com/kurin0u0/CharADEs/pull/89) 合入 `79a4f14` 后，[#91](https://github.com/kurin0u0/CharADEs/issues/91) 从 `361bb56` 复现失败并修复。[分层结果与复跑命令](../mandarin-asr/tdd-astra.md#第五轮实测)供独立复核。公开 PR 记录候选 head、双审和 CI。04 独立验证相同 SHA，01 确认放行后由作者合入。若 head 变更须重新验证。仅关闭 #91。
+
+## 第六轮交付
+
+1. [#93](https://github.com/kurin0u0/CharADEs/pull/93) 已合入 `6103170`。[#95](https://github.com/kurin0u0/CharADEs/issues/95) 从 `5f68a6c` 冻结[验收与基线](../mandarin-asr/natural-speech-astra.md)，只改文档。算法与评测口径按高风险处理。Antigravity Gemini Neon XHigh 与 Claude Code Opus 独立审阅，另查 connector bot 和同版 CI。由 01 协调 04 复核，确认相同 head 并明确放行后由作者合入。变更 head 后重新核验。只关闭 #95。
+2. 契约合入后等 01 单独派实现。先复现失败，再按 [A12–A15](../mandarin-asr/ac-astra.md#第六轮验收)分层记录，保留每层未测项和失败。不得用合成成绩关闭 #55。画面关联、部署和真人设备授权均不在本单。
+3. 若误采、误拦、越权、上下文污染或错误补答，停止扩大试用。结束当前会话，取消本次首选或关闭 `--mandarin-relisten`，重新核对目标、数量及待审卡片。不得重放旧输入或自动批准。必要时另起隔离副本回到实现前版本，保留原项目与任务，针对失败项复验。旧版仍可能误采，不能据回退宣称已修复。

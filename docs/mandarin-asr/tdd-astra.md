@@ -149,3 +149,7 @@ python3 -B -m unittest test_acoustic_segments test_acoustic test_spoken_quantity
 python3 -B -m unittest test_acoustic_tail test_acoustic_probe test_setup_acoustic test_stream_asr test_local_spec test_clarify test_mandarin_context test_realtime test_realtime_local test_realtime_recall test_preview_recall test_locator
 NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs
 ```
+
+## 第六轮 · 自然口述
+
+[#95 测试设计](natural-speech-astra.md)列出双向逐句输入、旧版实测及实现单的复跑方法。先固定[文本和 HTTP 失败](natural-speech-astra.md#旧版证据)，再补齐隔离 Chrome、[保护回归](natural-speech-astra.md#保护回归)与[本机声学及二次理解](natural-speech-astra.md#本机合成语音计划)。历史分母和真人 M5 不变。
