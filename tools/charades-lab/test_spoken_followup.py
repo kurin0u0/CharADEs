@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 import acoustic
+import natural_speech_cases as natural
 import test_voice_session as voice
 
 CHAT = {"X-Lab-ASR-Chat": "1"}
@@ -71,6 +72,99 @@ class Followup(unittest.TestCase):
         if headers == CHAT:
             expected["asr_check"] = second
         return reply, done, expected
+
+    def test_natural_speech_routing(self):
+        for case, direction, first, second, outcome in natural.pairs():
+            for headers in (CHAT, NOTES):
+                with self.subTest(case=case, direction=direction, headers=headers):
+                    reply, done, expected = self.fresh_reading(headers, first, second)
+                    self.assertIsNone(self.room.pending)
+                    self.assertEqual(self.lab.selected, [] if headers == CHAT else ["form.tsx"])
+                    self.assertEqual((self.lab.revision, self.lab.phase, self.lab.task), (1, "IDLE", None))
+                    if headers == NOTES:
+                        self.model.assert_not_called()
+                        self.assertEqual(self.room.history, [])
+                        self.assertEqual(reply, [])
+                    if outcome == "观察":
+                        # Outside the grammar. Do not turn today's choice into a requirement.
+                        self.assertNotIn("control", done)
+                        self.assertNotIn("asr_turn", done)
+                        continue
+                    if outcome == "核对":
+                        if headers == NOTES:
+                            expected["relisten"] = {"decision": "repeat", "text": second}
+                        self.assertEqual(done, expected | {"asr_notice": "conflict"})
+                        self.assertEqual(reply, [])
+                        self.assertEqual(self.room.history, [])
+                        self.model.assert_not_called()
+                        self.turn(self.sid, 2, status=409, **(headers | {ANSWER: "1"}))
+                    else:
+                        adopted = first if outcome == "首份" else second
+                        if headers == CHAT:
+                            self.assertEqual(reply, [{"delta": "好"}])
+                            self.model.assert_called_once()
+                            self.assertEqual(self.model.call_args.kwargs["text"], adopted)
+                            self.assertEqual(self.room.history, [(adopted, "好")])
+                        elif outcome == "第二份":
+                            expected["relisten"] = {"decision": "use", "text": second}
+                        self.assertEqual(done, expected)
+
+    def test_natural_conflict_never_uses_context_to_resolve_a_target(self):
+        for case, direction, first, second, _ in natural.pairs():
+            if case not in ("D6", "U1"):
+                continue
+            for headers in (CHAT, NOTES):
+                with self.subTest(case=case, direction=direction, headers=headers):
+                    self.room.close(self.sid)
+                    self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+                    self.lab.phase = "IDLE" if headers == CHAT else "AWAITING_APPROVAL"
+                    self.lab.spec = None if headers == CHAT else {"goal": "改标题", "scope": "form.tsx"}
+                    old = self.lab.spec.copy() if self.lab.spec else None
+                    self.sid = self.grant()
+                    if headers == CHAT:
+                        self.assertEqual(self.room.history, [])
+                        self.say(1, "我要改配色", "我要改配色")
+                        self.say(2, "讨论标题", "讨论标题")
+                    history = self.room.history.copy()
+                    self.model.reset_mock()
+                    self.assertEqual(self.say(3, first, second, headers)[-1].get("asr_notice"), "conflict")
+                    self.model.assert_not_called()
+                    self.assertIsNone(self.room.pending)
+                    self.assertIsNone(self.room.approval)
+                    self.assertEqual(self.room.history, history)
+                    for turn, text in enumerate(("标题", "把标题改成蓝色"), 4):
+                        done = self.say(turn, text, text, headers)[-1]
+                        self.assertTrue(done["asr_match"])
+                        self.assertNotIn("asr_resolved", done)
+                        if headers == CHAT:
+                            self.assertEqual(self.model.call_args.kwargs["text"], text)
+                        else:
+                            self.model.assert_not_called()
+                    self.assertEqual(self.lab.spec, old)
+                    self.assertEqual(self.lab.revision, 1)
+
+    def test_conflict_in_a_split_final_target(self):
+        audio = bytes(acoustic.MAX_AUDIO + 2)
+        for headers in (CHAT, NOTES):
+            for case, direction, first, second, _ in natural.pairs():
+                if case != "D6":
+                    continue
+                with self.subTest(direction=direction, headers=headers):
+                    self.room.close(self.sid)
+                    self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+                    self.sid = self.grant()
+                    self.decode.return_value = first
+                    split = second.index("框")
+                    self.second.side_effect = [second[:split], second[split:]]
+                    heard, *reply, done = self.turn(self.sid, audio=audio, **headers)
+                    self.assertEqual(heard["heard"], first)
+                    self.assertEqual(done["asr_segments"], 2)
+                    self.assertEqual(done.get("asr_notice"), "conflict")
+                    self.assertEqual(reply, [])
+                    other = done["asr_check"] if headers == CHAT else done["relisten"]["text"]
+                    self.assertEqual(other, second)
+                    self.assertIsNone(self.room.pending)
+                    self.model.assert_not_called()
 
     def test_numberless_object_conflicts(self):
         for case, headers, direction, first, second in reading_pairs(OBJECT_CONFLICTS):

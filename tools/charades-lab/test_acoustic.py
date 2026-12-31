@@ -5,10 +5,26 @@ import unittest
 from unittest.mock import Mock, patch
 
 import acoustic
+import natural_speech_cases as natural
 import test_voice_session as voice
 
 
 class Decisions(unittest.TestCase):
+    def test_natural_speech_targets(self):
+        for case, direction, first, second, expected in natural.pairs():
+            with self.subTest(case=case, direction=direction):
+                self.assertIsNone(acoustic.decide(first, second))
+                self.assertIsNone(acoustic.decide(first, first, prefer=True))
+                result = acoustic.decide(first, second, prefer=True)
+                if expected == "观察":
+                    self.assertIn(result, (None, {"decision": "use", "text": second},
+                                           {"decision": "repeat", "text": second}))
+                elif expected == "首份":
+                    self.assertIsNone(result)
+                else:
+                    action = {"核对": "repeat", "第二份": "use"}[expected]
+                    self.assertEqual(result, {"decision": action, "text": second})
+
     def test_preference_cannot_change_an_explicit_target(self):
         for a, b in (
             ("嗯，把长度提示改成深蓝色。", "把输入框改成深蓝色"),
