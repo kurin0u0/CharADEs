@@ -142,6 +142,48 @@ class Followup(unittest.TestCase):
                             self.model.assert_not_called()
                     self.assertEqual(self.lab.spec, old)
                     self.assertEqual(self.lab.revision, 1)
+                    self.room.close(self.sid)
+                    self.assertFalse(self.room.history)
+
+    def test_natural_speech_keeps_number_answers_separate_from_full_restatements(self):
+        for headers in (CHAT, NOTES):
+            for a, b, kind, answer, restored in (
+                (TITLE, OTHER, "数字", "十六", TITLE.replace("十五", "十六")),
+                ("刷新间隔十秒", "刷新间隔十分钟", "单位", "分钟", "刷新间隔十分钟"),
+                ("刷新间隔三秒", "刷新间隔四分钟", "数字和单位", "五秒", "刷新间隔五秒"),
+                (TITLE, OTHER.replace("标题", "备注"), None, None, None),
+                (LIMIT, LIMIT.replace("不改后端，", ""), None, None, None),
+            ):
+                with self.subTest(headers=headers, first=a, second=b):
+                    reply, done, _ = self.fresh_reading(headers, a, b)
+                    self.assertEqual(reply, [])
+                    self.model.assert_not_called()
+                    if not kind:
+                        self.assertEqual(done["asr_notice"], "conflict")
+                        self.assertIsNone(self.room.pending)
+                    else:
+                        self.assertEqual(done["asr_question"], f"请只补充{kind}。")
+                        done = self.say(2, answer, answer, headers, answer=1)[-1]
+                        self.assertEqual(done["asr_resolved"], restored)
+                        if headers == CHAT:
+                            self.assertEqual(self.model.call_args.kwargs["text"], restored)
+                        else:
+                            self.model.assert_not_called()
+                    self.turn(self.sid, 3, status=409, **(headers | {ANSWER: "1"}))
+
+    def test_natural_speech_retry_and_withdrawal_cannot_revive_a_turn(self):
+        for headers in (CHAT, NOTES):
+            for text, notice in (("算了", "cancelled"), ("换个话题", "changed")):
+                with self.subTest(headers=headers, notice=notice):
+                    self.fresh_reading(headers, TITLE, OTHER)
+                    self.question(2, headers, "十六", "十八", answer=1)
+                    self.cancel(1)
+                    self.turn(self.sid, 3, status=409, **(headers | {ANSWER: "1"}))
+                    done = self.say(4, text, text, headers, answer=2)[-1]
+                    self.assertEqual(done["asr_notice"], notice)
+                    self.turn(self.sid, 5, status=409, **(headers | {ANSWER: "2"}))
+                    self.model.assert_not_called()
+                    self.assertIsNone(self.room.pending)
 
     def test_conflict_in_a_split_final_target(self):
         audio = bytes(acoustic.MAX_AUDIO + 2)
