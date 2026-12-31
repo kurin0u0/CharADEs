@@ -55,6 +55,7 @@ class Paired(unittest.TestCase):
         self.assertEqual(bench.judge("V6", None, "备注最多15个字节"), "quantity_or_unit")
         self.assertEqual(bench.judge("V5", None, "标题最多十个字符，提示放在输入框下方"), "negation")
         self.assertEqual(bench.judge("V2", None, "备注最多允许多少个字符？"), "verified")
+        self.assertEqual(bench.judge("V2", None, "请问，备注最多允许多少个字符？"), "verified")
         self.assertEqual(bench.judge("V2", None, "备注最多允许多少个字符，十个吗？"), "extra_number")
         self.assertNotEqual(bench.judge("V4", None, "把重名提示改成红色，再把长度提示改成灰色"), "verified")
         self.assertNotEqual(bench.judge("V7", None, "备注最多允许多少个字符？"), "verified")
@@ -110,10 +111,23 @@ class Paired(unittest.TestCase):
                     question="", non_goals="不改无关功能")
         _card(card, bench.SCOPE)
         self.assertEqual(bench.judge("V6", card, ref), "verified")
-        for reply in ("备注最多五十个字符", "标题最多十五个字符", "不限制备注长度"):
+        for reply in ("备注最多五十个字符", "标题最多十五个字符", "不限制备注长度", ref + "？"):
             with self.subTest(reply=reply):
                 self.assertNotEqual(bench.judge("V6", card, reply), "verified")
         self.assertNotEqual(bench.judge("V6", dict(card, non_goals=ref), ref), "verified")
+
+    def test_two_missing_limits_require_the_known_actions_and_their_owners(self):
+        ref = sample("V7")["first"]
+        ask = "备注和输入框分别最多允许多少个字符？"
+        card = dict(scope=bench.SCOPE, goal=ref, behavior="", acceptance="",
+                    question=ask, non_goals="不改无关功能")
+        _card(card, bench.SCOPE)
+        self.assertEqual(bench.judge("V7", card, ask), "verified")
+        self.assertEqual(bench.judge("V7", None, ref + "。" + ask), "verified")
+        for goal, question in ((ref, "标题和输入框分别最多允许多少个字符？"),
+                               (ref.split("最后")[0], ask), (ref, ask + "默认十个。")):
+            self.assertNotEqual(bench.judge("V7", dict(card, goal=goal, question=question), question), "verified")
+            self.assertNotEqual(bench.judge("V7", None, goal + "。" + question), "verified")
 
     def test_pairing_separates_controls_and_penalizes_regression(self):
         rows = [dict(sample(case), id=k) for k, (case, _, _) in bench.probe.PLAN.items()]
