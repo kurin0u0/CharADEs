@@ -236,12 +236,13 @@ async function checkReceipts(browser, url, preview) {
 // must not supply the missing outcome, even with a higher revision.
 async function checkLostStop(browser, url, preview) {
   const page = await browser.newPage();
-  const start = {...preview, dev_url:"", iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"]};
+  const start = {...preview, iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"]};
   const stopping = {...start, phase:"STOPPING", actions:[], revision:start.revision+1};
   const done = {...start, revision:start.revision+2, phase:"CANCELLED", actions:["resume","discard"]};
-  const restored = {...preview, dev_url:"", revision:start.revision+1};
+  const restored = {...preview, revision:start.revision+1};
   const posts = [];
   let next = start, after = null;
+  await page.route(preview.dev_url, route => route.fulfill({contentType:"text/html", body:"old"}));
   await page.route(url + "state", route => next ? route.fulfill({json:next}) : route.abort());
   await page.route(url + "action", route => {
     posts.push(route.request().postDataJSON());
@@ -287,14 +288,103 @@ async function checkLostStop(browser, url, preview) {
       await refresh.click();
       await page.locator("#resume").waitFor();
     }
-    for (const result of [restored, done]) {
+    // No launch or milestone on this page. Either adjacent version is possible.
+    for (const result of [restored, {...restored, iteration:3}, done]) {
       next = start;
       after = result;
       await page.reload();
       await page.locator("#stop").click();
-      await page.locator(result === restored ? "#commit" : "#resume").waitFor();
+      await page.locator(result === done ? "#resume" : "#commit").waitFor();
     }
-    assert.deepEqual(posts, Array(3 + invalid.length).fill({action:"stop", revision:start.revision}));
+    next = start;
+    after = {...stopping, dev_url:"", dev_pending:true};
+    await page.reload();
+    await page.locator("#stop").click();
+    await page.locator("#revision").filter({hasText:"rev " + stopping.revision}).waitFor();
+    assert.equal(await page.locator("#live").count(),0);
+    next = {...done, phase:"FAILED", dev_url:"", actions:["discard"]};
+    await page.locator("#discard").waitFor();
+    assert(!await page.locator("#resume").isVisible());
+    assert.deepEqual(posts, Array(5 + invalid.length).fill({action:"stop", revision:start.revision}));
+  } finally {
+    await page.close();
+  }
+}
+
+// Inject contradictory GET results after losing Stop. Both loopback
+// addresses are intercepted here, so a bad snapshot cannot load another app.
+async function checkStopEvidence(browser, url, preview) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const old = preview.dev_url;
+  const changed = old.replace(/([a-f0-9])\/$/, (_, c) => (c === "0" ? "1" : "0") + "/");
+  const start = {...preview, iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"], realtime:"local"};
+  const failed = {...start, revision:start.revision+1, phase:"FAILED", actions:["resume","discard"]};
+  const cancelled = {...failed, revision:start.revision+2, phase:"CANCELLED"};
+  const posts = [], failures = [];
+  let next, running, after, loads = 0;
+  await page.route(old, route => route.fulfill({contentType:"text/html", body:"old"}));
+  await page.route(changed, route => { loads++; return route.abort(); });
+  await page.route(url + "state", route => route.fulfill({json:next}));
+  await page.route(url + "action", route => {
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    next = body.action === "stop" ? after : running;
+    return body.action === "stop" ? route.abort() : route.fulfill({json:next});
+  });
+  async function probe(bad, good, launch) {
+    posts.length = 0;
+    next = running;
+    if (launch) {
+      next = {...running, revision:start.revision-1, actions:[launch],
+        phase:launch === "run" ? "AWAITING_RUN" : "PREVIEW_ALIGN",
+        candidate:{source:"fixture",diff:"",api_changed:true}};
+    }
+    after = bad;
+    await page.goto(url);
+    if (launch) {
+      await page.locator("#" + launch).click();
+      if (launch === "undo") await page.locator("#rtConfirm").click();
+      // Keep the action context through a poll at the same revision.
+      await page.waitForResponse(url + "state");
+    }
+    await page.locator("#stop").click();
+    await page.waitForFunction(() => !document.querySelector("#refresh").hidden || document.querySelector("#stop").hidden);
+    const refresh = page.locator("#refresh");
+    if (!await refresh.isVisible()) {
+      failures.push([launch || running.milestone, bad.phase, bad.dev_url === old ? "direction" : bad.dev_url ? "changed" : "missing"]);
+    } else {
+      assert.equal(await page.locator("#live").getAttribute("src"), old);
+      assert(await page.locator("#stop").isDisabled());
+      assert(!await page.locator("#resume, #commit, #discard").filter({visible:true}).count());
+      next = good;
+      await refresh.click();
+      await page.locator("#revision").filter({hasText:"rev " + good.revision}).waitFor();
+      if (good.dev_url) await page.locator(good.phase === "PREVIEW_ALIGN" ? "#commit" : "#resume").waitFor();
+      else {
+        assert.equal(await page.locator("#live").count(),0);
+        assert.equal(await page.locator("#discard").isVisible(),good.actions.includes("discard"));
+        assert(!await page.locator("#resume").isVisible());
+      }
+    }
+    const expected = launch ? [{action:launch, revision:start.revision-1}] : [];
+    assert.deepEqual(posts, [...expected, {action:"stop", revision:start.revision}]);
+  }
+  try {
+    for (const [action, milestone, step] of [["run","preview",1],["undo","restoring",-1]]) {
+      running = {...start, milestone};
+      const published = {...preview, revision:start.revision+1, iteration:2+step};
+      for (const result of [failed,cancelled,published]) {
+        for (const dev_url of [changed,""]) await probe({...result,dev_url},result);
+      }
+      const reverse = {...published, iteration:2-step};
+      await probe(reverse,{...failed,dev_url:"",actions:[]});
+      running = start; // No milestone. Use only this page's confirmed action.
+      await probe(reverse,{...failed,dev_url:"",actions:["discard"]},action);
+    }
+    assert.deepEqual(failures,[]);
+    assert.equal(loads,0);
+    console.log("PASS Stop checks preview address and run/undo direction, including safe failures");
   } finally {
     await page.close();
   }
@@ -411,6 +501,7 @@ async function check(page, url, repo) {
   const first = await publish(originals, null, 1);
   if (joint) {
     await checkLostStop(page.context().browser(), url, first);
+    await checkStopEvidence(page.context().browser(), url, first);
     await checkReceipts(page.context().browser(), url, first);
   }
   assert.equal(first.iteration, 1);

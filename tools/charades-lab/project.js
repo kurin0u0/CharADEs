@@ -42,6 +42,7 @@ let recorder, recording = false, pendingMic = false, seconds = 8;
 let pollTimer, unlock = 0;
 let replacing = false, lastDiff = "";
 let receipt = null;
+let previewLaunch = null;
 let previewStop = null;
 const visual = setupVisual({
   onChange(message) {
@@ -511,27 +512,37 @@ function renderVoiceControls() {
   }
 }
 
+function samePreviewTask(a, b) {
+  return ["repo","base","branch","worktree","voice_scope"].every(k => a[k] === b[k]);
+}
+
 // One revision for a publish that beat Stop, or one for accepting Stop
 // followed by one for retirement. Polling can miss STOPPING entirely.
-function matchesPreviewStop(next, origin) {
+function matchesPreviewStop(next, {origin, step}) {
   const {actions, phase, iteration} = next;
   if (!Number.isSafeInteger(next.revision) || !Number.isSafeInteger(iteration) || iteration < 1 ||
       !Array.isArray(actions) || new Set(actions).size !== actions.length ||
-      !["repo","base","branch","worktree","voice_scope"].every(k => next[k] === origin[k])) return false;
+      !samePreviewTask(next, origin)) return false;
   const delta = next.revision - origin.revision;
   if (delta !== 1 && delta !== 2) return false;
-  if (phase === "STOPPING") return delta === 1 && iteration === origin.iteration && !actions.length;
+  const sameAddress = !origin.dev_url || liveAddress(next) === origin.dev_url;
+  if (phase === "STOPPING") return delta === 1 && iteration === origin.iteration && !actions.length &&
+    (sameAddress || (next.dev_pending && !next.dev_url));
   if (next.dev_pending || (delta === 1 && state.phase === "STOPPING")) return false;
+  // Only a frozen task or a retired service can end without the old address.
+  if (phase === "FAILED" && !next.dev_url && actions.every(a => a === "discard")) return iteration === origin.iteration;
+  if (!sameAddress) return false;
   if (phase === "PREVIEW_ALIGN") {
-    return delta === 1 && Math.abs(iteration - origin.iteration) === 1 &&
+    const change = iteration - origin.iteration;
+    return delta === 1 && Math.abs(change) === 1 && (!step || change === step) &&
+      (origin.milestone !== "preview" || change === 1) && (origin.milestone !== "restoring" || change === -1) &&
       actions.includes("commit") && actions.includes("discard") &&
       actions.every(a => ["listen","commit","note","local_spec","clarify","undo","discard"].includes(a));
   }
   if (iteration !== origin.iteration) return false;
   const recoverable = actions.length === 2 && actions.includes("resume") && actions.includes("discard");
   if (phase === "CANCELLED") return delta === 2 && recoverable;
-  return phase === "FAILED" && ((delta === 1 && recoverable) ||
-    (!next.dev_url && actions.every(a => a === "discard")));
+  return phase === "FAILED" && delta === 1 && recoverable;
 }
 
 function accept(next) {
@@ -539,9 +550,12 @@ function accept(next) {
       (next.phase === "COMMITTED" && !validCommit(next)) ||
       (next.commit && next.phase !== "COMMITTED")) throw new Error("无法核对当前版本。");
   if (previewStop) {
-    if (!matchesPreviewStop(next, previewStop)) throw new Conflict("停止结果待核对。任务或版本不符，请刷新页面核对当前任务。");
+    if (!matchesPreviewStop(next, previewStop)) throw new Conflict("停止结果待核对。任务、版本或预览不符，请点「重新连接」重读状态。");
     if (next.phase !== "STOPPING") previewStop = null;
   }
+  // Keep the launch through same-revision polls, including a lost launch receipt.
+  if (previewLaunch && (next.phase !== "RUNNING_PREVIEW" || next.revision !== previewLaunch.revision ||
+      next.iteration !== state.iteration || !samePreviewTask(next, state))) previewLaunch = null;
   const newCandidate = next.phase === "AWAITING_RUN" && state?.revision !== next.revision;
   if (!state) {
     if (next.recall_trial) {
@@ -708,7 +722,12 @@ async function write(action, extra = {}, voice = null) {
   ++reading;
   clearTimeout(pollTimer);
   if (action === "commit") receipt = {origin:state, stage:"sending"};
-  if (action === "stop" && state.phase === "RUNNING_PREVIEW" && state.iteration) previewStop = state;
+  if ((action === "run" || action === "undo") && state.iteration) {
+    previewLaunch = {revision:state.revision+1, step:action === "run" ? 1 : -1};
+  }
+  if (action === "stop" && state.phase === "RUNNING_PREVIEW" && state.iteration) {
+    previewStop = {origin:state, step:previewLaunch?.step};
+  }
   render();
   try {
     const revision = state.revision;

@@ -17,7 +17,7 @@
 
 ## 2026-12-31 · M2 Stop 与候选 API 切换 · Astra
 
-- 修复发布异常退锁时旧 Stop 仍能受理、候选清退后未核对外部改动、断线误认其他任务结果及候选起声跨版本误发 Stop 的问题。[回归与时延记录](docs/m2-stop-order/tdd-astra.md)（#92，节点 m2-stop-order）
+- 修复发布异常退锁时旧 Stop 仍能受理、候选清退后未核对外部改动、断线误认任务、预览地址或发布方向及候选起声跨版本误发 Stop 的问题。[回归与时延记录](docs/m2-stop-order/tdd-astra.md)（#92，节点 m2-stop-order）
 
 ## 2026-12-31 · 中文复听对象核对 · Astra
 
