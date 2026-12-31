@@ -58,6 +58,7 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
 
   function pauseForSpeaker(job) {
     job.start = null;
+    job.stopRevision = null;
     job.protected = true;
     job.audio.pause(true);
     level.value = 0;
@@ -807,7 +808,8 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
       case "end": return finish(job);
       case "status": reply.textContent = (turn.version ? "第 " + turn.version + " 版，" : "") + data.status + "。"; break;
       case "stop":
-        if (allowed("stop") && turn.revision === state.revision) {
+        if (allowed("stop") && turn.revision === state.revision &&
+            (job.provider !== "local" || turn.stopRevision === state.revision)) {
           reply.textContent = "已请求停止，请核对后台状态。";
           write("stop");
         } else reply.textContent = "原任务已变化或没有可停止的任务。";
@@ -833,7 +835,8 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
     if (job.recall && (partial || pcm.byteLength > 12*32000 || !job.hint || performance.now() >= job.hintUntil)) {
       return finish(job,"回看只接受短问，已清除画面并关麦。");
     }
-    const take = {pcm, when, partial, revision:job.revision, files:job.files, version:job.version, start:job.start,
+    const take = {pcm, when, partial, revision:job.revision, stopRevision:job.stopRevision,
+      files:job.files, version:job.version, start:job.start,
       number:job.stream?.finish() ?? ++job.sequence, overlaps:job.overlaps};
     if (job.notes && job.turn) {
       // Serialize final recognition without interrupting the next live caption.
@@ -1237,6 +1240,9 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
             return false;
           }
           const recent = tts.recent;
+          // A new operation can begin before VAD confirms speech. Bind Stop
+          // now, without changing the normal transcript or approval context.
+          job.stopRevision = state.revision;
           if (job.hands) {
             // Freeze at VAD onset, before interrupting speech or a late ASR reply.
             if (job.turn) job.turn.authorized = false;
@@ -1245,7 +1251,10 @@ function setupRealtime({token, request, render, write, poll, recallMount, canOpe
           }
           return recent;
         },
-        onFalseStart() { if (recalling) forgetHint(job); },
+        onFalseStart() {
+          job.stopRevision = null;
+          if (recalling) forgetHint(job);
+        },
         onVoice(overlap) {
           if (!valid(job)) return;
           // An answer can also start between the candidate and confirmed onset.

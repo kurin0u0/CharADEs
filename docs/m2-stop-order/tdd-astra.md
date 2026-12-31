@@ -61,9 +61,12 @@ T1–T6 的联调用例扩展到上述两组 Python 测试和 [Vite 进程测试
 
 T7 隔离 Chrome 先复现丢失 Stop 回执后误开放另一任务的恢复操作。补测覆盖首次 GET 失败后手动核对、先读到 STOPPING 再替换 worktree 或 voice_scope、版本倒退或跳跃、复用受理版本冒充取消或发布、取消却允许提交。每次只发一次 Stop。另以发布先完成的回退、跳过 STOPPING 直接读到有效取消为对照。
 
+04 补充的起声竞争另计。在 `f80f93f` 上，用隔离 Chrome、真实 `dialogueVad`、合成 PCM 和模拟识别回执复现。第 3 个 20 ms 有声窗口形成候选，轮询切换到另一个允许 Stop 的版本，再送 9 个有声窗口和 26 个静音窗口。修复前旧口令向新版本发出 1 次 Stop，修复后 0 次。另测跨版本普通问答、误起声丢弃和新版本独立说出的 Stop，最后一条只发 1 次。既有语音审批双轮校验另跑 `hands_free_check.cjs` 及其 `--discover` 模式。
+
 ```sh
 python3 -B -m unittest -v test_joint_edit test_realtime_rollback
 NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --joint
+NODE_PATH="$PWD/vite/node_modules" node spoken_progress_check.cjs
 ```
 
 另在真实 loopback 服务扣住回执。stage 等待时 GET 读到 STOPPING、无动作。abort 持锁时 GET 在约 5 秒超时，放行后 GET 读到 CANCELLED。全程 1 次 Stop POST、3 次 GET。此故障注入超过 2 秒，不能计作达标。未改变原有管道超时或提前承诺退出。
