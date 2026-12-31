@@ -1,5 +1,22 @@
 # CharADEs 本地执行实验
 
+## 编码停止的隔离验收
+
+以下命令只适用于已有 ChatGPT 桌面版自带 Codex CLI、Python 3.13、Git、`sandbox-exec` 及已校验 `llama-b13792` 和 `Qwen3VL-2B-Instruct-Q4_K_M.gguf` 的 Apple Silicon Mac。在独立副本的 `tools/charades-lab` 中运行。无需账号、设备、网络下载或现有项目。先做只用合成标记的读写与通信检查。
+
+```sh
+python3 -B -s codex_acceptance.py
+```
+
+预检通过后，以下两组可独立复跑，每次重新检查隔离。第一条是 E4，真实 CLI 连接受控 fixture。第二条是 E11，整个批次含两次普通编辑和三次目标在途 Stop。只对新建合成仓库执行。CLI 和独占模型均在批准后启动，草拟使用固定卡片，原项目的订阅路径不参与。
+
+```sh
+python3 -B -s codex_tool_check.py
+python3 -B -s codex_acceptance.py --e11
+```
+
+逐次查看 `hit` 或 `in_flight`、退出证明、`tokens`、恢复和丢弃耗时。缺失计量保留 `null`。未命中或失败的进程退出码非零，未确认现场保留。不要改用订阅、放宽 sandbox 或自动清理未知任务来重试。详情见[验收记录](../../docs/m2-stop-order/tdd-astra.md#实施记录)。
+
 ## 随时重开「刚才那个」
 
 在 Finder 双击 [Recall.command](Recall.command)，或在本目录运行 `open ./Recall.command`。保留打开的 Terminal 窗口，Google Chrome 会显示「触发超长」和「触发重名」。这是固定的只读样例，不需要选择仓库或登录编码工具。第一次打开时不会启动麦克风或共享。

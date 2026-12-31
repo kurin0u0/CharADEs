@@ -1,6 +1,6 @@
 # ADR 0029 · 分开确认编码结果、进程退出和 Token 消耗
 
-2026-12-31 · [契约单 #96](https://github.com/kurin0u0/CharADEs/issues/96) · 待审，实施另单
+2026-12-31 · [契约单 #96](https://github.com/kurin0u0/CharADEs/issues/96) 已采纳 · [实施单 #103](https://github.com/kurin0u0/CharADEs/issues/103)
 
 ## 背景
 
@@ -11,6 +11,12 @@
 1. 由 [ProjectLab](../../tools/charades-lab/project.py) 在同一任务锁内裁决停止与交付。沿用单次批准和原版本，增加只在进程内有效的调用归属。正常、失败和取消共用清退、计量与恢复检查。未知退出或现场漂移优先冻结。
 2. [真实本机验收](../m2-stop-order/hld-astra.md#本机隔离)显式替换 provider 配置，使用每次调用独占的模型进程。CLI 和模型分别取证，同一计时起点。通用订阅路径只能证明本机受管进程退出，不能声称证明远端推理已停。
 3. 同时保留请求级与 CLI 轮次级的可核实用量，禁止相加。仅将完整可信的本轮合计写入原 `usage.tokens`。部分观测留在本机受限记录中，缺失证据保持未知。是否采纳编辑仍由原校验和锁内顺序决定。
+
+## 实施
+
+每次批准创建一个 [Execution](../../tools/charades-lab/execution.py)。项目锁决定发布与停止顺序，执行记录保护准入和有限的非阻塞写入。推理进程不持有项目锁。确认失败即冻结，封存后不接受补证。旧预览服务只有在本轮首次发布成功时才从待清退资源移交给预览。
+
+选择[独立的本机验收入口](../../tools/charades-lab/codex_acceptance.py)，沿用真实任务和批准路径，限制合成文本、单次请求和独占模型。固定 runtime 不能同时接收工具声明和输出 schema，转发器只允许移除 CLI 残留的交互工具声明及其选择参数。响应原样传递，见[隔离边界](../m2-stop-order/hld-astra.md#本机隔离)。
 
 ## 取舍与限制
 
