@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import natural_speech_bench as bench
+from project_model import _card
 
 
 def sample(case="V1"):
@@ -71,6 +72,39 @@ class Paired(unittest.TestCase):
         self.assertFalse(r["passed"])
         self.assertNotIn("do not print", json.dumps(r))
         self.assertEqual(bench.trial(None, 2, sample(), True)["interpretation"], "unavailable")
+
+    def test_limit_question_does_not_validate_other_card_fields_or_visible_reply(self):
+        question = "备注最多允许多少个字符？"
+        valid = dict(scope=bench.SCOPE, goal="给备注加个长度限制", behavior="", acceptance="",
+                     question=question, non_goals="不改无关功能")
+        self.assertEqual(bench.judge("V2", valid, question), "verified")
+        for key, value in (
+            ("goal", "修改标题颜色"), ("non_goals", "不限制备注长度"),
+            ("goal", "不要给备注加个长度限制"), ("behavior", "修改标题颜色"),
+            ("acceptance", "不限制备注长度"), ("non_goals", "给备注加个长度限制"),
+            ("question", "标题最多允许多少个字符？"),
+        ):
+            with self.subTest(key=key, value=value):
+                card = dict(valid, **{key: value})
+                _card(card, bench.SCOPE)
+                self.assertNotEqual(bench.judge("V2", card, question), "verified")
+        for reply in ("", "不限制备注长度", "已改成十五字", "修改标题颜色", question + "不要限制备注长度"):
+            with self.subTest(reply=reply):
+                self.assertNotEqual(bench.judge("V2", valid, reply), "verified")
+        model = Mock()
+        model.clarify.return_value = (None, question, None)
+        self.assertFalse(bench.trial(model, 2, sample("V2"), True)["passed"])
+
+    def test_visible_reply_and_constraints_cannot_override_complete_card(self):
+        ref = bench.probe.TEXTS["V6"]
+        card = dict(scope=bench.SCOPE, goal=ref, behavior=ref, acceptance=ref,
+                    question="", non_goals="不改无关功能")
+        _card(card, bench.SCOPE)
+        self.assertEqual(bench.judge("V6", card, ref), "verified")
+        for reply in ("备注最多五十个字符", "标题最多十五个字符", "不限制备注长度"):
+            with self.subTest(reply=reply):
+                self.assertNotEqual(bench.judge("V6", card, reply), "verified")
+        self.assertNotEqual(bench.judge("V6", dict(card, non_goals=ref), ref), "verified")
 
     def test_pairing_separates_controls_and_penalizes_regression(self):
         rows = [dict(sample(case), id=k) for k, (case, _, _) in bench.probe.PLAN.items()]
