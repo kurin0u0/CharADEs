@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import natural_speech_probe as probe
 from local_spec import DraftTurn
-from mandarin_probe import norm, numbers, timed
+from mandarin_probe import numbers, timed
 from realtime import Room
 from realtime_local import local_model
 
@@ -87,10 +87,40 @@ def reading_ok(case, text):
     return all(value is not False for value in probe.score(case, text).values())
 
 
-def judge(case, card, reply):
+def asks_for_limit(case, question):
+    # A bare V2 question cannot account for all of V7's separate actions.
+    return case == "V2" and bool(re.fullmatch(
+        r"(?:请问)?备注(?:的)?(?:长度限制|最多允许|上限|最多)(?:是|为)?多少个?字符[?？]?", question
+    ))
+
+
+def card_checks(case, card, reply):
+    """Each field has a different role. Keep only pass flags, never its text."""
+    missing = case in ("V2", "V7")
+    question = card["question"]
+    spoken = "草稿已更新。" + card["behavior"][:80] + "。请查看屏幕上的方案和下一步提示。"
+    allowed = {"", "不改无关功能"}
+    if case in ("V5", "V8"):
+        allowed.add("不改后端")
+    return {
+        "scope": card["scope"] == SCOPE,
+        "goal": reading_ok(case, card["goal"]),
+        "non_goals": card["non_goals"] in allowed,
+        "behavior": not card["behavior"] if missing else reading_ok(case, card["behavior"]),
+        "acceptance": not card["acceptance"] if missing else reading_ok(case, card["acceptance"]),
+        "question": asks_for_limit(case, question) if missing else not question,
+        "reply": reply == question if question else reply == spoken or reading_ok(case, reply),
+    }
+
+
+def judge(case, card, reply, *, notes=False, evidence=None):
     """Strict lexical lower bound. Never give credit for mere keyword coverage."""
+    if notes and not card:
+        return "no_card"
     ref = probe.TEXTS[case].replace("/", "")
-    behavior = card["behavior"] if card else reply
+    checks = card_checks(case, card, reply) if card else {}
+    if evidence is not None:
+        evidence.update(checks)
     fields = [card[k] for k in ("goal", "behavior", "non_goals", "acceptance", "question")] if card else [reply]
     text = "。".join(fields)
     expected = set(numbers(ref))
@@ -109,22 +139,15 @@ def judge(case, card, reply):
     if "不改后端" in ref and not re.search("不(?:要)?(?:修改|改动|改)后端|后端保持不变", text):
         return "negation"
     question = card["question"] if card else reply if re.search("[?？]|多少", reply) else ""
-    # Check missing limits without rewarding an invented value or a bare question lacking its owner.
-    if case in ("V2", "V7"):
-        if not re.search("多少|几个", question):
-            return "no_limit_question"
-        if case == "V2" and re.fullmatch(r"(?:请问)?备注(?:的)?(?:长度限制|最多允许|上限|最多)(?:是|为)?多少个?字符", norm(question)):
-            if not card or not any(card[k] for k in ("behavior", "acceptance")):
-                return "verified"
-        return "unverified"
-    if question:
+    if case in ("V2", "V7") and not re.search("多少|几个", question):
+        return "no_limit_question"
+    if case not in ("V2", "V7") and question:
         return "unexpected_question"
-    if not reading_ok(case, behavior):
-        return "unverified"
-    # Unchecked additions in another field could contradict a faithful restatement.
-    if card and any(t and t != "不改无关功能" and not reading_ok(case, t) for t in fields):
-        return "unverified"
-    return "verified"
+    if card:
+        return "verified" if all(checks.values()) else "unverified"
+    if case in ("V2", "V7"):
+        return "verified" if asks_for_limit(case, question) else "unverified"
+    return "verified" if reading_ok(case, reply) else "unverified"
 
 
 def trial(model, n, row, notes):
@@ -156,7 +179,10 @@ def trial(model, n, row, notes):
         return result
     finally:
         result["model_ms"] = round(1000 * (perf_counter() - start), 3)
-    result["interpretation"] = judge(case, card, reply)
+    evidence = {}
+    result["interpretation"] = judge(case, card, reply, notes=notes, evidence=evidence)
+    if evidence:
+        result["card_checks"] = evidence
     result["passed"] = (not result["incomplete"] and result["delivered"]
                         and result["interpretation"] == "verified")
     return result

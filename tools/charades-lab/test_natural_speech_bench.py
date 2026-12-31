@@ -94,6 +94,15 @@ class Paired(unittest.TestCase):
         model = Mock()
         model.clarify.return_value = (None, question, None)
         self.assertFalse(bench.trial(model, 2, sample("V2"), True)["passed"])
+        model.clarify.return_value = (valid, question, None)
+        ok = bench.trial(model, 2, sample("V2"), True)
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["card_checks"], dict.fromkeys((*valid, "reply"), True))
+        model.clarify.return_value = (dict(valid, goal="修改标题颜色"), question, None)
+        bad = bench.trial(model, 2, sample("V2"), True)
+        self.assertFalse(bad["passed"])
+        self.assertFalse(bad["card_checks"]["goal"])
+        self.assertNotIn("修改标题颜色", json.dumps(bad, ensure_ascii=False))
 
     def test_visible_reply_and_constraints_cannot_override_complete_card(self):
         ref = bench.probe.TEXTS["V6"]
