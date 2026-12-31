@@ -28,7 +28,7 @@ flowchart TD
 
 ## 编码调用的归属
 
-[#96](spec-astra.md#编码期间的-stop) 复用一条执行路径。本机验收入口只替换 provider 的启动配置和连接方式。下面是实施边界，当前版本尚未接入。
+[#96](spec-astra.md#编码期间的-stop) 复用一条执行路径。进入 `EXECUTING` 后，本机验收入口只替换 provider 的启动配置和连接方式。下面是实施边界，当前版本尚未接入。
 
 | 责任方 | 必须保留或补齐的行为 |
 | --- | --- |
@@ -43,4 +43,6 @@ flowchart TD
 
 CLI 仅能连本次私有 loopback 入口，入口仅能转发到专属 Unix socket 上的离线 `llama-server` 和固定 Qwen 权重。入口只接受本轮绑定的 `POST /v1/responses`，拒绝外来请求、凭证、重定向及重放，不记录正文，不改写响应或补造用量。身份须由受限通道或一次性本机能力验证，不能只认源地址。模型无 IP 出口。用 OS 级隔离限制 CLI、后代及转发器的网络和文件访问，不改系统防火墙，不以清空代理代替隔离。
 
-批准前只做静态前置检查。执行 worker 成功启动并核对任务后才可为本轮创建模型、转发器和 CLI，创建方从第一项资源起负责清退。配置、隔离、模型、流格式或资源条件不满足即中止，报告具体阻塞点。不能探测云端、复用共享服务或改用 fixture 补齐结果。取舍见 [ADR 0029](../adr/0029-codex-stop-accounting-astra.md)。
+批准前对推理环境只做静态检查。首轮和后续轮均经 `listen → recognize → draft` 准备待审卡片。隔离 harness 用合成输入和固定解码结果，不开麦克风。仅在 `SPEC_DRAFTING` 的 `project_model.draft` 请求 `SPEC_SCHEMA` 时，由本轮预置的 Spec fixture 在 `query` 边界返回无源码、无编辑结果的结构化需求字段，`tokens=null`。保留原 `_draft` 的反馈复核、作用域绑定、卡片校验和批准动作。该阶段单列为受控准备，不计入真实推理。
+
+执行 worker 成功启动并核对任务后才可为本轮创建模型、转发器和 CLI，创建方从第一项资源起负责清退。`EXECUTING` 的 `EDIT_SCHEMA` 或 `CHANGES_SCHEMA` 只能走真实本机 provider。按调用身份、阶段与预期 schema 共同分流，禁止全局替换 `query`。卡片缺失、错轮、阶段或 schema 不符均立即拒绝，不进入默认订阅。配置、隔离、模型、流格式或资源条件不满足即中止，报告具体阻塞点。不能探测云端、复用共享服务或为编码改用 fixture。取舍见 [ADR 0029](../adr/0029-codex-stop-accounting-astra.md)。
