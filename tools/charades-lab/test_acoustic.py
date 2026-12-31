@@ -30,13 +30,14 @@ class Decisions(unittest.TestCase):
             ("给标题加个长度限制", "把备注改成红色"),
             ("把标题改成红色再加粗", "把备注改成红色再加粗"),
             ("把标题改成红色", "把小标题改成红色"),
-            ("给备注加个长限制", "给备注加个长度限制"),
         ):
             with self.subTest(first=first, second=second):
-                self.assertEqual(
-                    acoustic.decide(first, second, prefer=True),
-                    {"decision": "use", "text": second},
-                )
+                # No match here is not proof that the readings are equivalent.
+                self.assertFalse(acoustic._target_conflict(first, second))
+        self.assertEqual(
+            acoustic.decide("给备注加个长限制", "给备注加个长度限制", prefer=True),
+            {"decision": "use", "text": "给备注加个长度限制"},
+        )
 
     def test_only_complete_equivalent_phrases_can_replace_the_final(self):
         for first, second in (

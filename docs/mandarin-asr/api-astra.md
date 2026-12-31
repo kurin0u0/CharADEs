@@ -35,3 +35,5 @@
 ## 第五轮 · 复用 conflict
 
 沿用 [stream-notes 的对象冲突分支](../03-specs/api/stream-notes-api-astra.md#无数字对象冲突)。无新增 endpoint、请求头、字段、状态码或权限。发生分歧时不能把 `asr_check` 或 `relisten.text` 当作采用依据。普通控制和独立语音确认协议保持不变。
+
+[#91](https://github.com/kurin0u0/CharADEs/issues/91) 只改变既有比较函数何时建议 `repeat`。两种模式的字段互斥、原话、无补答资格及 409 行为由 [HTTP 回归](../../tools/charades-lab/test_spoken_followup.py) 核对。

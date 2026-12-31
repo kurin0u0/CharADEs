@@ -6,6 +6,16 @@ const {spawn} = require("node:child_process");
 const {once} = require("node:events");
 const {chromium} = require("playwright-core");
 
+const bothWays = ([a,b]) => [[a,b],[b,a]];
+const conflicts = [
+  ["把标题改成红色","把备注改成红色"],
+  ["把长度提示改成红色","把重名提示改成红色"],
+  ["给标题加个长度限制","给备注加个长度限制"],
+  ["把搜索框改成灰色","把输入框改成灰色"],
+].flatMap(bothWays);
+const corrections = bothWays(["给页首加个帮助链结","给页首加个帮助链接"]);
+const readings = [...conflicts,...corrections];
+
 const fixture = String.raw`
 import sys, threading
 from project import ProjectLab
@@ -18,14 +28,15 @@ try:
     f.query.side_effect = AssertionError("Unexpected Codex call")
     f.lab = ProjectLab(f.project, realtime="local")
     f.addCleanup(f.lab.close)
+    readings = dict(${JSON.stringify(readings)})
     phrases = iter(["十个字福", "今天晴天", "请再看看", "很长的输入", "回滚", "十五个字符",
-                    "聊聊天气", "明天呢", "提醒延迟十秒", "分钟", "十五个字符", "推荐上限", "十五个字符", "聊聊天气",
+                    "聊聊天气", "明天呢", "提醒延迟十秒", "分钟", *readings, "十五个字符", "推荐上限", "十五个字符", "聊聊天气",
                     "十个字福", "限制新增任务名称的长度", "十个字福", "你觉得呢", "改成十二个",
                     "确认", "提交", "现在什么进度", "十四个字符", "改成十六个字福", "改成十八个",
                     "再看看", "先停下", "再看看", "结束对话", "再看看", "再提个建议",
                     "改成二十个", "改成十八个", "标题改成十二个字", "十五个字符", "再提个建议",
                     "给页首加个帮助链结", "给页首加个帮助链结", "标题最多十五个字符，超限显示红字", "十六",
-                    "十五个字符", "给页首加个帮助链结"])
+                    "十五个字符", "给页首加个帮助链结", *readings])
     question = "任务名称最多几个字符？"
     def decode(pcm):
         global current
@@ -34,7 +45,7 @@ try:
     def relisten(pcm):
         return {"提醒延迟十秒":"提醒延迟十分钟", "标题最多十五个字符，超限显示红字":"标题最多五十个字符，超限显示红字",
                 "请再看看":"确认提交", "十个字福":"十个字符", "十五个字符":"五十个字符",
-                "给页首加个帮助链结":"给页首加个帮助链接",
+                **readings,
                 "改成十六个字福":"改成十六个字符"}.get(current, current)
     def model(*args, **kwargs):
         assert not f.lab.selected and f.lab.task is None
@@ -47,6 +58,10 @@ try:
             yield "明天也晴"
         elif text == "推荐上限":
             yield "十五个字符比较合适。"
+        elif text in readings:
+            if text == "给页首加个帮助链接":
+                assert kwargs["history"] == [("聊聊天气","早上晴天"), ("明天呢","明天也晴"), ("提醒延迟十分钟","十分钟后提醒")]
+            yield "模型收到" + text
         else:
             assert text == "提醒延迟十分钟" and len(kwargs["history"]) == 2
             yield "十分钟后提醒"
@@ -121,6 +136,10 @@ async function test(p, url) {
       errors.push("unexpected origin");
       return route.abort();
     }
+    if (req.url() === url+"realtime/confirm") {
+      errors.push("unexpected approval");
+      return route.abort();
+    }
     const preference = req.headers()["x-lab-prefer-asr"];
     if (preference !== undefined) {
       assert.equal(req.url(),url+"realtime/turn");
@@ -183,8 +202,12 @@ async function test(p, url) {
         current = line;
         window.line = line;
         line.onstart();
-        // Keep the first question audible until the user interrupts it.
-        if (window.spoken.length > 1 && !line.text.includes("先试试")) { current = null; line.onend(); }
+        // Finish conflict prompts, but keep the first question open for interruption.
+        if (line.text.startsWith("两次转写有差异") ||
+            (window.spoken.length > 1 && !line.text.includes("先试试"))) {
+          current = null;
+          line.onend();
+        }
       },
       cancel() {
         if (current) { window.stopped.push(current.text); current = null; }
@@ -219,6 +242,34 @@ async function test(p, url) {
   await p.evaluate(() => { fixture.mode = "play"; });
   await field("rtPause").selectOption("2400");
   const prefer = field("rtPreferASR");
+  async function checkObjects(chat) {
+    const before = await state(), sent = actions.length, requests = chat ? chats : preferred;
+    const start = requests.length, spoken = await p.evaluate(() => window.spoken.length);
+    const notice = "两次转写有差异，本句未采用。请只说明有分歧的条件。";
+    await field("rtRead").check();
+    for (const [raw,second] of conflicts) {
+      await say();
+      await pair(raw,"两份转写有差异");
+      assert.equal(await field("rtRelisten").innerText(),second);
+      assert.equal(await field("rtReply").innerText(),notice);
+      assert.equal(await field("rtNotes").textContent(),"");
+      assert.equal(actions.length,sent);
+      await p.waitForTimeout(700); // Let the 650 ms echo guard expire before the next turn.
+    }
+    await field("rtRead").uncheck();
+    const after = await state();
+    for (const key of ["revision","spec","selected","phase"]) assert.deepEqual(after[key],before[key]);
+    assert.deepEqual(await p.evaluate(n => window.spoken.splice(n),spoken),conflicts.map(() => notice));
+    for (const [raw,second] of corrections) {
+      const n = actions.length;
+      await say();
+      await see("rtReply",chat ? "模型收到" + second : "链接指向哪里");
+      await pair(raw,chat ? "两份转写有差异" : "未更新");
+      assert.equal(await field("rtRelisten").innerText(),second);
+      assert.deepEqual(actions.slice(n).map(a => [a.action,a.notes]),chat ? [] : [["clarify",[second]]]);
+    }
+    assert.equal(requests.length-start,readings.length);
+  }
   // Unselected speech defaults to local dialogue. Comparison is explicit.
   const beforeCheck = await state();
   assert.deepEqual(beforeCheck.selected,[]);
@@ -280,6 +331,7 @@ async function test(p, url) {
   await say();
   await see("rtReply","十分钟后提醒");
   await see("rtDetail","提醒延迟十分钟");
+  await checkObjects(true);
   await say();
   await see("rtReply","数字");
   await field("rtRetry").click();
@@ -296,8 +348,8 @@ async function test(p, url) {
   await p.evaluate(() => { window.spoken.length = window.stopped.length = 0; });
   await p.waitForTimeout(700); // Let the 650 ms echo guard expire across microphone grants.
   await field("rtMic:enabled").waitFor();
-  assert.equal(turns.splice(0).length,7);
-  assert.equal(chats.length,7);
+  assert.equal(turns.splice(0).length,7+readings.length);
+  assert.equal(chats.length,7+readings.length);
   assert.deepEqual(answers,[chats[2]]);
   await field("rtAuto").check();
   assert(!await prefer.isChecked());
@@ -309,7 +361,7 @@ async function test(p, url) {
   await field("rtEnd").click();
   await field("rtMic:enabled").waitFor();
   assert.deepEqual(turns.splice(0),[[undefined,"0","0"]]);
-  assert.equal(chats.length,7);
+  assert.equal(chats.length,7+readings.length);
   assert.equal((await state()).revision,beforeCheck.revision);
   assert.deepEqual(actions,[]);
   await field("file").selectOption("src/App.jsx");
@@ -578,6 +630,7 @@ async function test(p, url) {
   await see("rtReply","链接指向哪里");
   assert.equal(answers.length,2);
   assert.equal(turns.length,beforeCancel+1);
+  await checkObjects(false);
   await field("rtEnd").click();
   assert(checks.slice(6).every(header => header === undefined));
   assert.deepEqual(errors,[]);
