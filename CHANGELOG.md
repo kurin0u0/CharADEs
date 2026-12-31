@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-31 · 中文自然口述冲突契约 · Astra
+
+- 冻结[双向对象分歧、指代与同目标对照](docs/mandarin-asr/natural-speech-astra.md)，分开记录误采、误拦和范围外行为，约定本机声学与二次理解验证。运行时不变（#95，节点 mandarin-asr）
+
 ## 2026-12-31 · M2 Stop 与候选 API 切换 · Astra
 
 - 修复发布异常退锁时仍受理旧 Stop、清退后漏查外部改动及候选起声跨版本误发 Stop 的问题。断线后只读核对任务、预览地址、发布方向与回退动作。[回归与时延记录](docs/m2-stop-order/tdd-astra.md)（#92，节点 m2-stop-order）

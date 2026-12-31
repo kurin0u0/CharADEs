@@ -37,3 +37,10 @@
 沿用 [stream-notes 的对象冲突分支](../03-specs/api/stream-notes-api-astra.md#无数字对象冲突)。无新增 endpoint、请求头、字段、状态码或权限。发生分歧时不能把 `asr_check` 或 `relisten.text` 当作采用依据。普通控制和独立语音确认协议保持不变。
 
 [#91](https://github.com/kurin0u0/CharADEs/issues/91) 只改变既有比较函数何时建议 `repeat`。两种模式的字段互斥、原话、无补答资格及 409 行为由 [HTTP 回归](../../tools/charades-lab/test_spoken_followup.py) 核对。
+
+## 第六轮回执
+
+[#95](natural-speech-astra.md#冻结矩阵) 沿用 [stream-notes](../03-specs/api/stream-notes-api-astra.md#无数字对象冲突)。无新 endpoint、请求头、事件、错误码、权限或 Spec 字段。每格 `heard` 保留首份，`asr_match=false` 只表示文字有差异。
+
+- D、U 仅返回原话和 `done.asr_notice=conflict`。Chat 用 `asr_check` 展示第二份，Notes + Prefer 用 `relisten.decision=repeat` 和原样 `relisten.text`。不送入理解，不产生 delta、问题、`asr_turn`、challenge 或 proof。界面不自动回退、重试或发 `/action`。无 pending，伪造有效格式的补答返回 409。
+- S 无核对通知或数量追问。Chat 仍用 `asr_check` 展示第二份，模型恰好收到一次指定原文，历史使用送入值。Notes + Prefer 的 S2 无 `relisten`，使用首份。其余 S 返回 `relisten.decision=use` 和第二份，只有当前单句自动澄清可用它。两种证据字段互斥。显示差异不代表批准。
