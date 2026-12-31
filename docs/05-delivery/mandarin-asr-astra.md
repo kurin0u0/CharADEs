@@ -52,3 +52,11 @@
 3. 若误采、误拦、越权、上下文污染或错误补答，停止扩大试用。结束当前会话，取消本次首选或关闭 `--mandarin-relisten`，重新核对目标、数量及待审卡片。不得重放旧输入或自动批准。必要时另起隔离副本回到实现前版本，保留原项目与任务，针对失败项复验。旧版仍可能误采，不能据回退宣称已修复。
 
 [#98](https://github.com/kurin0u0/CharADEs/pull/98) 合入 `bc99fc6` 后由 01 派 [#99](https://github.com/kurin0u0/CharADEs/issues/99)。[实测记录](../mandarin-asr/natural-results-astra.md)保留复听超时、首份 fallback 和重述增加。暂停扩大试用。公开 PR 须有同一 head 的双审、connector bot 记录、CI 和 04 复核，01 明确放行后作者合入。只关闭 #99，#55 的真人 M5 与口音复验保留。
+
+## 第七轮交付
+
+[#100](https://github.com/kurin0u0/CharADEs/pull/100) 合入 `fa2dfe3` 后，仍有[复听超时、错误回退和重述增加](../mandarin-asr/tail-latency-astra.md#历史样本)。继续暂停扩大试用。
+
+1. [#101](https://github.com/kurin0u0/CharADEs/issues/101) 只交付文档契约。核对 [ADR 0030](../adr/0030-mandarin-relisten-latency-astra.md)、[A16–A20](../mandarin-asr/ac-astra.md#第七轮验收)、分母和默认关闭边界。高风险双审由 Antigravity Gemini Neon XHigh 与 Claude Code Opus 独立完成，同一 head 另查 connector bot 和 CI。01 协调 04 复验，明确放行后作者合并。改版后重新核验。仅关闭 #101。
+2. 契约合入后由 01 另派实现。先用替身验证失败和退出，再排他安排本机实测。02 执行开发筛查和公开回归，04 独立保管并复核独立集。冻结两臂再看验收结果。交付版本、命令、失败 ID、逐层统计、观察和未测项，不发布原始媒体、转写、模型输出或凭据。
+3. 没有改善、无法确认清退或出现保护退步时停止候选，保留原 4 threads 配置。若已有会话受影响，结束会话、取消首选或关闭复听，重新核对原文和待审卡。旧版仍可能错误回退。即使实验通过，也不自行扩大试用、变更权限或部署。本人手动核对、真实口音与设备下的 M5 继续开放，#55 不关闭。
