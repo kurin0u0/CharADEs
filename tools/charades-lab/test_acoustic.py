@@ -40,6 +40,16 @@ class Decisions(unittest.TestCase):
                     )
                     self.assertIsNone(acoustic.decide(first, second))
 
+    def test_look_with_a_numeral_stays_outside_target_inference(self):
+        a = "看一下标题和备注，把那个改成蓝色"
+        b = "看一下标题和备注，把标题改成蓝色"
+        with patch.object(spoken_target, "conflict") as target:
+            for first, second in ((a, b), (b, a)):
+                for prefer in (False, True):
+                    self.assertEqual(acoustic.decide(first, second, prefer=prefer),
+                                     {"decision": "repeat", "text": second})
+            target.assert_not_called()
+
     def test_target_comparison_is_limited_to_the_same_complete_operation(self):
         # ADR 0028: differing colors no longer hide a changed target.
         self.assertTrue(spoken_target.conflict("把标题改成蓝色", "把备注改成绿色"))
