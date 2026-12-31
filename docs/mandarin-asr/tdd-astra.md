@@ -155,3 +155,5 @@ NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs
 [#95 测试设计](natural-speech-astra.md)列出双向逐句输入、旧版实测及实现单的复跑方法。先固定[文本和 HTTP 失败](natural-speech-astra.md#旧版证据)，再补齐隔离 Chrome、[保护回归](natural-speech-astra.md#保护回归)与[本机声学及二次理解](natural-speech-astra.md#本机合成语音计划)。历史分母和真人 M5 不变。
 
 [#99 配对实测与复跑](natural-results-astra.md)按 ID 与方向报告旧版失败、候选结果和补充对照。[隔离 Chrome](../../tools/charades-lab/natural_speech_check.cjs) 逐格换会话。[声学](../../tools/charades-lab/natural_speech_probe.py)和[理解](../../tools/charades-lab/natural_speech_bench.py)只跑已安装的本机模型与固定合成输入。CI 覆盖 mock 计分、分母、超时和退步检测。
+
+[计分复核](natural-results-astra.md#计分复核)要求按字段职责核对 Notes 与可见答复。V2 的目标、限制、追问和实际回答须一致，不能因追问单独正确而判整张卡通过。旧证据不足则标记无法确认，独立重新推理另计，不覆盖原始结果。
