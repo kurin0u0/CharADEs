@@ -9,6 +9,7 @@ import threading
 from contextlib import ExitStack
 from pathlib import Path
 
+from execution import valid_tokens
 from lab import COUNTER, Lab
 from provider import LabError, cli_home, find_codex, run_cli
 from visual import encode_png
@@ -77,11 +78,7 @@ def json_receipt(status, stdout, _stderr):
         obj = json.loads(item["text"], object_pairs_hook=_unique)
         if not isinstance(obj, dict):
             raise TypeError
-        usage = events[-1].get("usage")
-        keys = ("input_tokens", "output_tokens")
-        if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0 for k in keys):
-            return obj, {k: usage[k] for k in keys}
-        return obj, None
+        return obj, valid_tokens(events[-1].get("usage"))
     except (TypeError, KeyError, ValueError, IndexError, RecursionError) as exc:
         raise LabError("需要一次完整的结构化回执，未接受本次结果。") from exc
 

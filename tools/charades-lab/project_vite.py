@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+from execution import Execution
 from project_git import LIMIT, checked, require, source_text
 from provider import (
     Cancelled,
@@ -137,7 +138,10 @@ def _exchange(proc, payload, timeout, cancel=None):
             for key, _ in events.select(min(remaining, 0.05)):
                 try:
                     if key.fileobj is proc.stdin:
-                        sent = os.write(key.fd, pending)
+                        write = cancel.write if isinstance(cancel, Execution) else os.write
+                        sent = write(key.fd, pending)
+                        if sent is None:
+                            raise Cancelled()
                         pending = pending[sent:]
                         if not pending:
                             events.unregister(proc.stdin)
@@ -162,6 +166,7 @@ class Vite:
         self.dialogue = dialogue
         self.root = task.path / task.project.vite
         self.proc = self.home = self.pending = None
+        self._launch = None
         self.address = ""
         self.published = False
         self.stack = getattr(task.project, "stack", None)
@@ -288,9 +293,15 @@ class Vite:
             self.staged = False
 
     def _start(self, args, payload, cancel):
-        self.home = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
+        if isinstance(cancel, Execution):
+            if not cancel.begin("vite_serve"):
+                raise Cancelled()
+            self._launch = cancel
+        attempted = False
         try:
+            self.home = Path(tempfile.mkdtemp(dir=self.task.project.worktrees))
             with self.observer.channel(payload) as fds:
+                attempted = True
                 proc = self.proc = subprocess.Popen(
                     [*args, "serve"],
                     cwd=self.root,
@@ -311,7 +322,16 @@ class Vite:
                 "Vite 预览地址无效。",
             )
             self.address = line.decode().strip()
-        except Exception:
+        except Exception as exc:
+            if self._launch is not None and self.proc is None:
+                if attempted and not isinstance(exc, OSError):
+                    # Popen was entered, but no handle came back to prove group exit.
+                    self.uncertain = True
+                    self.task.can_discard = False
+                    self.observer.close()
+                    raise ExitUnconfirmed("无法确认 Vite 启动结果，请保留现场。") from exc
+                self._launch.not_started("vite_serve")
+                self._launch = None
             self.close()
             raise
 
@@ -334,6 +354,10 @@ class Vite:
             self.published = True
             self.observer.published()
             self.pending = None
+            if self._launch is not None:
+                # This service now belongs to the published preview and remains live.
+                self._launch.transfer_preview()
+                self._launch = None
         except Exception:
             self.task.can_discard = False
             self.close()
@@ -346,16 +370,22 @@ class Vite:
         self.pending = None
         self.address = ""
         proc = self.proc
+        if self._launch is not None and proc is None:
+            # A lost launch result may still own the cache and dependency link.
+            return
         if proc is not None:
             try:
                 if proc.poll() is None or signal_group(proc, 0):
-                    stop_process(proc)
+                    stop_process(proc, execution=self._launch, name="vite_serve")
             except ExitUnconfirmed:
                 self.task.can_discard = False
                 raise
             proc.stdin.close()
             proc.stdout.close()
             self.proc = None
+        if self._launch is not None:
+            self._launch.finish("vite_serve")
+            self._launch = None
         if self.home is not None:
             shutil.rmtree(self.home)
             self.home = None
