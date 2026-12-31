@@ -1,4 +1,4 @@
-"""E1/E2/E3/E5/E8. Disposable projects, synthetic replies and isolated Python children."""
+"""E1/E2/E3/E5/E6/E8. Disposable projects, synthetic replies and isolated Python children."""
 
 import json
 import os
@@ -19,10 +19,11 @@ import test_project
 import test_project_iterations
 import test_project_stack
 import test_vite_process
+from execution import Execution
 from project import ProjectLab
 from project_git import Project, Task, git
 from project_vite import Vite, configure
-from provider import Cancelled, LabError
+from provider import Cancelled, ExitUnconfirmed, LabError
 from spoken import json_receipt
 
 TOKENS = {"input_tokens": 19, "output_tokens": 7}
@@ -381,7 +382,10 @@ class ServingTests(unittest.TestCase):
             launched.append((child, Path(kwargs["env"]["HOME"])))
             raise RuntimeError("serve launch result lost")
 
-        with patch("project_vite.subprocess.Popen", lose_handle):
+        with (
+            patch("project_vite.subprocess.Popen", lose_handle),
+            patch.object(Execution, "finish", autospec=True, side_effect=Execution.finish) as finish,
+        ):
             f.act("approve")
             failed = f.wait("FAILED")
         (child, home), = launched
@@ -393,6 +397,10 @@ class ServingTests(unittest.TestCase):
         self.assertTrue(report["uncertain"])
         self.assertFalse(report["resources"]["vite_serve"]["confirmed"])
         self.assertIsNone(report["resources"]["vite_serve"]["exited_ns"])
+        self.assertEqual(
+            [kwargs for (_, name), kwargs in finish.call_args_list if name == "vite_serve"],
+            [{"confirmed": False}],
+        )
         f.reject("discard")
         f.lab.close()
         self.assertTrue(home.is_dir())
@@ -430,6 +438,80 @@ class ServingTests(unittest.TestCase):
         report = self.f.lab.cancel.report()
         self.assertFalse(report["uncertain"])
         self.assertNotIn("vite_serve", report["resources"])
+
+
+class FrozenServingTests(unittest.TestCase):
+    """The project and lab teardown must not retry an uncertain first retirement."""
+
+    def test_e6_permission_loss(self):
+        self.retire(timed_out=False)
+
+    def test_e6_timeout(self):
+        self.retire(timed_out=True)
+
+    def retire(self, *, timed_out):
+        stack = test_project_stack.StackTests()
+        self.addCleanup(stack.doCleanups)
+        stack.setUp()
+        runner = stack.repo.parent / "server.py"
+        runner.write_text("import sys; sys.stdin.readline()")
+        f = test_project_iterations.IterationTests()
+        f.lab = ProjectLab(stack.project())
+        self.addCleanup(f.lab.close)
+        f.lab.origin = test_vite_process.ORIGIN
+        f.act("select", file=stack.src)
+        f.query = self.enterContext(patch("project_model.query"))
+        f.draft()
+        f.query.return_value = {"edits": [{"old": "1", "new": "2"}]}, TOKENS
+        entered = threading.Event()
+        attempts = []
+
+        def pause(proc, payload, timeout, cancel):
+            self.enterContext(proc)
+            self.addCleanup(proc.kill)
+            entered.set()
+            if not cancel.wait(8):
+                raise TimeoutError
+            raise Cancelled()
+
+        def refuse(proc, *, execution, name):
+            attempts.append(proc)
+            if timed_out:
+                execution.finish(name, confirmed=False, timed_out=True)
+                raise ExitUnconfirmed("timeout")
+            raise ExitUnconfirmed("permission lost") from PermissionError()
+
+        with (
+            patch("project_vite.RUNNER", runner),
+            patch("project_vite.check_runtime", return_value=sys.executable),
+            patch("project_vite.run_cli", return_value={}),
+            patch("project_vite._exchange", pause),
+            patch("project_vite.stop_process", refuse),
+        ):
+            f.act("approve")
+            self.assertTrue(entered.wait(8))
+            runtime = f.lab.runtime
+            child, home = runtime.proc, runtime.home
+            link = f.lab.task.path.parent / "node_modules"
+            self.assertTrue(link.is_symlink())
+            f.act("stop")
+            self.assertEqual(f.wait("FAILED")["actions"], [])
+            self.assertEqual(attempts, [child])
+            self.assertTrue(runtime.exit_unconfirmed)
+            report = f.lab.cancel.report()
+            serve = report["resources"]["vite_serve"]
+            self.assertFalse(serve["confirmed"])
+            self.assertIsNone(serve["exited_ns"])
+            self.assertEqual(serve["timed_out"], timed_out)
+            with self.assertRaises(ExitUnconfirmed):
+                runtime.close()
+            f.lab.close()
+            self.assertEqual(attempts, [child])
+            self.assertIs(f.lab.runtime, runtime)
+            self.assertIs(runtime.proc, child)
+            self.assertTrue(home.is_dir())
+            self.assertEqual(link.readlink(), stack.deps)
+            self.assertEqual(f.lab.cancel.report(), report)
 
 
 class WorktreeTests(unittest.TestCase):
