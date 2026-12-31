@@ -162,6 +162,8 @@ NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs
 
 [#101 测试设计](tail-latency-astra.md)冻结独立筛查、同源配对、计时点、失败分母和退出条件。实施单按 [A16–A20](ac-astra.md#第七轮验收)先验证失败注入与计分，再实测。当前没有第七轮模型或浏览器结果。
 
+04 已完成[独立集材料盘点](tail-latency-astra.md#独立集预检与补充评分)，尚未放行。旧脚本只作历史诊断。先用替身验证三类误计，包括把无样本层算成零失败、把 384 次热测算成 384 个独立样本、把固定解码回放当成实测尾延迟。缺少真实 Qwen 调用、首尾任一侧判据或清退证据时，不得从旧分数推断相应项通过。
+
 | 测试层 | 现有入口与后续核对 |
 | --- | --- |
 | 计时与记账 | [声学 probe](../../tools/charades-lab/natural_speech_probe.py)、[计分回归](../../tools/charades-lab/test_natural_speech_probe.py) 用替身验证截止前后、同一时刻取消、前项占槽、晚归、退出未确认、分母缺项，以及失败从超时移到忙时不能得分 |
