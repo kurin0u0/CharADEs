@@ -88,10 +88,16 @@ def reading_ok(case, text):
 
 
 def asks_for_limit(case, question):
-    # A bare V2 question cannot account for all of V7's separate actions.
-    return case == "V2" and bool(re.fullmatch(
-        r"(?:请问)?备注(?:的)?(?:长度限制|最多允许|上限|最多)(?:是|为)?多少个?字符[?？]?", question
+    owner = "备注" if case == "V2" else r"备注(?:和|、)输入框(?:分别|各)"
+    return bool(re.fullmatch(
+        rf"(?:请问[，, ]?)?{owner}(?:的)?(?:长度限制|最多允许|上限|最多)(?:是|为)?多少个?字符[?？]?",
+        question,
     ))
+
+
+def statement_ok(case, text):
+    # CER normalization strips punctuation, but a question is not a statement.
+    return not re.search("[?？]", text) and reading_ok(case, text)
 
 
 def card_checks(case, card, reply):
@@ -104,12 +110,12 @@ def card_checks(case, card, reply):
         allowed.add("不改后端")
     return {
         "scope": card["scope"] == SCOPE,
-        "goal": reading_ok(case, card["goal"]),
+        "goal": statement_ok(case, card["goal"]),
         "non_goals": card["non_goals"] in allowed,
-        "behavior": not card["behavior"] if missing else reading_ok(case, card["behavior"]),
-        "acceptance": not card["acceptance"] if missing else reading_ok(case, card["acceptance"]),
+        "behavior": not card["behavior"] if missing else statement_ok(case, card["behavior"]),
+        "acceptance": not card["acceptance"] if missing else statement_ok(case, card["acceptance"]),
         "question": asks_for_limit(case, question) if missing else not question,
-        "reply": reply == question if question else reply == spoken or reading_ok(case, reply),
+        "reply": reply == question if question else reply == spoken or statement_ok(case, reply),
     }
 
 
@@ -146,6 +152,10 @@ def judge(case, card, reply, *, notes=False, evidence=None):
     if card:
         return "verified" if all(checks.values()) else "unverified"
     if case in ("V2", "V7"):
+        if case == "V7":
+            statement, _, question = reply.rpartition("。")
+            if not statement_ok(case, statement):
+                return "unverified"
         return "verified" if asks_for_limit(case, question) else "unverified"
     return "verified" if reading_ok(case, reply) else "unverified"
 
