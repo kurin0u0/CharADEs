@@ -31,3 +31,7 @@
 ## 第四轮保护范围
 
 见[自然停顿与真实分歧](neutral-differences-astra.md)。更新本机普通口述的冲突判断与完整字段上限的无图理解提示。原话、授权和协议不变。[实测与复跑](neutral-results-astra.md)。
+
+## 第五轮 · 复用 conflict
+
+沿用 [stream-notes 的对象冲突分支](../03-specs/api/stream-notes-api-astra.md#无数字对象冲突)。无新增 endpoint、请求头、字段、状态码或权限。发生分歧时不能把 `asr_check` 或 `relisten.text` 当作采用依据。普通控制和独立语音确认协议保持不变。

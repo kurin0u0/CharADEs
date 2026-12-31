@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-31 · 中文复听对象冲突契约 · Astra
+
+- 冻结 Chat 和 Notes + Prefer 的[双向对象冲突与近音对照](docs/mandarin-asr/tdd-astra.md#第五轮冻结矩阵)，复用现有 `conflict` 回执。实现另单交付（#86，节点 mandarin-asr）
+
 ## 2026-12-30 · 预览回看启动器 · Astra
 
 - 修复聊天里的临时地址失效后无法重开的问题，增加[可重复启动的 Chrome 只读样例](tools/charades-lab/Recall.command)和[操作说明](docs/preview-recall/trial-astra.md)（#84，节点 preview-recall）

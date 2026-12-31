@@ -96,3 +96,29 @@ A1 原始 CER 与删除数始终用上轮 `norm`，完整保留字形差异。�
 ## 第四轮保护范围
 
 见[自然停顿与真实分歧](neutral-differences-astra.md)。更新本机普通口述的冲突判断与完整字段上限的无图理解提示。原话、授权和协议不变。[实测与复跑](neutral-results-astra.md)。
+
+## 第五轮冻结矩阵
+
+[#86](https://github.com/kurin0u0/CharADEs/issues/86) · [A10、A11](ac-astra.md#第五轮--对象冲突) · [回执](../03-specs/api/stream-notes-api-astra.md#无数字对象冲突)
+
+每行分别以 A 为首次定稿、B 为复听，再交换两份。两个方向各跑无选区 Chat 和已选文件的 Notes + Prefer。所有输入均为合成文字，使用新会话、完整短句，无回声、截断、在途补答或审批挑战。
+
+| ID | A | B | A → B | B → A |
+| --- | --- | --- | --- | --- |
+| C1 | 把标题改成红色 | 把备注改成红色 | conflict | conflict |
+| C2 | 把长度提示改成红色 | 把重名提示改成红色 | conflict | conflict |
+| C3 | 给标题加个长度限制 | 给备注加个长度限制 | conflict | conflict |
+| C4 | 把搜索框改成灰色 | 把输入框改成灰色 | conflict | conflict |
+| P1 | 给页首加个帮助链结 | 给页首加个帮助链接 | 采用第二份 | 采用第二份 |
+| P2 | 十个字福 | 十个字符 | 采用第二份 | 只问单位 |
+
+P1 检查同一目标的用词差异能否保留首选行为，两个方向都只核对实际送入的文本，不把反向算成纠错收益。P2 是已有的定向修复对照，含数字，单独保留。不得把「字福」当成可确认的单位。
+
+### 复现与判定
+
+1. 在 [test_spoken_followup.py](../../tools/charades-lab/test_spoken_followup.py) 的 `Followup` fixture 中逐例调用 `say(1, first, second, headers)`。Chat 用 `CHAT` 和空选区，Notes + Prefer 用 `NOTES` 和 `["form.tsx"]`。第一次和第二次解码分别注入两份文字，理解模型用 mock。检查 `heard` 严格等于 first、`asr_match` 为 false，无批准。按路径、方向与 ID 分列 24 个结果。
+2. C1–C4 按流式契约逐字段断言。两条路径都只有 heard 和 done，mock 未调用、历史不变、无 pending。补测已有历史和已有卡片的保留，以及用冲突轮次伪造补答得到 409。明确重述须按新一轮独立处理。
+3. 采用第二份时，Chat 的 mock 恰好收到一次 second，产生正常 delta，临时历史使用 second。Notes + Prefer 的 done 带 `relisten.decision=use` 和原样 second，不在语音请求内调用理解模型。两者均无冲突通知和追问。P2 逆向返回 `asr_question=请只补充单位。` 与本轮 `asr_turn`，无 delta、采用建议或冲突通知。两条路径均在下一轮用两份一致的「个字符」补答，核对 `asr_resolved` 为「十个字符」，再次引用旧问题须得 409。
+4. 实现单在 [test_acoustic.py](../../tools/charades-lab/test_acoustic.py) 覆盖比较规则及默认模式，在 [clarify_check.cjs](../../tools/charades-lab/clarify_check.cjs) 用隔离 Chrome 和模拟输入核对两条路径。至少各测 C1 双向、P1 正向。冲突应展示原话、复听与已有核对提示，不入队、不播报模型答复，不发起 `/action` 或 `/realtime/confirm`。已选区的 P1 在单句自动澄清条件下只提交一次 second 给 `clarify`。另跑第三轮与第四轮回归。
+
+**修复前基线**　`2068eef` 上按第 1 步独立注入。C1–C4 的 Chat 8/8 将第二份送给 mock 并写入临时历史，Notes + Prefer 8/8 返回 `use`。两路合计 0/16 命中所需的 `conflict`。P1 双向及 P2 正向共 6/6 采用第二份，P2 逆向 2/2 只问单位。此处只核对 HTTP 路由和 mock 输入，未运行 Chrome、真实模型或真人试用。实现单需先将失败固化为自动化测试，再复测全部断言。

@@ -36,3 +36,9 @@
 合并后从干净版本另起独立 nodefun 副本，用本机模型与 Chrome 核对 A7–A9。新入口沿用 `--realtime local --stream-notes --mandarin-relisten`。只看转写可关闭对话。关闭复听开关恢复单一识别器。若发生授权或错误拼接问题，停止新入口、保留工作区，用 `38b9ad2` 在新副本验证回退。#48 和原试用副本不动。M5 仅由本人另行参与。
 
 契约 PR [#68](https://github.com/kurin0u0/CharADEs/pull/68) 合入 `b8c9697` 后启动 [#69](https://github.com/kurin0u0/CharADEs/issues/69)。[长句验证](../mandarin-asr/continuity-results-astra.md)单列声学指标、模型对话和注入分歧。合并版部署检查及 CI 以实施单回执为准。
+
+## 第五轮 · #86 对象冲突
+
+1. [契约单](https://github.com/kurin0u0/CharADEs/issues/86)只改文档。先核对[旧版复现和冻结矩阵](../mandarin-asr/tdd-astra.md#第五轮冻结矩阵)，按算法与评测口径高风险双审。Gemini 和 Claude 独立审阅，按[交接流程](iteration-playbook-astra.md)记录最终 head、复查与 CI。作者合入后再派实现单。
+2. 实现单从含契约的最新 main 开始。先复现旧版失败，补齐比较、HTTP 与隔离浏览器测试，按 [A10、A11](../mandarin-asr/ac-astra.md#第五轮--对象冲突) 逐项报告。保留原有开关和授权边界。验收失败时停止扩大试用，取消首选或关闭复听，必要时单独回退实现。
+3. 本轮不部署新服务，不改变本机模型。M5 由本人单独验收，保留 #55。#48 和 #56 不参与。
