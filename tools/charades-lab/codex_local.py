@@ -14,7 +14,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from codex_isolation import CODEX, MODEL, RELAY, ROOT, SERVER, clean_env, command, listener
-from provider import Cancelled, ExitUnconfirmed, LabError, run_cli, signal_group, stop_process
+from provider import Cancelled, ExitUnconfirmed, LabError, run_cli, stop_process
 from realtime_local import _Unix
 from spoken import DISABLED, json_receipt
 
@@ -109,6 +109,9 @@ class LocalCall:
             )
         except OSError:
             self.execution.not_started(name)
+            raise
+        except Exception:
+            self.execution.finish(name, confirmed=False)
             raise
         self.groups[name] = proc
         return proc
@@ -206,12 +209,18 @@ class LocalCall:
             raise ExitUnconfirmed("本轮推理资源无法确认已退出。")
 
     def _stop_group(self, name, proc):
+        try:
+            self._close_group(name, proc)
+        except (ExitUnconfirmed, OSError, RuntimeError):
+            self.execution.finish(name, confirmed=False)
+            raise
+
+    def _close_group(self, name, proc):
         e = self.execution
         if name == "relay" and not e.is_set():
             with suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=0.2)
-        if proc.poll() is None or signal_group(proc, 0):
-            stop_process(proc, execution=e, name=name)
+        stop_process(proc, execution=e, name=name)
         if name == "relay":
             if self.reader and self.reader.ident is not None:
                 self.reader.join(0.25)
@@ -257,7 +266,10 @@ class LocalCall:
                 self._retire()
             else:
                 supervisor.join(3)
-                if supervisor.is_alive() or not self.execution.resources["supervisor"]["confirmed"]:
+                if supervisor.is_alive():
+                    self.execution.finish("supervisor", confirmed=False, timed_out=True)
+                    raise ExitUnconfirmed("本轮清退超时。")
+                if not self.execution.resources["supervisor"]["confirmed"]:
                     raise ExitUnconfirmed("本轮推理资源无法确认已退出。")
             if not self.execution.uncertain:
                 shutil.rmtree(root)

@@ -177,6 +177,20 @@ def signal_group(proc, sig):
 
 def stop_process(proc, *, execution=None, name="cli", drain=None):
     """Retire a process group. The owner records finish() after reaping and verification."""
+    if execution is not None and not execution.pending(name):
+        raise ExitUnconfirmed("本轮进程已结算，不再尝试清退。")
+    try:
+        _stop_group(proc, execution, name, drain)
+    except (ExitUnconfirmed, OSError) as exc:
+        # Losing visibility is final even if an outer finally sees a later exit.
+        if execution is not None:
+            execution.finish(name, confirmed=False)
+        if isinstance(exc, ExitUnconfirmed):
+            raise
+        raise ExitUnconfirmed("无法核对进程组，已禁止丢弃。") from exc
+
+
+def _stop_group(proc, execution, name, drain):
     for sig, timeout in ((signal.SIGTERM, 0.55), (signal.SIGKILL, 0.5)):
         # On macOS even a zero signal can return EPERM for a zombie leader.
         if proc.poll() is not None and not signal_group(proc, 0):
@@ -298,6 +312,10 @@ def run_cli(args, task, env, prompt, cancel, completed_tool, progress, *,
         except OSError:
             if execution:
                 execution.not_started(name)
+            raise
+        except Exception:
+            if execution:
+                execution.finish(name, confirmed=False)
             raise
         natural = confirmed = False
         try:

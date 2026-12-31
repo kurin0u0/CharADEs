@@ -963,4 +963,5 @@ class ProjectLab:
             self.monitor.join()
         with self.lock:
             self.snapshot = None
-            self._stop_preview()
+            if getattr(self.runtime, "exit_unconfirmed", False) is not True:
+                self._stop_preview()

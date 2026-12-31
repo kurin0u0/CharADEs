@@ -241,6 +241,10 @@ class Execution(threading.Event):
                 self.resources[name]["started_ns"] = None
                 self.finish(name)
 
+    def pending(self, name):
+        with self.guard:
+            return not self.sealed and name in self.resources and name not in self._settled
+
     def signal(self, name, *, forced):
         with self.guard:
             if not self.sealed and name not in self._settled:

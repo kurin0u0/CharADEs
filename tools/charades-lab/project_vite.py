@@ -175,6 +175,7 @@ class Vite:
         self.staged = False
         self.options = None
         self.uncertain = False
+        self.exit_unconfirmed = False
 
     @property
     def running(self):
@@ -326,8 +327,7 @@ class Vite:
             if self._launch is not None and self.proc is None:
                 if attempted and not isinstance(exc, OSError):
                     # Popen was entered, but no handle came back to prove group exit.
-                    self.uncertain = True
-                    self.task.can_discard = False
+                    self._freeze_launch()
                     self.observer.close()
                     raise ExitUnconfirmed("无法确认 Vite 启动结果，请保留现场。") from exc
                 self._launch.not_started("vite_serve")
@@ -363,22 +363,30 @@ class Vite:
             self.close()
             raise
 
+    def _freeze_launch(self):
+        # Only the untransferred first server belongs to this execution.
+        self.exit_unconfirmed = True
+        self.task.can_discard = False
+        self._launch.finish("vite_serve", confirmed=False)
+
     @checked
     def close(self):
+        if self.exit_unconfirmed:
+            raise ExitUnconfirmed("无法确认 Vite 退出，请保留现场。")
         self.observer.close()
         self.staged = False
         self.pending = None
         self.address = ""
         proc = self.proc
-        if self._launch is not None and proc is None:
-            # A lost launch result may still own the cache and dependency link.
-            return
         if proc is not None:
             try:
                 if proc.poll() is None or signal_group(proc, 0):
                     stop_process(proc, execution=self._launch, name="vite_serve")
             except ExitUnconfirmed:
-                self.task.can_discard = False
+                if self._launch is not None:
+                    self._freeze_launch()
+                else:
+                    self.task.can_discard = False
                 raise
             proc.stdin.close()
             proc.stdout.close()
