@@ -56,7 +56,7 @@ finally:
     f.doCleanups()
 `;
 
-function synthetic() {
+function synthetic(controlClock = false) {
   const f = window.fixture;
   f.mode = "play";
   f.screens = f.peak = 0;
@@ -65,6 +65,8 @@ function synthetic() {
   window.AudioWorkletNode = class extends AudioWorkletNode {
     constructor(...args) {
       super(...args);
+      // Keep wall-clock silence from resetting a candidate during a GET.
+      if (controlClock) Object.defineProperty(this.port, "onmessage", {writable:true});
       f.input = this.port;
     }
   };
@@ -295,6 +297,72 @@ async function check(page,url) {
   console.log("PASS microphone-only before preview, meter, gated note, spoken progress, barge-in, stop and track loss");
 }
 
+// Run the real local VAD. Only the input clock, recognition and task
+// snapshots are controlled. Three loud windows start a candidate, not a turn.
+async function checkStopOnset(page, url) {
+  page.setDefaultTimeout(8000);
+  await require("./speech_fixture.cjs")({addInitScript: f =>
+    page.addInitScript("(" + f + ")();(" + synthetic + ")(true);")});
+  const stops = [];
+  let state, turns = 0;
+  await page.route(url + "state", async route => {
+    if (!state) {
+      const initial = await (await route.fetch()).json();
+      state = {...initial, phase:"RUNNING_PREVIEW", iteration:2, actions:["stop"], milestone:"preview"};
+    }
+    return route.fulfill({json:state});
+  });
+  await page.route(url + "realtime/open", route => route.fulfill({json:{session:"fixture"}}));
+  await page.route(url + "realtime/cancel", route => route.fulfill({json:{}}));
+  await page.route(url + "realtime/close", route => route.fulfill({json:{}}));
+  await page.route(url + "realtime/turn", route => {
+    turns++;
+    const events = turns === 2 ? [{heard:"还能怎么改"},{delta:"可以调整标题。"},{done:true}] : [{control:"stop"}];
+    return route.fulfill({contentType:"application/x-ndjson", body:events.map(e => JSON.stringify(e)+"\n").join("")});
+  });
+  await page.route(url + "action", route => {
+    stops.push(route.request().postDataJSON());
+    state = {...state, phase:"STOPPING", revision:state.revision+1, actions:[]};
+    return route.fulfill({json:state});
+  });
+  await page.goto(url);
+  await page.locator("#rtMic").click();
+  await page.locator("#rtLevel").waitFor();
+  await page.locator("#rtRead").uncheck();
+  const feed = (loud, quiet = 0) => page.evaluate(([n, q]) => {
+    const data = new Float32Array(320*(n+q));
+    data.fill(.2, 0, 320*n);
+    fixture.input.onmessage({data});
+  }, [loud, quiet]);
+  const advance = async () => {
+    state = {...state, revision:state.revision+2};
+    await page.locator("#revision").filter({hasText:"rev " + state.revision}).waitFor();
+  };
+  await feed(3);
+  await advance();
+  await feed(9, 26);
+  await page.locator("#rtReply").filter({hasText:/原任务已变化|已请求停止/}).waitFor();
+  assert.match(await page.locator("#rtReply").innerText(), /原任务已变化/);
+  assert.equal(turns,1);
+  assert.deepEqual(stops,[]);
+  // Ordinary audio-only discussion can span revisions.
+  await feed(6);
+  await advance();
+  await feed(6, 26);
+  await page.locator("#rtReply").filter({hasText:"可以调整标题。"}).waitFor();
+  assert.equal(await page.locator("#rtHeard").innerText(),"还能怎么改");
+  // Discard a false start, then accept a fresh command on the new revision.
+  await feed(3);
+  await advance();
+  await feed(0, 26);
+  const revision = state.revision;
+  await feed(12, 26);
+  await page.locator("#revision").filter({hasText:"rev " + (revision+1)}).waitFor();
+  assert.equal(turns,3);
+  assert.deepEqual(stops,[{action:"stop",revision}]);
+  await page.close();
+}
+
 async function main() {
   const server = spawn("python3",["-B","-c",fixture],{cwd:__dirname,stdio:["ignore","pipe","inherit"]});
   const exited = once(server,"exit");
@@ -304,6 +372,7 @@ async function main() {
     const url = String(data).trim();
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
     browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
+    await checkStopOnset(await browser.newPage(),url);
     await check(await browser.newPage(),url);
   } finally {
     server.kill("SIGINT");

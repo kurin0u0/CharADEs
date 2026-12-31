@@ -232,6 +232,174 @@ async function checkReceipts(browser, url, preview) {
   }
 }
 
+// Lose a Stop receipt and the first read. A later task on the same server
+// must not supply the missing outcome, even with a higher revision.
+async function checkLostStop(browser, url, preview) {
+  const page = await browser.newPage();
+  const start = {...preview, iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"]};
+  const stopping = {...start, phase:"STOPPING", actions:[], revision:start.revision+1};
+  const done = {...start, revision:start.revision+2, phase:"CANCELLED", actions:["resume","discard"]};
+  const restored = {...preview, revision:start.revision+1};
+  const posts = [];
+  let next = start, after = null;
+  await page.route(preview.dev_url, route => route.fulfill({contentType:"text/html", body:"old"}));
+  await page.route(url + "state", route => next ? route.fulfill({json:next}) : route.abort());
+  await page.route(url + "action", route => {
+    posts.push(route.request().postDataJSON());
+    next = after;
+    return route.abort();
+  });
+  try {
+    await page.goto(url);
+    await page.locator("#stop").click();
+    const refresh = page.locator("#refresh");
+    await refresh.waitFor();
+    assert(await page.locator("#stop").isDisabled());
+    next = {...done, branch:"other-task"};
+    await Promise.all([page.waitForResponse(url + "state"), refresh.click()]);
+    await page.locator("#message").filter({hasText:"停止结果待核对"}).waitFor();
+    assert(!await page.locator("#resume").isVisible());
+    assert.doesNotMatch(await page.locator("#title").innerText(), /已停止执行/);
+    next = stopping;
+    await refresh.click();
+    await page.locator("#revision").filter({hasText:"rev " + next.revision}).waitFor();
+    next = done;
+    await page.locator("#resume").waitFor();
+    assert.equal(await page.locator("#revision").innerText(), "rev " + done.revision);
+    // First GET confirms acceptance. Every subsequent read, including a
+    // manual recheck, must still belong to the same task and operation.
+    const invalid = [
+      {...done, worktree:"other"}, {...done, voice_scope:"other"},
+      {...done, revision:start.revision}, {...done, revision:done.revision+1},
+      {...done, revision:stopping.revision}, restored, {...done, actions:["commit"]},
+    ];
+    for (const stale of invalid) {
+      next = start;
+      after = stopping;
+      await page.reload();
+      await page.locator("#stop").click();
+      await page.locator("#revision").filter({hasText:"rev " + stopping.revision}).waitFor();
+      next = stale;
+      await refresh.waitFor({timeout:5000});
+      assert.equal(await page.locator("#revision").innerText(), "rev " + stopping.revision);
+      assert(!await page.locator("#resume").isVisible());
+      assert(!await page.locator("#commit").isVisible());
+      next = done;
+      await refresh.click();
+      await page.locator("#resume").waitFor();
+    }
+    // No launch or milestone on this page. Either adjacent version is possible.
+    for (const result of [restored, {...restored, iteration:3}, done]) {
+      next = start;
+      after = result;
+      await page.reload();
+      await page.locator("#stop").click();
+      await page.locator(result === done ? "#resume" : "#commit").waitFor();
+    }
+    next = start;
+    after = {...stopping, dev_url:"", dev_pending:true};
+    await page.reload();
+    await page.locator("#stop").click();
+    await page.locator("#revision").filter({hasText:"rev " + stopping.revision}).waitFor();
+    assert.equal(await page.locator("#live").count(),0);
+    next = {...done, phase:"FAILED", dev_url:"", actions:["discard"]};
+    await page.locator("#discard").waitFor();
+    assert(!await page.locator("#resume").isVisible());
+    assert.deepEqual(posts, Array(5 + invalid.length).fill({action:"stop", revision:start.revision}));
+  } finally {
+    await page.close();
+  }
+}
+
+// Inject contradictory GET results after losing Stop. Both loopback
+// addresses are intercepted here, so a bad snapshot cannot load another app.
+async function checkStopEvidence(browser, url, preview) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const old = preview.dev_url;
+  const changed = old.replace(/([a-f0-9])\/$/, (_, c) => (c === "0" ? "1" : "0") + "/");
+  const start = {...preview, iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"], realtime:"local"};
+  const failed = {...start, revision:start.revision+1, phase:"FAILED", actions:["resume","discard"]};
+  const cancelled = {...failed, revision:start.revision+2, phase:"CANCELLED"};
+  const posts = [], failures = [];
+  let next, running, after, loads = 0, conflict = false;
+  await page.route(old, route => route.fulfill({contentType:"text/html", body:"old"}));
+  await page.route(changed, route => { loads++; return route.abort(); });
+  await page.route(url + "state", route => route.fulfill({json:next}));
+  await page.route(url + "action", route => {
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    next = body.action === "stop" ? after : running;
+    if (body.action === "stop" && conflict) return route.fulfill({status:409,json:{error:"conflict"}});
+    return body.action === "stop" ? route.abort() : route.fulfill({json:next});
+  });
+  async function probe(bad, good, launch) {
+    posts.length = 0;
+    next = running;
+    if (launch) {
+      next = {...running, revision:start.revision-1, actions:[launch],
+        phase:launch === "run" ? "AWAITING_RUN" : "PREVIEW_ALIGN",
+        candidate:{source:"fixture",diff:"",api_changed:true}};
+    }
+    after = bad;
+    await page.goto(url);
+    if (launch) {
+      await page.locator("#" + launch).click();
+      if (launch === "undo") await page.locator("#rtConfirm").click();
+      // Keep the action context through a poll at the same revision.
+      await page.waitForResponse(url + "state");
+    }
+    await page.locator("#stop").click();
+    await page.waitForFunction(() => !document.querySelector("#refresh").hidden || document.querySelector("#stop").hidden);
+    const refresh = page.locator("#refresh");
+    if (!await refresh.isVisible()) {
+      failures.push([launch || running.milestone, running.iteration, bad.phase, bad.iteration, bad.actions, conflict]);
+    } else {
+      assert.equal(await page.locator("#live").getAttribute("src"), old);
+      assert(await page.locator("#stop").isDisabled());
+      assert.equal(await page.locator("#resume, #commit, #discard, #undo").filter({visible:true}).count(),0);
+      next = good;
+      await refresh.click();
+      await page.locator("#revision").filter({hasText:"rev " + good.revision}).waitFor();
+      if (good.dev_url) {
+        await page.locator(good.phase === "PREVIEW_ALIGN" ? "#commit" : "#resume").waitFor();
+        assert.equal(await page.locator("#undo").isVisible(),good.actions.includes("undo"));
+      } else {
+        assert.equal(await page.locator("#live").count(),0);
+        assert.equal(await page.locator("#discard").isVisible(),good.actions.includes("discard"));
+        assert(!await page.locator("#resume").isVisible());
+      }
+    }
+    const expected = launch ? [{action:launch, revision:start.revision-1}] : [];
+    assert.deepEqual(posts, [...expected, {action:"stop", revision:start.revision}]);
+  }
+  try {
+    for (const [action, milestone, step] of [["run","preview",1],["undo","restoring",-1]]) {
+      running = {...start, milestone};
+      const published = {...preview, realtime:"local", revision:start.revision+1, iteration:2+step,
+        actions:step === 1 ? [...preview.actions,"undo"] : preview.actions};
+      for (const result of [failed,cancelled,published]) {
+        for (const dev_url of [changed,""]) await probe({...result,dev_url},result);
+      }
+      const reverse = {...published, iteration:2-step, actions:preview.actions};
+      await probe(reverse,{...failed,dev_url:"",actions:[]});
+      running = start; // No milestone. Use only this page's confirmed action.
+      await probe(reverse,{...failed,dev_url:"",actions:["discard"]},action);
+    }
+    // A successful rollback has spent its one snapshot, even at V3 -> V2.
+    for (const iteration of [2,3]) {
+      running = {...start, iteration, milestone:"restoring"};
+      const restored = {...preview, realtime:"local", milestone:"restored", revision:start.revision+1, iteration:iteration-1};
+      for (conflict of [false,true]) await probe({...restored,actions:[...restored.actions,"undo"]},restored);
+    }
+    assert.deepEqual(failures,[]);
+    assert.equal(loads,0);
+    console.log("PASS Stop checks preview address, direction, spent rollback snapshot and safe failures");
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(page, url, repo) {
   page.setDefaultTimeout(20000);
   const git = (...args) => execFileSync("git", ["-C", repo, ...args], {encoding:"utf8"}).trim();
@@ -341,7 +509,11 @@ async function check(page, url, repo) {
     return result;
   }
   const first = await publish(originals, null, 1);
-  if (joint) await checkReceipts(page.context().browser(), url, first);
+  if (joint) {
+    await checkLostStop(page.context().browser(), url, first);
+    await checkStopEvidence(page.context().browser(), url, first);
+    await checkReceipts(page.context().browser(), url, first);
+  }
   assert.equal(first.iteration, 1);
   assert.equal(first.preview, "");
   assert.match(first.dev_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/$/);

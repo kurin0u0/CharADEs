@@ -195,6 +195,117 @@ class RealtimeTests(unittest.TestCase):
         self.assertIn("undo", second["actions"])
         return f, first, second
 
+    def test_stop_in_publish_exception_gap_cannot_claim_the_round(self):
+        for action in ("run", "undo"):
+            for fault in ("partial", "after_publish"):
+                with self.subTest(action=action, fault=fault):
+                    self.check_publish_failure(action, fault)
+
+    def check_publish_failure(self, action, fault):
+        f, _, second = self.two_versions()
+        if action == "run":
+            f.propose("number:3", "number:4")
+        lab = f.lab
+        task, runtime, lock = lab.task, lab.runtime, lab.lock
+        replace, publish = task._replace, runtime.publish
+        gap, release = threading.Event(), threading.Event()
+        writes = []
+
+        class FailureLock:
+            def __enter__(self):
+                return lock.__enter__()
+
+            def __exit__(self, kind, error, tb):
+                lock.__exit__(kind, error, tb)
+                if kind and threading.current_thread() is lab.worker and writes:
+                    # The worker has released the publish lock, but cannot yet
+                    # take the exception handler's lock. Let the real action race.
+                    gap.set()
+                    release.wait(10)
+
+        def write(name, data):
+            replace(name, data)
+            writes.append(name)
+            if fault == "partial" and len(writes) == 1:
+                raise LabError("injected write failure")
+
+        def switch(changes):
+            publish(changes)
+            raise LabError("injected failure after switch")
+
+        with (
+            patch.object(lab, "lock", FailureLock()),
+            patch.object(task, "_replace", write),
+            patch.object(runtime, "publish", side_effect=switch) as switched,
+        ):
+            version = f.action(action)["revision"]
+            try:
+                self.assertTrue(gap.wait(12))
+                with self.assertRaises(LabError):
+                    lab.action({"action": "stop", "revision": version})
+                during = lab.state()
+                self.assertFalse(during["actions"] or during["dev_url"] or during["dev_pending"])
+            finally:
+                release.set()
+                lab.worker.join(15)
+            failed = f.wait("FAILED")
+        self.assertEqual(failed["revision"], version + 1)
+        if fault == "partial":
+            switched.assert_not_called()
+            self.assertEqual(len(writes), 2)  # first write, then verified restoration
+            self.assertEqual(failed["actions"], ["resume", "discard"])
+            self.assertFalse(runtime.staged)
+            self.assertEqual(f.action("resume")["diff"], second["diff"])
+            f.check_value(second, 3)
+        else:
+            switched.assert_called_once()
+            self.assertFalse(failed["actions"] or failed["dev_url"])
+        self.assertTrue(task.path.is_dir())
+        f.project.check()
+        lab.close()
+
+    def test_stop_rechecks_ownership_before_offering_resume_or_discard(self):
+        for action in ("run", "undo"):
+            for manifest in (False, True):
+                with self.subTest(action=action, manifest=manifest):
+                    self.check_stop_drift(action, manifest)
+
+    def check_stop_drift(self, action, manifest):
+        f, _, second = self.two_versions()
+        if action == "run":
+            f.propose("number:3", "number:4")
+        task, runtime = f.lab.task, f.lab.runtime
+        target = task.path / ("apps/shop/package-lock.json" if manifest else f.f.src)
+        abort = runtime.abort_pending
+
+        def drift_during_abort():
+            self.assertTrue(runtime.staged)
+            replacement = target.with_suffix(".tmp")
+            replacement.write_text("external edit")
+            replacement.replace(target)
+            abort()
+
+        prepare = runtime.prepare
+
+        def stop_after_stage(*args):
+            prepare(*args)
+            f.action("stop")
+
+        with (
+            patch.object(runtime, "prepare", stop_after_stage),
+            patch.object(runtime, "abort_pending", drift_during_abort),
+            patch.object(task, "apply", wraps=task.apply) as apply,
+        ):
+            f.action(action)
+            failed = f.wait("FAILED")
+        apply.assert_not_called()
+        self.assertFalse(runtime.staged)
+        self.assertFalse(failed["actions"] or failed["dev_url"])
+        self.assertEqual(failed["diff"], second["diff"])
+        self.assertEqual(target.read_text(), "external edit")
+        self.assertIn("number:3", (task.path / f.f.api).read_text())
+        f.project.check()
+
     def test_joint_stop_after_staging_then_restore_both_sides(self):
         f, first, second = self.two_versions()
         runtime = f.lab.runtime
