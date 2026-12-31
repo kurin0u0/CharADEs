@@ -367,6 +367,59 @@ class ServingTests(unittest.TestCase):
     def test_e2_stop_before_server_admission(self):
         self.stop(True)
 
+    def test_e2_lost_server_handle_preserves_cache_and_task(self):
+        f, spawn = self.f, subprocess.Popen
+        launched = []
+
+        def lose_handle(argv, *args, **kwargs):
+            child = spawn(argv, *args, **kwargs)
+            if argv[-1] != "serve":
+                return child
+            # The fixture alone still owns this child. Reap it after taking evidence.
+            self.enterContext(child)
+            self.addCleanup(child.kill)
+            launched.append((child, Path(kwargs["env"]["HOME"])))
+            raise RuntimeError("serve launch result lost")
+
+        with patch("project_vite.subprocess.Popen", lose_handle):
+            f.act("approve")
+            failed = f.wait("FAILED")
+        (child, home), = launched
+        self.assertIsNone(child.poll())
+        self.assertEqual(failed["actions"], [])
+        self.assertFalse(failed["diff"] or failed["dev_url"])
+        self.assertIsNone(failed["usage"][-1]["tokens"])
+        report = f.lab.cancel.report()
+        self.assertTrue(report["uncertain"])
+        self.assertFalse(report["resources"]["vite_serve"]["confirmed"])
+        self.assertIsNone(report["resources"]["vite_serve"]["exited_ns"])
+        f.reject("discard")
+        f.lab.close()
+        self.assertTrue(home.is_dir())
+        self.assertTrue(f.lab.task.path.is_dir())
+
+    def test_e2_server_not_started_permits_confirmed_discard(self):
+        f, spawn = self.f, subprocess.Popen
+        homes = []
+
+        def refuse(argv, *args, **kwargs):
+            if argv[-1] == "serve":
+                homes.append(Path(kwargs["env"]["HOME"]))
+                raise OSError("launch refused")
+            return spawn(argv, *args, **kwargs)
+
+        with patch("project_vite.subprocess.Popen", refuse):
+            f.act("approve")
+            failed = f.wait("FAILED")
+        home, = homes
+        self.assertFalse(home.exists())
+        self.assertEqual(failed["actions"], ["discard"])
+        self.assertEqual(failed["usage"][-1]["tokens"], TOKENS)
+        serve = f.lab.cancel.report()["resources"]["vite_serve"]
+        self.assertTrue(serve["confirmed"])
+        self.assertIsNone(serve["started_ns"])
+        self.assertEqual(f.act("discard")["phase"], "ROLLED_BACK")
+
     def test_e5_stop_with_unpublished_server(self):
         self.stop(False)
 

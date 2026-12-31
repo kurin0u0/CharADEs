@@ -165,13 +165,17 @@ async function check(page) {
     ["duplicate usage",current,{...resumed,usage:[draft,coding,coding]}],
     ["wrong stage",current,{...resumed,usage:[draft,draft]}],
     ["reversed events",current,{...resumed,events:events(current,cancelled,stop)}],
+    ["already finished at R",current,{...current,events:events(current,cancelled)}],
+    ["candidate before Stop",joint,{...cancel(joint,"resume","discard"),events:events(joint,candidate,stop,cancelled)}],
     ["candidate rejected",joint,rejected],
     ["candidate commit",joint,withActions(waiting,"run","reject","commit")],
+    ["missing API impact",joint,{...waiting,candidate:{source:"fixture",diff:"+ candidate"}}],
     ["joint direct",joint,published(joint)],
     ["wrong iteration",current,{...resumed,iteration:3}],
     ["wrong address",current,{...resumed,dev_url:other}],
     ["missing address",current,{...failed,dev_url:""}],
     ["stale preview",current,{...direct,iteration:2}],
+    ["extra local action",current,withActions(direct,...direct.actions,"local_spec")],
     ["wrong preview address",current,{...direct,dev_url:other}],
     ["cancel at R+1",current,{...resumed,revision:R+1}],
     ["stale stop",current,{...resumed,revision:R-1}],
@@ -201,11 +205,15 @@ async function check(page) {
   }
   await begin(current,null);
   await blocked("first GET failed",current);
-  next = stopping(current);
+  next = current;
   await page.locator("#refresh").click();
-  await page.locator("#revision").filter({hasText:"rev "+(R+1)}).waitFor();
+  await page.locator("#refresh").waitFor({state:"hidden"});
+  const recovered = await view();
+  await verify("manual R is read only",!recovered.stop && !recovered.actions.length &&
+    recovered.revision === "rev "+R && recovered.live === old,3);
+  await poll(stopping(current));
   await poll(resumed);
-  await accepted("manual GET",resumed,4);
+  await accepted("manual GET",resumed,5);
   await begin(current,{...stopping(current),dev_pending:true,dev_url:""});
   await poll(gone);
   await accepted("pending service loss",gone,3);

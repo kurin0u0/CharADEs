@@ -1,11 +1,14 @@
 """No model, subscription, or real repository. Exercise the isolated acceptance boundary."""
 
+import io
 import json
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import project_model
 from provider import LabError
@@ -55,6 +58,16 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(LabError):
             project_model.draft("index.html", "Update the title", None, turn, image=b"forbidden")
 
+    def test_lost_binding_does_not_select_subscription(self):
+        from execution import Execution
+        turn = Execution(local=True)
+        with self.assertRaises(LabError):
+            project_model._query("example", project_model.EDIT_SCHEMA, turn)
+        event = self.turn("SPEC_DRAFTING", 5)
+        del event.lab_provider
+        with self.assertRaises(LabError):
+            project_model._query("example", project_model.SPEC_SCHEMA, event)
+
 
 class BoundaryTests(unittest.TestCase):
     def test_local_schema_turn_is_tool_free_without_changing_input_or_schema(self):
@@ -102,6 +115,48 @@ class BoundaryTests(unittest.TestCase):
                 preflight()
             popen.assert_not_called()
 
+    def test_unavailable_model_blocks_before_launch(self):
+        import codex_isolation as iso
+        with patch("sys.platform", "darwin"), patch.object(iso.os, "access", return_value=True), \
+                patch.object(iso, "verify", side_effect=ValueError), patch("subprocess.Popen") as popen:
+            with self.assertRaises(LabError):
+                iso.preflight()
+            popen.assert_not_called()
+
+    def test_no_redirect_retry_or_untrusted_stream(self):
+        from codex_relay import Handler
+        body = json.dumps({"model": "charades-local", "input": [], "stream": True,
+                           "text": {"format": {"type": "json_schema", "schema": {}}}}).encode()
+        for status, mime in [(302, "text/event-stream"), (200, "text/html"), (504, "text/plain")]:
+            handler = Handler.__new__(Handler)
+            handler.rfile = io.BytesIO(body)
+            handler.server = SimpleNamespace(capability="one", port=43210, path="synthetic.sock")
+            handler.headers = {"Host": "127.0.0.1:43210", "X-Charades": "one",
+                               "Content-Length": str(len(body))}
+            handler.path = "/v1/responses"
+            handler.send_error = Mock()
+            with patch("codex_relay.notify") as notify, patch("codex_relay.socket.socket") as sock, \
+                    patch("codex_relay.http.client.HTTPConnection") as http, \
+                    patch("codex_relay.sys.stdin", SimpleNamespace(buffer=io.BytesIO(b"1"))):
+                upstream = http.return_value.getresponse.return_value.__enter__.return_value
+                upstream.status = status
+                upstream.headers.get_content_type.return_value = mime
+                Handler.do_POST(handler)
+            handler.send_error.assert_called_once_with(502)
+            sock.return_value.__enter__.return_value.connect.assert_called_once_with("synthetic.sock")
+            http.return_value.request.assert_called_once()
+            self.assertNotIn("X-Charades", str(http.return_value.request.call_args))
+            self.assertEqual([c.args[0] for c in notify.call_args_list], ["admit", "status"])
+
+    def test_truncated_transport_cannot_mark_a_request_complete(self):
+        from codex_relay import Handler
+        upstream = io.BytesIO(b'data: [DONE]\n\n')
+        upstream.length = 20
+        with patch("codex_relay.notify") as notify, self.assertRaises(ValueError):
+            Handler.forward(SimpleNamespace(wfile=io.BytesIO()), upstream)
+        self.assertNotIn("end", [c.args[0] for c in notify.call_args_list])
+
+
 class ReceiptTests(unittest.TestCase):
     def test_unsafe_cli_count_is_not_a_total(self):
         from spoken import json_receipt
@@ -140,7 +195,9 @@ class LocalStopTests(unittest.TestCase):
                 pass
             raise Cancelled()
 
-        with patch.object(call, "_start_model", serve), patch.object(call, "_start_relay"), \
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        with patch("codex_local.tempfile.mkdtemp", return_value=root), \
+                patch.object(call, "_start_model", serve), patch.object(call, "_start_relay"), \
                 patch("codex_local.run_cli", delayed_cli), self.assertRaises(Cancelled):
             call.run("synthetic", project_model.EDIT_SCHEMA)
         self.assertTrue(exited.is_set())

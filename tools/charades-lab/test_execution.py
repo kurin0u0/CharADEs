@@ -168,6 +168,21 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(e.seal(), counts())
         self.assertIsNone(e.report()["cli_ms"])
 
+    def test_failed_item_cannot_supply_total_even_after_successful_command(self):
+        error = {"type": "item.completed", "item": {"type": "error"}}
+        for bad in (error, command(1), command(0, "failed"), command(False), command(0.0)):
+            with self.subTest(item=bad):
+                e = Execution(local=True)
+                request(e, "a", counts())
+                with self.assertRaises(provider.LabError):
+                    output(e, stream(START, bad, command(), dict(END, usage=counts())))
+                self.assertIsNone(e.seal(counts()))
+                self.assertEqual(e.report()["cli_tokens"], counts())
+        warning = {"type": "item.completed", "item": {"type": "error", "severity": "warning"}}
+        e = Execution()
+        output(e, stream(START, warning, command(), dict(END, usage=counts())))
+        self.assertEqual(e.seal(), counts())
+
     def test_admission_and_seal_are_one_way(self):
         e = Execution(local=True)
         active = e.request()
@@ -190,6 +205,38 @@ class AccountingTests(unittest.TestCase):
 
 
 class ExitTests(unittest.TestCase):
+    def test_internal_cancellation_closes_admission_without_stop_metrics(self):
+        e = Execution(local=True)
+        self.assertTrue(e.begin("model"))
+        e.cancel_without_stop()
+        self.assertTrue(e.is_set())
+        self.assertFalse(e.begin("cli"))
+        self.assertIsNone(e.request())
+        e.set()
+        e.finish("model")
+        e.seal()
+        report = e.report()
+        for key in ("t0_ns", "cli_ms", "total_ms", "on_time"):
+            self.assertIsNone(report[key])
+
+    def test_failed_cli_launch_is_still_cleanup_when_model_was_active(self):
+        now = 5
+        e = Execution(local=True, clock=lambda: now)
+        e.begin("model")
+        e.begin("cli")
+        e.set()
+        e.cancel_without_stop()
+        now += 100
+        e.finish("model")
+        now += 2_000_000_000
+        e.not_started("cli")
+        e.seal()
+        report = e.report()
+        self.assertEqual(report["t0_ns"], 5)
+        self.assertIsNone(report["cli_ms"])
+        self.assertEqual(report["total_ms"], 2000.0001)
+        self.assertIs(report["on_time"], False)
+
     def test_last_proof_ns_controls_deadline_not_rounded_cli_time(self):
         for ns in (1_999_999_999, 2_000_000_000, 2_000_000_001):
             now = 99

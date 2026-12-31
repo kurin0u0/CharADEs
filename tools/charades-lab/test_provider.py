@@ -93,6 +93,26 @@ class ReceiptTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
+    def test_stop_during_failed_spawn_is_not_a_cli_exit(self):
+        e = provider.Execution(clock=iter((10, 20, 30, 40)).__next__)
+
+        def fail(*args, **kwargs):
+            e.set()
+            raise FileNotFoundError
+
+        with patch("provider.subprocess.Popen", side_effect=fail), self.assertRaises(FileNotFoundError):
+            provider.run_cli(["fixture"], None, {}, "", e, threading.Event(), None)
+        self.assertIsNone(e.seal())
+        report = e.report()
+        self.assertIsNone(report["cli_ms"])
+        self.assertIsNone(report["total_ms"])
+        self.assertIsNone(report["on_time"])
+        self.assertFalse(report["uncertain"])
+        cli = report["resources"]["cli"]
+        self.assertIsNone(cli["started_ns"])
+        self.assertEqual((cli["admitted_ns"], report["t0_ns"], cli["exited_ns"]), (10, 20, 30))
+        self.assertTrue(cli["confirmed"])
+
     def test_cli_home_preserved_only_if_exit_unconfirmed(self):
         with tempfile.TemporaryDirectory() as root:
             saved = Path(root) / "active"
@@ -165,6 +185,27 @@ class ProcessTests(unittest.TestCase):
             self.assertRaises(provider.ExitUnconfirmed),
         ):
             provider.stop_process(Mock(pid=1234))
+
+    def test_naturally_exited_leader_is_reaped_before_signalling(self):
+        proc = Mock(pid=1234)
+        proc.poll.return_value = 0
+        with patch("provider.os.killpg", side_effect=ProcessLookupError) as send:
+            provider.stop_process(proc)
+        send.assert_called_once_with(proc.pid, 0)
+
+    def test_permission_race_requires_reaped_leader_and_absent_group(self):
+        for alive in (False, True):
+            with self.subTest(alive=alive):
+                proc = Mock(pid=1234)
+                proc.poll.side_effect = [None, 0]
+                results = [PermissionError, None if alive else ProcessLookupError]
+                with patch("provider.os.killpg", side_effect=results) as send:
+                    if alive:
+                        with self.assertRaises(provider.ExitUnconfirmed):
+                            provider.stop_process(proc)
+                    else:
+                        provider.stop_process(proc)
+                    self.assertEqual([c.args[1] for c in send.call_args_list], [signal.SIGTERM, 0])
 
 
 @unittest.skipUnless(provider.find_codex(), "Codex CLI unavailable")
