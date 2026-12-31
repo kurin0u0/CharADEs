@@ -25,3 +25,22 @@ flowchart TD
 | [Git 任务](../../tools/charades-lab/project_git.py) | 复核工作树与源基线，只让已批准且检查通过的内容进入发布。停止不提交、不删除 worktree。无法确认归属时禁止覆盖现场 |
 
 浏览器丢回执与 Python 丢失 Node 回执的后果不同。前者先只读核对服务端，后者可能令服务端也无法确认实际版本。具体判据见[终态表](lld-astra.md)。
+
+## 编码调用的归属
+
+[#96](spec-astra.md#编码期间的-stop) 复用一条执行路径。本机验收入口只替换 provider 的启动配置和连接方式。下面是实施边界，当前版本尚未接入。
+
+| 责任方 | 必须保留或补齐的行为 |
+| --- | --- |
+| [ProjectLab](../../tools/charades-lab/project.py) | 唯一裁决 `approve → EXECUTING`、Stop、交付和恢复。持有本轮取消标志与用量记录，先绑定任务，再允许启动。即使编辑校验抛错也能取回计量结果，每次执行仅完成一次 |
+| [project_model.edit](../../tools/charades-lab/project_model.py) → [spoken.query](../../tools/charades-lab/spoken.py) | 从批准的范围构造输入，保留原结构化单轮、无工具、合法编辑及文件选择校验。CLI 在独立空目录读 stdin，不能写任务树。写入仍归 [Task.apply](../../tools/charades-lab/project_git.py) |
+| [provider.run_cli](../../tools/charades-lab/provider.py) | 两种模式共用启动与取消互斥、进程组管理、输出读取和退出证明。订阅模式保留原登录检查和命令，准备进程也受取消约束，不能把它计为编码推理。验收入口跳过订阅登录，全程无账号依赖 |
+| 本机验收入口 | 一次执行独占临时目录、受限转发器和离线模型进程。只转发本次 CLI 的 Responses 流，记录请求边界，独立确认上游推理结束。入口不能代替项目锁、成功校验或恢复检查 |
+
+### 本机隔离
+
+显式选择验收入口后才允许启动。所有生成步骤均禁止使用默认订阅路径。CLI 使用空白 `HOME`、`CODEX_HOME`、`TMPDIR` 和最小环境，固定可执行文件、模型及唯一 custom provider（`wire_api=responses`、`requires_openai_auth=false`、`request_max_retries=0`、`stream_max_retries=0`）。用隔离配置或显式参数，验证实际生效，不能依赖被 `--ignore-user-config` 忽略的配置。禁止读取用户配置、凭证、历史、插件或项目指令，关闭联网搜索、MCP、子代理、更新、遥测及云端 fallback。保留只读 sandbox、`--json`、`--ephemeral` 和输出 schema。
+
+CLI 仅能连本次私有 loopback 入口，入口仅能转发到专属 Unix socket 上的离线 `llama-server` 和固定 Qwen 权重。入口只接受本轮绑定的 `POST /v1/responses`，拒绝外来请求、凭证、重定向及重放，不记录正文，不改写响应或补造用量。身份须由受限通道或一次性本机能力验证，不能只认源地址。模型无 IP 出口。用 OS 级隔离限制 CLI、后代及转发器的网络和文件访问，不改系统防火墙，不以清空代理代替隔离。
+
+批准前只做静态前置检查。执行 worker 成功启动并核对任务后才可为本轮创建模型、转发器和 CLI，创建方从第一项资源起负责清退。配置、隔离、模型、流格式或资源条件不满足即中止，报告具体阻塞点。不能探测云端、复用共享服务或改用 fixture 补齐结果。取舍见 [ADR 0029](../adr/0029-codex-stop-accounting-astra.md)。

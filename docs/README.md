@@ -18,6 +18,8 @@
 
 [Spec](m2-stop-order/spec-astra.md) · [AC](m2-stop-order/ac-astra.md) · [测试设计](m2-stop-order/tdd-astra.md) · [HLD](m2-stop-order/hld-astra.md) · [终态与事件顺序](m2-stop-order/lld-astra.md) · [API 影响](m2-stop-order/api-astra.md) · [ADR 0027](adr/0027-stop-order-astra.md)
 
+[编码停止与用量](m2-stop-order/spec-astra.md#编码期间的-stop) · [ADR 0029](adr/0029-codex-stop-accounting-astra.md) · [交付与独立验收](05-delivery/codex-stop-accounting-astra.md)
+
 ## #73 刚才那条提示
 
 [试用步骤](preview-recall/trial-astra.md) · [规格与验收](preview-recall/spec-astra.md) · [ADR 0024](adr/0024-preview-recall-astra.md) · [ADR 0025 启动入口](adr/0025-restartable-chrome-trial-astra.md) · [交付](05-delivery/preview-recall-astra.md) · [#55 口述回归](mandarin-asr/neutral-differences-astra.md)
