@@ -122,3 +122,30 @@ P1 检查同一目标的用词差异能否保留首选行为，两个方向都�
 4. 实现单在 [test_acoustic.py](../../tools/charades-lab/test_acoustic.py) 覆盖比较规则及默认模式，在 [clarify_check.cjs](../../tools/charades-lab/clarify_check.cjs) 用隔离 Chrome 和模拟输入核对两条路径。至少各测 C1 双向、P1 正向。冲突应展示原话、复听与已有核对提示，不入队、不播报模型答复，不发起 `/action` 或 `/realtime/confirm`。已选区的 P1 在单句自动澄清条件下只提交一次 second 给 `clarify`。另跑第三轮与第四轮回归。
 
 **修复前基线**　`2068eef` 上按第 1 步独立注入。C1–C4 的 Chat 8/8 将第二份送给 mock 并写入临时历史，Notes + Prefer 8/8 返回 `use`。两路合计 0/16 命中所需的 `conflict`。P1 双向及 P2 正向共 6/6 采用第二份，P2 逆向 2/2 只问单位。此处只核对 HTTP 路由和 mock 输入，未运行 Chrome、真实模型或真人试用。实现单需先将失败固化为自动化测试，再复测全部断言。
+
+### 第五轮实测
+
+[#91](https://github.com/kurin0u0/CharADEs/issues/91) 从 `361bb56` 开始。先加测试，旧逻辑在 HTTP 层仍为 Chat 0/8、Notes + Prefer 0/8 拦截，P1、P2 各路径 4/4 符合预期。旧版 Chrome 在 Chat 的 C1 正向收到 mock 对「把备注改成红色」的答复，首例失败即停，其余未测。
+
+**修复后 HTTP**　每格对应一个独立会话。采用时，Chat 核对 mock 输入与历史，Notes + Prefer 核对 `relisten.decision=use` 和文本。冲突时两路都保留原话、展示第二份，仅返回 heard 和 done，无历史、补答、理解或批准。伪造补答返回 409。
+
+| ID | Chat A → B | Chat B → A | Notes + Prefer A → B | Notes + Prefer B → A |
+| --- | --- | --- | --- | --- |
+| C1 | conflict | conflict | conflict | conflict |
+| C2 | conflict | conflict | conflict | conflict |
+| C3 | conflict | conflict | conflict | conflict |
+| C4 | conflict | conflict | conflict | conflict |
+| P1 | 采用「链接」 | 采用「链结」 | 采用「链接」 | 采用「链结」 |
+| P2 | 采用「十个字符」 | 只问单位 | 采用「十个字符」 | 只问单位 |
+
+P1 逆向送出「给页首加个帮助链结」，只验证首选行为，不计纠错收益。P2 逆向两条路径补答「个字符」均还原「十个字符」，重用原问题均返回 409。另测有历史和已有卡片时的冲突、完整重述、默认记录与只读对照。
+
+**修复后 Chrome**　隔离 Chrome 159，模拟麦克风、两次解码、理解和播报。每条路径在同一会话连续核对 C1–C4 双向各 8/8，P1 双向各 2/2。冲突时显示两份文字，开启朗读后每轮只播报一次固定核对提示。无模型答复、入队、`/action` 或 `/realtime/confirm`，选区、阶段、Spec 和 revision 保持不变。P1 的 Chat 回显第二份，Notes + Prefer 每次只向 `clarify` 提交一次第二份。P2 的完整双向矩阵只计 HTTP。未评估真实音频、模型准确率或真人 M5。
+
+在 `tools/charades-lab` 下复跑。Python 3.13 的指定回归共 80 项，矩阵是其中的 subtest。另有 133 项相关回归。浏览器使用 Node.js 25 与 `vite` 的锁定依赖。
+
+```sh
+python3 -B -m unittest test_acoustic_segments test_acoustic test_spoken_quantity test_spoken_followup test_voice_session test_hands_free
+python3 -B -m unittest test_acoustic_tail test_acoustic_probe test_setup_acoustic test_stream_asr test_local_spec test_clarify test_mandarin_context test_realtime test_realtime_local test_realtime_recall test_preview_recall test_locator
+NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs
+```

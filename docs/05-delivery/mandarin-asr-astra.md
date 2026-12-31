@@ -42,3 +42,5 @@
 1. [契约单](https://github.com/kurin0u0/CharADEs/issues/86)只改文档。先核对[旧版复现和冻结矩阵](../mandarin-asr/tdd-astra.md#第五轮冻结矩阵)，按算法与评测口径高风险双审。Gemini 和 Claude 独立审阅，按[交接流程](iteration-playbook-astra.md)记录最终 head、复查与 CI。作者合入后再派实现单。
 2. 实现单从含契约的最新 main 开始。先复现旧版失败，补齐比较、HTTP 与隔离浏览器测试，按 [A10、A11](../mandarin-asr/ac-astra.md#第五轮--对象冲突) 逐项报告。保留原有开关和授权边界。验收失败时停止扩大试用，取消首选或关闭复听，必要时单独回退实现。
 3. 本轮不部署新服务，不改变本机模型。M5 由本人单独验收，保留 #55。#48 和 #56 不参与。
+
+契约 [#89](https://github.com/kurin0u0/CharADEs/pull/89) 合入 `79a4f14` 后，[#91](https://github.com/kurin0u0/CharADEs/issues/91) 从 `361bb56` 复现失败并修复。[分层结果与复跑命令](../mandarin-asr/tdd-astra.md#第五轮实测)供独立复核。公开 PR 记录候选 head、双审和 CI。04 独立验证相同 SHA，01 确认放行后由作者合入。若 head 变更须重新验证。仅关闭 #91。

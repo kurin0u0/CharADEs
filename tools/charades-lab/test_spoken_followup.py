@@ -14,6 +14,25 @@ TITLE = "标题最多十五个字符，超限显示红字"
 OTHER = TITLE.replace("十五", "五十")
 LIMIT = "标题最多十个字符，不改后端，提示放在输入框下方"
 
+# Frozen in #86. Each reading gets a turn as the original, in both modes.
+OBJECT_CONFLICTS = (
+    ("C1", "把标题改成红色", "把备注改成红色"),
+    ("C2", "把长度提示改成红色", "把重名提示改成红色"),
+    ("C3", "给标题加个长度限制", "给备注加个长度限制"),
+    ("C4", "把搜索框改成灰色", "把输入框改成灰色"),
+)
+READING_CONTROLS = (
+    ("P1", "给页首加个帮助链结", "给页首加个帮助链接"),
+    ("P2", "十个字福", "十个字符"),
+)
+
+
+def reading_pairs(cases):
+    for case, a, b in cases:
+        for headers in (CHAT, NOTES):
+            yield case, headers, "AB", a, b
+            yield case, headers, "BA", b, a
+
 
 class Followup(unittest.TestCase):
     request = voice.VoiceSessions.request
@@ -39,6 +58,105 @@ class Followup(unittest.TestCase):
     def cancel(self, number):
         data = {"session": self.sid, "turn": number}
         self.request("/realtime/cancel", json.dumps(data))
+
+    def fresh_reading(self, headers, first, second):
+        self.room.close(self.sid)
+        self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+        self.sid = self.grant()
+        self.model.reset_mock()
+        heard, *reply, done = self.say(1, first, second, headers)
+        self.assertEqual(heard, {"heard": first, "phase": "IDLE", "iteration": 0})
+        self.assertIsNone(self.room.approval)
+        expected = {"done": True, "tokens": None, "asr_match": False}
+        if headers == CHAT:
+            expected["asr_check"] = second
+        return reply, done, expected
+
+    def test_numberless_object_conflicts(self):
+        for case, headers, direction, first, second in reading_pairs(OBJECT_CONFLICTS):
+            with self.subTest(case=case, headers=headers, direction=direction):
+                reply, done, expected = self.fresh_reading(headers, first, second)
+                if headers == NOTES:
+                    expected["relisten"] = {"decision": "repeat", "text": second}
+                self.assertEqual(done, expected | {"asr_notice": "conflict"})
+                self.assertEqual(reply, [])
+                self.assertIsNone(self.room.pending)
+                self.assertEqual(self.room.history, [])
+                self.model.assert_not_called()
+                self.turn(self.sid, 2, status=409, **(headers | {ANSWER: "1"}))
+
+    def test_preferred_reading_controls_preserve_direction(self):
+        for case, headers, direction, first, second in reading_pairs(READING_CONTROLS):
+            with self.subTest(case=case, headers=headers, direction=direction):
+                reply, done, expected = self.fresh_reading(headers, first, second)
+                if case == "P2" and direction == "BA":
+                    self.assertEqual(done, expected | {
+                        "asr_question": "请只补充单位。", "asr_turn": 1,
+                    })
+                    self.assertEqual(reply, [])
+                    self.model.assert_not_called()
+                    self.assertEqual(self.room.history, [])
+                    resolved = self.say(2, "个字符", "个字符", headers, answer=1)[-1]
+                    self.assertEqual(resolved["asr_resolved"], "十个字符")
+                    self.assertIsNone(self.room.pending)
+                    self.assertIsNone(self.room.approval)
+                    self.turn(self.sid, 3, status=409, **(headers | {ANSWER: "1"}))
+                    continue
+                if headers == CHAT:
+                    self.assertEqual(reply, [{"delta": "好"}])
+                    self.model.assert_called_once()
+                    self.assertEqual(self.model.call_args.kwargs["text"], second)
+                    self.assertEqual(self.room.history, [(second, "好")])
+                else:
+                    expected["relisten"] = {"decision": "use", "text": second}
+                    self.assertEqual(reply, [])
+                    self.model.assert_not_called()
+                    self.assertEqual(self.room.history, [])
+                self.assertEqual(done, expected)
+                self.assertIsNone(self.room.pending)
+
+    def test_object_conflict_preserves_history_and_restatement_starts_fresh(self):
+        self.say(1, "我要改配色", "我要改配色")
+        self.model.reset_mock()
+        _, a, b = OBJECT_CONFLICTS[0]
+        self.assertEqual(self.say(2, a, b)[-1].get("asr_notice"), "conflict")
+        self.model.assert_not_called()
+        self.assertEqual(self.room.history, [("我要改配色", "好")])
+        self.say(3, "把标题改成蓝色", "把标题改成蓝色")
+        self.model.assert_called_once()
+        self.assertEqual(self.model.call_args.kwargs["text"], "把标题改成蓝色")
+        self.assertEqual(self.model.call_args.kwargs["history"], [("我要改配色", "好")])
+
+    def test_object_conflict_does_not_change_default_notes_or_display_only(self):
+        _, a, b = OBJECT_CONFLICTS[0]
+        manual = {"X-Lab-Notes": "1"}
+        check = manual | {"X-Lab-ASR-Check": "1"}
+        self.assertEqual(self.say(1, a, b, check)[-1], {
+            "done": True, "tokens": None, "asr_check": b,
+        })
+        self.lab.selected = ["form.tsx"]
+        self.assertEqual(self.say(2, a, b, manual)[-1], {"done": True, "tokens": None})
+        self.model.assert_not_called()
+        self.assertIsNone(self.room.pending)
+        self.assertIsNone(self.room.approval)
+
+    def test_object_conflict_leaves_card_and_selection_intact(self):
+        self.lab.phase = "AWAITING_APPROVAL"
+        self.lab.selected = ["form.tsx"]
+        self.lab.spec = {"goal": "改标题", "question": "", "scope": "form.tsx"}
+        original = self.lab.spec.copy()
+        _, a, b = OBJECT_CONFLICTS[1]
+        self.assertEqual(self.say(1, a, b, NOTES)[-1].get("asr_notice"), "conflict")
+        self.assertEqual(self.lab.revision, 1)
+        self.assertEqual(self.lab.phase, "AWAITING_APPROVAL")
+        self.assertEqual(self.lab.selected, ["form.tsx"])
+        self.assertEqual(self.lab.spec, original)
+        self.assertIsNone(self.room.approval)
+        self.assertIsNone(self.room.pending)
+        self.assertEqual(self.say(2, a, a, NOTES)[-1], {
+            "done": True, "tokens": None, "asr_match": True,
+        })
+        self.model.assert_not_called()
 
     def question(self, number=1, headers=CHAT, first=TITLE, second=OTHER, answer=None):
         heard, done = self.say(number, first, second, headers, answer=answer)
