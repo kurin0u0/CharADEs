@@ -1,0 +1,16 @@
+# API 影响 · 保留现有协议
+
+本单没有新增或修改 HTTP、事件、错误码、授权、存储或 Node 管道协议。以下为[事件顺序与终态](lld-astra.md)使用的既有证据。
+
+| 边界 | 本单如何使用 |
+| --- | --- |
+| [项目操作](../03-specs/api/project-voice-api-astra.md) 与[联调](../03-specs/api/joint-edit-api-astra.md) | `POST /action` 的 `stop` 只带动作与原 `revision`。不接受客户端指定候选、路径或退出结果。过期或阶段冲突按原 409 处理。受理只表示开始停止 |
+| [语音控制](../03-specs/api/realtime-preview-api-astra.md) 与[独立审批](../03-specs/api/hands-free-api-astra.md) | 起声时的操作版本仍须有效。停止一轮对话与停止后台任务分开。Stop 不使用语音审批 proof，不改变编码、运行、提交的独立授权 |
+| [进度](../03-specs/api/spoken-progress-api-astra.md) 与[动态预览](../03-specs/api/react-preview-api-astra.md) | `GET /state` 按任务、版本、阶段、`actions` 和预览健康度核对。`milestone` 仅作本机提示。`dev_pending` 表示已发布预览失联待核，不用它表示候选准备进度 |
+| [预览控制管道](../../tools/charades-lab/vite/runner.mjs) | `stageApi` 对应 `staged/rejected`。`abortApi` 和携带 `publishApi` 的发布各自等一次 `ok`。这些值只在该串行通道内有意义，不能直接当作项目终态 |
+
+## 断线核对
+
+浏览器未收到 Stop 回执时只读重取当前快照。以原项目、基线、分支、worktree 及存在时的 `voice_scope` 核对任务，结合操作前版本、可证的状态变化和当前可用动作判断。锁内清退可能推迟读取。若身份变化、读取失败、状态倒退或无法确认操作归属，保留未知，不自动重派、发布、恢复或丢弃。刷新后只说明当前状态，不能重建已丢失的授权或退出时延。
+
+[ADR 0018](../adr/0018-read-only-reconciliation-astra.md) 的单次提交核对保持原样。Stop 的受理与后台收尾可分别推进版本，不能套用提交核对的 `revision + 1` 成功条件。HTTP 200、丢失预览或设备停止也不能证明进程已退出。只读快照不能补救服务端未确认的管道交换。
