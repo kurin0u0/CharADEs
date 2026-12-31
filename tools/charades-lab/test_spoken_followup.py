@@ -74,7 +74,7 @@ class Followup(unittest.TestCase):
         return reply, done, expected
 
     def test_natural_speech_routing(self):
-        for case, direction, first, second, outcome in natural.pairs():
+        for case, direction, first, second, outcome in natural.pairs(natural.CASES + natural.ADDITIONAL):
             for headers in (CHAT, NOTES):
                 with self.subTest(case=case, direction=direction, headers=headers):
                     reply, done, expected = self.fresh_reading(headers, first, second)

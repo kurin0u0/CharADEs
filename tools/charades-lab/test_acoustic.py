@@ -12,7 +12,7 @@ import test_voice_session as voice
 
 class Decisions(unittest.TestCase):
     def test_natural_speech_targets(self):
-        for case, direction, first, second, expected in natural.pairs():
+        for case, direction, first, second, expected in natural.pairs(natural.CASES + natural.ADDITIONAL):
             with self.subTest(case=case, direction=direction):
                 self.assertIsNone(acoustic.decide(first, second))
                 self.assertIsNone(acoustic.decide(first, first, prefer=True))
