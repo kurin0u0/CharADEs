@@ -74,3 +74,49 @@ NODE_PATH="$PWD/vite/node_modules" node spoken_progress_check.cjs
 ```
 
 另在真实 loopback 服务扣住回执。stage 等待时 GET 读到 STOPPING、无动作。abort 持锁时 GET 在约 5 秒超时，放行后 GET 读到 CANCELLED。全程 1 次 Stop POST、3 次 GET。此故障注入超过 2 秒，不能计作达标。未改变原有管道超时或提前承诺退出。
+
+## 编码停止实验
+
+### 契约前基线
+
+[01 的三次观察](https://github.com/kurin0u0/CharADEs/issues/96#issuecomment-8249252946)基于 `bc99fc6bc5944e05e97a219b1e92b1b8738ae15b`。[StateTests](../../tools/charades-lab/test_project.py) 经 `ProjectLab.action → EXECUTING → provider.run_cli`，编辑器替换为 Python 子进程，项目操作使用 mock。每行一次，从发出 Stop 到观察到 `CANCELLED` 计时，未调用 Codex 或模型，未证明整组退出。
+
+| 时序 | 观察耗时 | 原 `tokens` / 动作 | E3 新增判据 |
+| --- | --- | --- | --- |
+| 尚未输出用量 | 35 ms | `null` / `discard` | 无可核用量，不能补零 |
+| 已 flush `turn.completed`，进程仍活着 | 36 ms | `null` / `discard` | 仅 CLI 观测输入 19、输出 7，整轮未知 |
+| 同上且忽略 SIGTERM | 581 ms | `null` / `discard` | 保留同一观测，另证 SIGKILL 与整组退出，不计优雅达标 |
+
+三例均拒绝旧 Stop，未 apply 或 commit。原事件序列含 `turn.started`、成功的 `command_execution` 和 `turn.completed`，正常退出经 `verify_turn` 得 19/7。只用于验证进程与计量。项目成功路径另用合法的无工具 `agent_message`，不能让前述序列通过 `json_receipt`。
+
+### 可控顺序和故障
+
+先在同一基线上固定失败断言，再做实现。用 barrier 控制先后，等待均有截止时间。由观察方独立记单调时刻、锁内决定、调用序号、信号、组存活、模型活动、请求数、动作次数和 Git 前后差异。真实时间与模拟时钟分栏。单次超时保留失败和证据，不能循环到通过才计数。
+
+| ID | 设置与触发 | 断言 |
+| --- | --- | --- |
+| E1 | 真实任务路径，给出有效无工具编辑和完整用量。分别选直接预览、联调候选、编辑越界或为空 | 直接预览仅应用一次。候选在独立批准 `run` 前无写入。无效编辑拒绝，已证用量仍保留。均无自动提交 |
+| E2 | 同一待审版本并发批准、同 R 两次 Stop、旧审批重放。注入执行线程启动失败，再分别暂停在任务创建前、创建中、模型就绪后、CLI 启动登记前后、首请求前 | 并发批准只启动一次。线程未启动则模型与 CLI 均未创建，批准只推进一次。已启动者全部被跟踪。取消后不启动下一请求。验证无任务仅重置、可信首轮仅丢弃、半建树或启动结果不明冻结 |
+| E3 | 逐一重跑上表时序和正常退出对照。用管道确认 flush 和接收信号的准备状态。再将末帧放在受理后、封存前及封存后 | 对照原观察耗时，另算锁内受理至退出。按表区分部分与未知，封存后不改账。迟到末帧不能交付结果 |
+| E4 | 真实 CLI 配 [scripted provider](../../tools/charades-lab/provider.py)。分别在首次请求未回、受限无害工具发出已启动信号且尚未退出、首个请求已有用量但下个请求未回时取消 | 独立确认工具及后代退出，拦住受理后的新请求。不能用第二次请求或 `completed_tool` 推断工具起点。只在隔离工具对照中开放该工具，不改变项目无工具策略 |
+| E5 | 在 CLI 已正常退出但未交付、两条交付路径最终检查两侧、`apply` 抛错退锁与再次加锁之间插入 Stop | 先受理则无候选、无写入。交付先赢则旧 Stop 被拒，成功或失败均不改判。完整计量不丢失。旧 worker 迟到不能完成下一轮 |
+| E6 | 组长先退、子进程关管道后存活、忽略 TERM、权限错误、模型在 CLI 退出后继续、转发线程卡住。模拟恰好 2 秒和刚超过，并另测真实超时 | 分别断言优雅、强杀、超标后证实、证明缺失及冻结。保留最后一项退出时间。未知时无清理或恢复动作，旧任务目录仍在。故障进程由隔离装置在取证后单独回收 |
+| E7 | 两个独立请求各 10/5，轮次 20/10。逐项注入重复、冲突、跨轮、截断、乱序、重复键、负数、布尔、溢出、缺任一侧、真实 0、非零退出和 stderr 伪帧 | 完整对照仅 20/10。第二请求缺失时保留首个 10/5，合计未知。仅重复 CLI 末帧或仅重复首请求 SSE 末帧，各测一致和冲突，四例 `usage.tokens` 均为 `null`。一致时该来源各只留一份 20/10 或 10/5，冲突时该项未知。无效事件不能绕过成功校验。再测管道分片及大量 stderr 不阻塞停止 |
+| E8 | 新建 Git 任务及有旧版的任务各测停止。分别在清退期间、展示动作后改变源基线、任务 ref、index、文件、依赖链接、累计 Diff、已应用 Spec 或服务健康 | 清退和显式操作前都复核。漂移不覆盖，失联按动作表处理。健康对照分别 `resume`、`discard`，核对旧版字节、卡片、快照、API 只读标记和源分支。丢弃独立计时 |
+| E9 | 隔离 Chrome 对唯一 Stop POST 丢回执或返回 409。首次 GET 失败再手动查，跳过或先看到 `STOPPING`。注入异任务、首次绑定不明、旧版复用、额外动作、地址变化、候选另行拒绝、旧语音起声 | 按[只读核对](api-astra.md#编码阶段的只读核对)不重发、不误报、不跨轮。对照可归属的正常完成、取消、恢复、冻结。直接伪造过期操作仍由服务拒绝 |
+| E10 | 隔离环境放无效占位值，模拟配置未生效、陌生连接、重定向、模型缺失、流不支持、超时及外连限制失败。另测两轮草拟、Spec fixture 缺失、错轮与编码误用草拟 schema。订阅模式仅拦截命令构造 | 两轮草拟均无推理进程，错误分流一律拒绝。失败即停，无外部探测、订阅登录、自动重试或切换。只用本机受控监听器验证拒绝。报告中不得出现测试标记、正文、原始标识或凭证 |
+| E11 | 按下节独立执行真实 CLI 和本机模型 | 同一次调用关联真实推理、用量、退出与 Git 结果。未命中或缺证逐项明示 |
+| E12 | 旧版 S1–S6 / T1–T9 和项目协议回归 | 保留 #94 原判据，特别是发布异常、漂移、断线、起声版本、地址、方向与回退快照耗尽，真实超标样本仍单列 |
+
+### E11 本机独立复验
+
+1. 固定实现 SHA、CLI 版本、模型及 runtime 校验结果。新建合成 Git 仓库和仓外任务目录，以 `Project(..., web=True)` 选择单个带唯一标记的 HTML 文件。参考[两轮测试](../../tools/charades-lab/test_project_iterations.py)的输入顺序，首轮从 `select → IDLE`、后续从同任务 `PREVIEW_ALIGN` 开始。各用当前版本 `action(listen)`，再以返回版本调用 `recognize`，注入合成样本和固定解码结果，到 `TRANSCRIBED`。`action(draft)` 经[仅用于草拟的 fixture](hld-astra.md#本机隔离)和原校验到 `AWAITING_APPROVAL`。第二轮先核对 `_current()`、V、已应用 Spec 与累计 Diff。逐轮核对新需求、选区及空追问，分别用新版本 `action(approve)` 进入 `EXECUTING`。不依赖 `local_spec`，不直接赋状态、不替换编辑器、不向 CLI 注入生成答案。
+2. 每次批准后先验证仅本次私有通道可用。正常组让真实模型完成一次合法编辑，检查预期行为、独立任务分支、用量和退出。失败或无效输出照录。以一次成功预览作 V，再按上一步批准另一次编辑。新建首轮与已有 V 各测在途停止。由真实推理进度或首个真实增量触发，另以同一请求的后端活动区间覆盖 `t0` 为证。只暂停转发、收到 HTTP 请求或 CLI 仍活着均不足。无法排除已算完但仍在传输时，标记在途未证。
+3. 经原 `action` 发 Stop。对齐请求、模型活动、受理、最后用量、信号、CLI 与模型进程组消失、连接关闭及项目终态。若模型抢先结束，归入完成竞争。强杀、推理是否结束无法证明或统计缺失分别记录。保留正常与取消的原始样本数，禁止将 fixture 结果并入。
+4. 受理前开始观察任务与源树，覆盖收尾和终态后至少 2 秒。受控组另释放被扣住的全部回调并跨过其预定写入时刻。核对写操作计数、文件与 index 指纹、refs、累计 Diff、工作树清单及旧版只读行为，任何迟到写入即失败。观察窗不能替代退出证明。独立样本分别验证恢复后仍为 V、首轮显式丢弃、旧版任务显式丢弃，均核对无自动提交。
+
+### 执行位置
+
+实施单须将 E1–E3、E5–E10 的可控断言接入 [CI](../../.github/workflows/ci.yml)。状态与恢复放入 [test_project](../../tools/charades-lab/test_project.py)、[test_project_iterations](../../tools/charades-lab/test_project_iterations.py)、[test_project_git](../../tools/charades-lab/test_project_git.py)，流与进程放入 [test_provider](../../tools/charades-lab/test_provider.py)、[test_spoken](../../tools/charades-lab/test_spoken.py)，HTTP 和页面复用 [test_project_http](../../tools/charades-lab/test_project_http.py)、[spoken_progress_check](../../tools/charades-lab/spoken_progress_check.cjs) 与 [vite_flow_check](../../tools/charades-lab/vite_flow_check.cjs)。当前 CI 显式列模块，须纳入新增套件及 `test_provider.ReceiptTests`、`test_provider.ProcessTests` 并核对实际运行数。`LoopbackTests` 依赖真实 CLI，跳过不能计入覆盖。E12 复用上文 T1–T9。
+
+CI 无设备、无模型、无账号。E4 在有真实 CLI 的隔离机用 [test_lab](../../tools/charades-lab/test_lab.py) 同类装置，CI 只跑受控替身。E11 仅显式本机执行。实施单补复跑命令、同口径基线、逐层结果与未测项。[交付安排](../05-delivery/codex-stop-accounting-astra.md)规定独立复验。本契约未运行这些实验。

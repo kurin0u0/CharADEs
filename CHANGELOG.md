@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2026-12-31 · 编码停止与用量契约 · Astra
+
+- 约定[编码停止的先后顺序、进程退出、Token 计量与工作树恢复](docs/m2-stop-order/spec-astra.md#编码期间的-stop)，分开验证真实本机推理、CLI 配 fixture、受控进程与真人体验。运行时不变（#96，节点 m2-stop-order）
+
 ## 2026-12-31 · 中文自然口述对象核对 · Astra
 
 - 修复部分连续动作、目标增减、归属对调与多候选指代的误采，沿用 `conflict`。记录[合成配对中的超时和重述增加](docs/mandarin-asr/natural-results-astra.md)，暂停扩大试用（#99，节点 mandarin-asr）
