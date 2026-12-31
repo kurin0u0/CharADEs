@@ -1,6 +1,8 @@
 """No model, subscription, or real repository. Exercise the isolated acceptance boundary."""
 
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -111,3 +113,35 @@ class ReceiptTests(unittest.TestCase):
         ]
         _, tokens = json_receipt(0, "\n".join(map(json.dumps, events)), "")
         self.assertIsNone(tokens)
+
+
+class LocalStopTests(unittest.TestCase):
+    def test_stop_reaches_model_while_cli_still_running(self):
+        from codex_local import LocalCall
+        from execution import Execution
+        from provider import Cancelled
+        turn = Execution(local=True)
+        call = LocalCall(turn)
+        exited = threading.Event()
+
+        def serve(*_):
+            turn.begin("model")
+            call.groups["model"] = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-B", "-c", "import time; time.sleep(6)"],
+                start_new_session=True,
+            )
+
+        def delayed_cli(*_, **__):
+            turn.set()
+            try:
+                call.groups["model"].wait(timeout=1.5)
+                exited.set()
+            except subprocess.TimeoutExpired:
+                pass
+            raise Cancelled()
+
+        with patch.object(call, "_start_model", serve), patch.object(call, "_start_relay"), \
+                patch("codex_local.run_cli", delayed_cli), self.assertRaises(Cancelled):
+            call.run("synthetic", project_model.EDIT_SCHEMA)
+        self.assertTrue(exited.is_set())
+        self.assertFalse(turn.uncertain)
