@@ -28,7 +28,7 @@
 
 ## #55 本机中文口述与上下文理解
 
-[自然口述冲突与同目标对照](mandarin-asr/natural-speech-astra.md) · [本机合成语音计划](mandarin-asr/natural-speech-astra.md#本机合成语音计划) · [ADR 0028](adr/0028-natural-speech-targets-astra.md)
+[第六轮分流与本机配对实测](mandarin-asr/natural-results-astra.md) · [自然口述冲突与同目标对照](mandarin-asr/natural-speech-astra.md) · [本机合成语音计划](mandarin-asr/natural-speech-astra.md#本机合成语音计划) · [ADR 0028](adr/0028-natural-speech-targets-astra.md)
 
 [无数字对象冲突与近音对照](mandarin-asr/tdd-astra.md#第五轮冻结矩阵) · [ADR 0026](adr/0026-asr-object-conflicts-astra.md)
 

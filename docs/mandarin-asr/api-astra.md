@@ -44,3 +44,5 @@
 
 - D、U 仅返回原话和 `done.asr_notice=conflict`。Chat 用 `asr_check` 展示第二份，Notes + Prefer 用 `relisten.decision=repeat` 和原样 `relisten.text`。不送入理解，不产生 delta、问题、`asr_turn`、challenge 或 proof。界面不自动回退、重试或发 `/action`。无 pending，伪造有效格式的补答返回 409。
 - S 无核对通知或数量追问。Chat 仍用 `asr_check` 展示第二份，模型恰好收到一次指定原文，历史使用送入值。Notes + Prefer 的 S2 无 `relisten`，使用首份。其余 S 返回 `relisten.decision=use` 和第二份，只有当前单句自动澄清可用它。两种证据字段互斥。显示差异不代表批准。
+
+[#99 回执检查](natural-results-astra.md#冻结矩阵)在 HTTP 和隔离 Chrome 分别复核两路。原有数量补答、错误码、只读对照与默认模式不变。复听超时没有第二份，不能显示为两次一致，普通完整发言仍可能使用首份。

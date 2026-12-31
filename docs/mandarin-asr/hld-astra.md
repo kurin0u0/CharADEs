@@ -53,3 +53,5 @@
 SenseVoice 产生定稿，FireRedASR2 从同一份完整 PCM 复听。字幕只展示。控制、授权、截断、只读对照和已有补答先按原路径处理。对剩余的普通首选发言，本机按[分句规则](lld-astra.md#第六轮比较规则)比较两份全文，不引入第三次识别或新的推理服务。
 
 出现冲突就结束本轮，浏览器显示两份证据和原有提示。允许继续时，空选区 Chat 才可将选定整句送给本机对话模型，选齐文件的 Notes + Prefer 仅在单句自动澄清条件仍成立时提交给 `clarify`。二次理解可利用现有上下文追问缺失信息，不得替用户裁决 ASR 冲突或批准。未选文件的对话不产生项目动作。
+
+[#99](natural-results-astra.md) 的运行时变更仅在 [acoustic.decide](../../tools/charades-lab/acoustic.py) 和无状态的 [spoken_target](../../tools/charades-lab/spoken_target.py)。架构沿用原有主解码、单槽复听和本机二次理解。配对工具在独立进程加载旧版，只接收同一批合成解码，不进入应用、订阅或批准路径。
