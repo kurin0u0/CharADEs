@@ -186,6 +186,27 @@ class ProcessTests(unittest.TestCase):
         ):
             provider.stop_process(Mock(pid=1234))
 
+    def test_exit_proof_failure_stops_later_signals_before_seal(self):
+        from execution import Execution
+        for polls, outcome in (
+            ([None, None], [PermissionError]),  # TERM refused, leader still alive
+            ([0], [PermissionError]),           # cannot check group
+            ([None, 0], [None, PermissionError]),  # lost visibility after TERM
+        ):
+            with self.subTest(polls=polls):
+                turn = Execution()
+                turn.begin("cli")
+                proc = Mock(pid=1234)
+                proc.poll.side_effect = polls
+                with patch("provider.os.killpg", side_effect=outcome), self.assertRaises(provider.ExitUnconfirmed):
+                    provider.stop_process(proc, execution=turn)
+                turn.finish("cli")
+                self.assertTrue(turn.uncertain)
+                self.assertIsNone(turn.resources["cli"]["exited_ns"])
+                with patch("provider.os.killpg") as send, self.assertRaises(provider.ExitUnconfirmed):
+                    provider.stop_process(proc, execution=turn)
+                send.assert_not_called()
+
     def test_naturally_exited_leader_is_reaped_before_signalling(self):
         proc = Mock(pid=1234)
         proc.poll.return_value = 0

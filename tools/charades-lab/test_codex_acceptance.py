@@ -171,6 +171,23 @@ class ReceiptTests(unittest.TestCase):
 
 
 class LocalStopTests(unittest.TestCase):
+    def test_local_group_exit_error_is_terminal_before_supervisor_returns(self):
+        from codex_local import LocalCall
+        from execution import Execution
+        from provider import ExitUnconfirmed
+        for name in ("model", "relay"):
+            turn = Execution(local=True)
+            call = LocalCall(turn)
+            turn.begin(name)
+            turn.set()
+            proc = Mock(pid=1234)
+            proc.poll.return_value = 0
+            with patch("provider.os.killpg", side_effect=PermissionError), self.assertRaises(ExitUnconfirmed):
+                call._stop_group(name, proc)
+            turn.finish(name)
+            self.assertTrue(turn.uncertain)
+            self.assertIsNone(turn.resources[name]["exited_ns"])
+
     def test_relay_delay_does_not_delay_model_stop(self):
         from codex_local import LocalCall
         from execution import Execution
