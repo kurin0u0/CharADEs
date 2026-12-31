@@ -50,3 +50,5 @@
 1. [#93](https://github.com/kurin0u0/CharADEs/pull/93) 已合入 `6103170`。[#95](https://github.com/kurin0u0/CharADEs/issues/95) 从 `5f68a6c` 冻结[验收与基线](../mandarin-asr/natural-speech-astra.md)，只改文档。算法与评测口径按高风险处理。Antigravity Gemini Neon XHigh 与 Claude Code Opus 独立审阅，另查 connector bot 和同版 CI。由 01 协调 04 复核，确认相同 head 并明确放行后由作者合入。变更 head 后重新核验。只关闭 #95。
 2. 契约合入后等 01 单独派实现。先复现失败，再按 [A12–A15](../mandarin-asr/ac-astra.md#第六轮验收)分层记录，保留每层未测项和失败。不得用合成成绩关闭 #55。画面关联、部署和真人设备授权均不在本单。
 3. 若误采、误拦、越权、上下文污染或错误补答，停止扩大试用。结束当前会话，取消本次首选或关闭 `--mandarin-relisten`，重新核对目标、数量及待审卡片。不得重放旧输入或自动批准。必要时另起隔离副本回到实现前版本，保留原项目与任务，针对失败项复验。旧版仍可能误采，不能据回退宣称已修复。
+
+[#98](https://github.com/kurin0u0/CharADEs/pull/98) 合入 `bc99fc6` 后由 01 派 [#99](https://github.com/kurin0u0/CharADEs/issues/99)。[实测记录](../mandarin-asr/natural-results-astra.md)保留复听超时、首份 fallback 和重述增加。暂停扩大试用。公开 PR 须有同一 head 的双审、connector bot 记录、CI 和 04 复核，01 明确放行后作者合入。只关闭 #99，#55 的真人 M5 与口音复验保留。

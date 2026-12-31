@@ -5,10 +5,27 @@ import unittest
 from unittest.mock import Mock, patch
 
 import acoustic
+import natural_speech_cases as natural
+import spoken_target
 import test_voice_session as voice
 
 
 class Decisions(unittest.TestCase):
+    def test_natural_speech_targets(self):
+        for case, direction, first, second, expected in natural.pairs(natural.CASES + natural.ADDITIONAL):
+            with self.subTest(case=case, direction=direction):
+                self.assertIsNone(acoustic.decide(first, second))
+                self.assertIsNone(acoustic.decide(first, first, prefer=True))
+                result = acoustic.decide(first, second, prefer=True)
+                if expected == "观察":
+                    self.assertIn(result, (None, {"decision": "use", "text": second},
+                                           {"decision": "repeat", "text": second}))
+                elif expected == "首份":
+                    self.assertIsNone(result)
+                else:
+                    action = {"核对": "repeat", "第二份": "use"}[expected]
+                    self.assertEqual(result, {"decision": action, "text": second})
+
     def test_preference_cannot_change_an_explicit_target(self):
         for a, b in (
             ("嗯，把长度提示改成深蓝色。", "把输入框改成深蓝色"),
@@ -23,21 +40,49 @@ class Decisions(unittest.TestCase):
                     )
                     self.assertIsNone(acoustic.decide(first, second))
 
+    def test_look_with_a_numeral_stays_outside_target_inference(self):
+        a = "看一下标题和备注，把那个改成蓝色"
+        b = "看一下标题和备注，把标题改成蓝色"
+        with patch.object(spoken_target, "conflict") as target:
+            for first, second in ((a, b), (b, a)):
+                for prefer in (False, True):
+                    self.assertEqual(acoustic.decide(first, second, prefer=prefer),
+                                     {"decision": "repeat", "text": second})
+            target.assert_not_called()
+
     def test_target_comparison_is_limited_to_the_same_complete_operation(self):
+        # ADR 0028: differing colors no longer hide a changed target.
+        self.assertTrue(spoken_target.conflict("把标题改成蓝色", "把备注改成绿色"))
         for first, second in (
             ("把标题改成蓝色", "把标题改成绿色"),
-            ("把标题改成蓝色", "把备注改成绿色"),
             ("给标题加个长度限制", "把备注改成红色"),
             ("把标题改成红色再加粗", "把备注改成红色再加粗"),
             ("把标题改成红色", "把小标题改成红色"),
+            ("把标题、备注改成红色", "把备注和标题改成红色"),
+            ("把标题改成红色，再把备注改成蓝色", "把备注改成蓝色，再把标题改成红色"),
+            ("显示「把标题改成红色」", "显示「把备注改成红色」"),
+            ("显示“示例：『把备注改成红色』”", "显示“示例：『把标题改成红色』”"),
+            ("把标题改成红色，给它加个长度限制", "把标题改成红色。给它加个长度限制"),
         ):
             with self.subTest(first=first, second=second):
                 # No match here is not proof that the readings are equivalent.
-                self.assertFalse(acoustic._target_conflict(first, second))
+                self.assertFalse(spoken_target.conflict(first, second))
         self.assertEqual(
             acoustic.decide("给备注加个长限制", "给备注加个长度限制", prefer=True),
             {"decision": "use", "text": "给备注加个长度限制"},
         )
+
+    def test_multiple_actions_keep_their_owners_even_if_nouns_match(self):
+        for a, b in (
+            ("把标题改成红色，再把备注改成蓝色", "把标题改成蓝色，再把备注改成红色"),
+            ("把标题改成米白色，给备注加个长度限制", "给标题加个长度限制，把备注改成米白色"),
+            ("请把备注改为橘色吧", "嗯，麻烦把搜索框改为橘色吧"),
+            ("给长度提示加个字数限制", "给重名提示加个字数限制"),
+        ):
+            for first, second in ((a, b), (b, a)):
+                with self.subTest(first=first, second=second):
+                    self.assertEqual(acoustic.decide(first, second, prefer=True),
+                                     {"decision": "repeat", "text": second})
 
     def test_only_complete_equivalent_phrases_can_replace_the_final(self):
         for first, second in (

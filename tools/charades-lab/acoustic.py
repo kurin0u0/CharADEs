@@ -7,6 +7,7 @@ import unicodedata
 from array import array
 from sys import byteorder
 
+import spoken_target
 import voice_approval
 from streaming_asr import MAX_PCM, WINDOW
 
@@ -22,12 +23,6 @@ COUNT = re.compile(
     r"(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十百零]{1,5})个?字符?(?:吧|就行|就好|以内)?"
 )
 LIMIT = re.compile(rf"(?:请)?(?:给|为){FIELD}加(?:个)?(?:字数|长度)限制吧?")
-_TARGET = r"(?P<target>标题|备注|长度提示|重名提示|搜索框|输入框)"
-_COLOR = r"[浅深亮暗]?(?:[红橙黄绿青蓝紫黑白灰粉棕金银]|天蓝|藏蓝|墨绿)色"
-_TARGET_REQUESTS = (
-    re.compile(rf"把{_TARGET}(?P<change>改成{_COLOR})"),
-    re.compile(rf"给{_TARGET}(?P<change>加个长度限制)"),
-)
 NUMBER = re.compile(r"[零〇一二两兩三四五六七八九十百千万萬亿億\d]")
 # Negation can be part of a filter (未完成), not just a command prefix.
 PROTECTED = re.compile(
@@ -75,15 +70,6 @@ def _quantities(text):
         return QUALIFIER.findall(text[: number.start()]), text[number.start() :]
 
 
-def _target_conflict(left, right):
-    """Only compare explicit targets of the same complete, numberless request."""
-    for pattern in _TARGET_REQUESTS:
-        a, b = pattern.fullmatch(left), pattern.fullmatch(right)
-        if a and b:
-            return a["change"] == b["change"] and a["target"] != b["target"]
-    return False
-
-
 def decide(first, second, *, prefer=False):
     """Compare complete readings. Return the audio hypothesis, never a rewrite."""
     if first == second or excluded(first) or excluded(second):
@@ -105,7 +91,7 @@ def decide(first, second, *, prefer=False):
     # The person may choose AED as the recognizer for ordinary prose only.
     # Never change which object a quantity governs, even if the value agrees.
     if prefer and left != right and not NUMBER.search(left + right):
-        if _target_conflict(left, right) or any(
+        if spoken_target.conflict(left, right) or any(
             rule.findall(left) != rule.findall(right) for rule in (QUALIFIER, DIRECTION)
         ):
             return {"text": second, "decision": "repeat"}
