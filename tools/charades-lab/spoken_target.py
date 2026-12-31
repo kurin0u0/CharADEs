@@ -13,7 +13,7 @@ _REQUEST = re.compile(
     rf"(?P<verb>把|给){_PAUSE}"
     rf"(?P<targets>{_NAME}(?: *{_JOIN} *{_NAME})*|它|那个|这个){_PAUSE}"
     rf"(?:改[成为]{_PAUSE}(?P<color>{_COLOR})|加(?:个)?(?:长度|字数)限制)"
-    rf"(?:吧|就好|就行)?(?=$|[ ，,。；;！!…]|{_NEXT}(?:先)?[把给])"
+    rf"(?:吧|就好|就行)?(?=$|[ ，,。；;！!…]|(?:{_NEXT})?(?:先)?[把给])"
 )
 _QUOTES = {"「": "」", "『": "』", "“": "”", "‘": "’", '"': '"', "'": "'"}
 
@@ -62,7 +62,15 @@ def conflict(left, right):
         return True
     owners, colors = a
     other, shades = b
-    if any(owners[v] != other[v] for v in owners.keys() & other.keys()):
+    # One shared operation anchors the comparison. Include *all* operations
+    # from there, including a different action omitted at the end of a turn.
+    if owners.keys() & other.keys() and owners != other:
         return True
-    # Reordering whole clauses is harmless. Reassigning the same colors isn't.
-    return colors.keys() == shades.keys() and colors != shades
+    # A common color moved from one target to another, even if a different
+    # color also changed. Reordering complete clauses or changing just one
+    # target's shade (possibly to an existing shade) is not such a move.
+    for color in colors.keys() & shades.keys():
+        before, after = colors[color], shades[color]
+        if before - after and after - before:
+            return True
+    return False
