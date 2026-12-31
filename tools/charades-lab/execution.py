@@ -192,6 +192,7 @@ class Execution(threading.Event):
         self.guard = threading.RLock()
         self.t0 = self.sealed_ns = None
         self.resources = {}
+        self._settled = set()
         self.requests = []
         self.response_ids = set()
         self.cli = _Usage()
@@ -236,28 +237,29 @@ class Execution(threading.Event):
     def not_started(self, name):
         """Use only for a proven launch failure. Keep the admission and cleanup times."""
         with self.guard:
-            if not self.sealed and not self.resources[name]["confirmed"]:
+            if not self.sealed and name not in self._settled:
                 self.resources[name]["started_ns"] = None
                 self.finish(name)
 
     def signal(self, name, *, forced):
         with self.guard:
-            if not self.sealed:
+            if not self.sealed and name not in self._settled:
                 resource = self.resources[name]
                 resource["kill_ns" if forced else "term_ns"] = self.clock()
                 resource["forced"] |= forced
 
     def finish(self, name, *, confirmed=True, forced=False, timed_out=False):
+        """Settle once. Recovery by a test harness is not proof at the deadline."""
         with self.guard:
-            if self.sealed:
+            if self.sealed or name in self._settled:
                 return
             resource = self.resources[name]
-            if not resource["confirmed"]:
-                resource["confirmed"] = confirmed
-                resource["forced"] |= forced
-                resource["timed_out"] |= timed_out
-                if confirmed:
-                    resource["exited_ns"] = self.clock()
+            self._settled.add(name)
+            resource["confirmed"] = confirmed and not timed_out
+            resource["forced"] |= forced
+            resource["timed_out"] = timed_out
+            if resource["confirmed"]:
+                resource["exited_ns"] = self.clock()
 
     @property
     def uncertain(self):
@@ -270,6 +272,7 @@ class Execution(threading.Event):
         with self.guard:
             return (
                 not self.sealed and not self.is_set()
+                and "vite_serve" not in self._settled
                 and {key for key, item in self.resources.items() if not item["confirmed"]} == {"vite_serve"}
                 and self.resources["vite_serve"]["term_ns"] is None
             )

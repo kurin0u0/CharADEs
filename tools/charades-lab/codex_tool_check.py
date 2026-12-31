@@ -115,21 +115,29 @@ stream_max_retries = 0
     def release(self):
         (self.home / "release").touch()
 
-    def reap_tools(self):
+    def reap_tools(self, *, record=True):
         pending = self.pids.copy()
+        unknown = False
         deadline = time.monotonic() + 2.5
         while pending and time.monotonic() < deadline:
             for name, pid in list(pending.items()):
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
-                    self.execution.finish(name)
+                    if record:
+                        self.execution.finish(name)
+                    del pending[name]
+                except OSError:
+                    unknown = True
+                    if record:
+                        self.execution.finish(name, confirmed=False)
                     del pending[name]
             if pending:
                 time.sleep(0.01)
-        for name in pending:
-            self.execution.finish(name, confirmed=False, timed_out=True)
-        return not pending
+        if record:
+            for name in pending:
+                self.execution.finish(name, confirmed=False, timed_out=True)
+        return not (unknown or pending)
 
     def allowed(self, path, headers):
         lower = {k.lower(): v for k, v in headers.items()}
@@ -275,12 +283,13 @@ def sample(mode):
                 server.shutdown()
                 thread.join(timeout=2)
         execution.finish("relay", confirmed=not thread.is_alive())
-        if not probe.reap_tools():
-            probe.release()
-            probe.reap_tools()
-            probe.reason = "tool_exit_unconfirmed_at_deadline"
-            probe.failed = True
+        exited = probe.reap_tools()
         execution.seal()
+        if not exited:
+            probe.release()
+            probe.reap_tools(record=False)
+            probe.reason = "tool_exit_unconfirmed"
+            probe.failed = True
         report = execution.report()
         return {"sample": mode, "source": "CLI + synthetic fixture", "hit": hit,
                 "cancelled": cancelled, "tool_proofs": len(probe.pids),

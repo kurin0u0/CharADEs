@@ -634,6 +634,8 @@ class ProjectLab:
         task = self.project.task(self.scope if len(self.selected) == 1 else self.selected)
         with self.lock:
             self._checkpoint()
+            if self._approval is None:
+                raise LabError("编码批准已失效。")
             self.task = task
             self._approval.task = self._task_identity()
         return task.start()
