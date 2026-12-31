@@ -35,3 +35,14 @@
 - 追问回执例如 `{"done":true,"tokens":null,"asr_question":"请只补充单位。","asr_turn":7}`。问题字段为固定短句，轮次等于本次 `X-Lab-Turn`。不发 delta，不进项目或历史。下一次补答带 Answer 7 及新的、更大的 Turn。每次接受请求即消费原问题凭据。若短答仍不明确或两次识别又分歧，发同类问题，以本轮新的 Turn 替换编号。旧编号不可重放。解决后 `asr_resolved` 为复原的完整文本，进入相同路径的二次理解。补答缺少完整、安全的两份证据不能直接采用。不得将裸短答当新需求。
 - Chat 和首选澄清不能安全定位单个片段时，如否定、对象或多值冲突，用 `done.asr_notice` 返回 `conflict`，只提醒核对有争议的条件。撤销返回 `cancelled`，明确换话题返回 `changed`，补答没有可用证据可返回 `unavailable` 并结束本次补答。以上均无 delta、无澄清、无自动提交。控制口令沿用原独立路径，不参与拼接或签发补答批准。无合法回执不得消费补答文本。
 - 待补问题只在当前 Room 内存保留，绑定会话、语音范围、版本、选区、路径与轮次，最迟与麦克风授权同时到期。授权到期的请求直接 409。丢弃问题时浏览器对该轮调用既有 `/realtime/cancel`，取消在途请求也要清理对应问题，旧取消不得清掉新问题。退出、重开、项目变化均不得复用。待补期间页面禁用批准按钮和语音挑战，服务端禁止用该问题或补答取得批准。既有 confirm 仍只接受独立的有效凭据。服务端不记录媒体或对话日志。
+
+### 无数字对象冲突
+
+[#86](https://github.com/kurin0u0/CharADEs/issues/86) 细化上文的对象分歧。[冻结矩阵](../../mandarin-asr/tdd-astra.md#第五轮冻结矩阵)中 C1–C4 均沿用成功响应中的两个事件。先返回原始 `heard`，再返回 `done: true`、`tokens: null`、`asr_match: false`、`asr_notice: "conflict"`，另按下表展示第二份完整转写。
+
+| 请求模式 | done 中的差异证据 |
+| --- | --- |
+| 空选区 `X-Lab-ASR-Chat: 1` | `asr_check` 为第二份原文，无 `relisten` |
+| 已选区 `X-Lab-Notes: 1` 与 `X-Lab-Prefer-ASR: 1` | `relisten.text` 为第二份原文，`relisten.decision` 为 `repeat`，无 `asr_check` |
+
+无 delta、control、`asr_question`、`asr_turn` 或 `asr_resolved`。冲突不建立待补问题，后续请求以该轮次作为 `X-Lab-ASR-Answer` 且格式合法时仍返回 409。客户端不自动重发，也不提交任一份文字。纯对照、未选首选的 Notes、文件定位和语音批准不变。

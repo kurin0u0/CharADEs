@@ -86,6 +86,10 @@
 
 ---
 
+## 2026-12-31 · 两次听到的修改对象不同怎么办（Astra）
+
+一次听到「标题」，另一次听到「备注」时，即使没有数字，也应停下来让用户核对。已在[中文复听契约](docs/mandarin-asr/tdd-astra.md#第五轮冻结矩阵)列出双向反例和近音对照。当前版本仍可能选错对象，修复另单交付。
+
 ## 2026-12-30 · 双击脚本重开「刚才那个」（Astra）
 
 macOS 在 Finder 双击 [Recall.command](tools/charades-lab/Recall.command)，或从仓库根目录执行 `open ./tools/charades-lab/Recall.command`，即可用 Google Chrome 试两个短提示。空闲一小时后再次双击即可。开麦和共享需要本人另行授权。[安装与试用](docs/preview-recall/trial-astra.md)。
