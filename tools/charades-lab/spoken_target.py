@@ -61,7 +61,11 @@ def _bindings(text):
             if not targets:
                 if len(seen) > 1:
                     return None  # A later pronoun has several possible owners.
-                continue
+                if not seen:
+                    continue
+                # The sole earlier candidate is local to this reading. Keep
+                # its action so an explicit equivalent is not an added target.
+                targets = frozenset(seen)
             owners.setdefault(verb, set()).update(targets)
             if match["color"]:
                 colors.setdefault(match["color"], set()).update(targets)
