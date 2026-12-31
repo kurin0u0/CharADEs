@@ -54,6 +54,16 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(probe.hold(2), mode == "second")
             self.assertFalse(probe.started())
 
+    def test_second_request_does_not_imply_any_tool_started(self):
+        probe = tool.Probe("second", self.home, Execution(local=True))
+        self.assertNotIn(b"exec_command", probe.response())
+        self.assertIn(b"unavailable_fixture", probe.response())
+        self.assertFalse(probe.started())
+        self.assertNotIn(b"unavailable_fixture", self.job.response())
+        self.assertFalse(probe.followup([]))
+        self.assertFalse(probe.followup([{"type": "function_call_output", "call_id": "other"}]))
+        self.assertTrue(probe.followup([{"type": "function_call_output", "call_id": "call_trial"}]))
+
     def test_independent_read_locks_require_both_processes_and_release(self):
         job = self.job
         with subprocess.Popen(job.tool_args(), cwd=self.home, env={},

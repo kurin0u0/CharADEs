@@ -485,6 +485,55 @@ class WorktreeTests(unittest.TestCase):
         self.assertFalse(f.lab.task.path.exists())
         f.project.check()
 
+    def test_e6_real_exit_deadline_freezes_even_when_process_exits_later(self):
+        f = self.f
+        f.draft()
+        started = threading.Event()
+        children = []
+        signals = []
+        spawn, signal_group = subprocess.Popen, provider.signal_group
+        args = [sys.executable, "-I", "-B", "-c", "import time; time.sleep(15)"]
+
+        def start(argv, *pos, **kw):
+            child = spawn(argv, *pos, **kw)
+            if argv == args:
+                children.append(child)
+                started.set()
+            return child
+
+        def withhold(child, sig):
+            if sig and child in children:
+                signals.append(sig)
+                return True  # Only suppress delivery. Keep real waits, poll and group queries.
+            return signal_group(child, sig)
+
+        def query(prompt, schema, cancel):
+            return provider.run_cli(args, f.repo.parent, {}, prompt, cancel, threading.Event(), None)
+
+        f.query.side_effect = query
+        try:
+            with patch("provider.subprocess.Popen", start), patch("provider.signal_group", withhold):
+                f.act("approve")
+                self.assertTrue(started.wait(6))
+                self.assertEqual(f.act("stop")["phase"], "STOPPING")
+                state = f.wait("FAILED")
+            report = f.lab.cancel.report()
+            self.assertIsNone(children[0].poll())
+            self.assertTrue(report["resources"]["cli"]["timed_out"])
+            self.assertIsNone(report["resources"]["cli"]["exited_ns"])
+            self.assertIsNone(report["total_ms"])
+            self.assertGreaterEqual(report["sealed_ns"] - report["t0_ns"], 1_050_000_000)
+            self.assertEqual(signals, [signal.SIGTERM, signal.SIGKILL])
+            self.assertEqual(state["actions"], [])
+            self.assertTrue(f.lab.task.path.is_dir())
+        finally:
+            for child in children:
+                child.kill()
+                child.wait(timeout=3)
+        f.lab.cancel.finish("cli")
+        self.assertEqual(f.lab.cancel.report(), report)
+        self.assertEqual(f.lab.state()["actions"], [])
+
     def cancel_edit(self, inject=None):
         f = self.f
         entered, release = threading.Event(), threading.Event()
