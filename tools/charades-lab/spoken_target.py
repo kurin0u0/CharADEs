@@ -13,11 +13,14 @@ _NEXT = r"(?:再|然后|接着|同时|另外|还有|还要|并且|并|最后|顺
 # An explicit list can supply possible referents before any edit. Require a
 # complete presentation clause so that a location or a discussion of names
 # does not become a candidate. Never bind the list itself to an action.
+_ATTENTION = r"(?:(?:请|麻烦)?你?先?(?:看下|看看|看|留意|注意|关注) *)?"
+_LAYOUT = r"(?:并排|并列|横排|竖排)(?:显示|排列|放着)?"
 _PRESENT = (
-    rf"(?:^|(?<=[，,。；;！!…])) *(?:现在|这里|这儿|当前)?"
-    rf"(?:(?:页面|界面|表单|屏幕)[上里中]?)?(?:有|能看到|显示着?)?"
+    rf"(?:^|(?<=[，,。；;！!…])) *{_ATTENTION}(?:现在|这里|这儿|当前)?"
+    rf"(?:(?:页面|界面|表单|屏幕)[上里中]?)?(?:有|能看到|显示着?)? *"
     rf"(?P<list>{_NAME}(?:{_MORE})+)"
-    rf"(?:都?(?:在|可见|有|能看到|显示着?|存在|看得到))? *(?=$|[，,。；;！!…]|[把给])"
+    rf"(?: *(?:都|同时)?(?:在|可见|有|能看到|显示着?|存在|看得到|{_LAYOUT}))?"
+    rf" *(?=$|[，,。；;！!…]|[把给])"
 )
 _CLAUSE = re.compile(
     rf"{_PRESENT}|"
