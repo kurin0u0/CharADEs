@@ -6,12 +6,23 @@ import re
 # between constituents, not inside names, words, quoted copy or numbers.
 _NAME = r"(?:标题|备注|长度提示|重名提示|搜索框|输入框)"
 _JOIN = r"(?:和|、|与|以及|跟)"
+_MORE = rf" *{_JOIN} *{_NAME}"
 _PAUSE = r"[ ，,…]*+(?:[嗯呃][ ，,…]*+)?+"
 _COLOR = r"[浅深亮暗]?(?:[红橙黄绿青蓝紫黑白灰粉棕金银橘]|天蓝|藏蓝|墨绿|米白|雾蓝)色"
 _NEXT = r"(?:再|然后|接着|同时|另外|还有|还要|并且|并|最后|顺便)"
-_REQUEST = re.compile(
+# An explicit list can supply possible referents before any edit. Require a
+# complete presentation clause so that a location or a discussion of names
+# does not become a candidate. Never bind the list itself to an action.
+_PRESENT = (
+    rf"(?:^|(?<=[，,。；;！!…])) *(?:现在|这里|这儿|当前)?"
+    rf"(?:(?:页面|界面|表单|屏幕)[上里中]?)?(?:有|能看到|显示着?)?"
+    rf"(?P<list>{_NAME}(?:{_MORE})+)"
+    rf"(?:都?(?:在|可见|有|能看到|显示着?|存在|看得到))? *(?=$|[，,。；;！!…]|[把给])"
+)
+_CLAUSE = re.compile(
+    rf"{_PRESENT}|"
     rf"(?P<verb>把|给){_PAUSE}"
-    rf"(?P<targets>{_NAME}(?: *{_JOIN} *{_NAME})*|它|那个|这个){_PAUSE}"
+    rf"(?P<targets>{_NAME}(?:{_MORE})*|它|那个|这个){_PAUSE}"
     rf"(?:改[成为]{_PAUSE}(?P<color>{_COLOR})|加(?:个)?(?:长度|字数)限制)"
     rf"(?:吧|就好|就行)?(?=$|[ ，,。；;！!…]|(?:{_NEXT})?(?:先)?[把给])"
 )
@@ -39,7 +50,10 @@ def _bindings(text):
     seen = set()
     owners, colors = {}, {}
     for span in _unquoted(text):
-        for match in _REQUEST.finditer(span):
+        for match in _CLAUSE.finditer(span):
+            if match["list"]:
+                seen.update(re.findall(_NAME, match["list"]))
+                continue
             verb = match["verb"]
             if (verb == "把") != bool(match["color"]):
                 continue
