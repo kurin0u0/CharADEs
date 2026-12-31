@@ -1,6 +1,7 @@
 """Exercise both approval gates using real Git, Vite, HTTP and fake subscription turns."""
 
 import json
+import os
 import shutil
 import threading
 import unittest
@@ -218,3 +219,72 @@ class JointTests(unittest.TestCase):
             self.assertFalse(self.wait("FAILED")["actions"])
         self.assertIsNone(self.lab.runtime)
         self.assertIn("number:2", (self.lab.task.path / self.f.api).read_text())
+
+    def test_stop_drains_rejected_stage_without_abort(self):
+        self.check_inflight_stop(rejected=True)
+
+    def test_stop_drains_staged_then_waits_for_one_abort(self):
+        self.check_inflight_stop()
+
+    def test_stop_freezes_on_bad_abort_receipt(self):
+        self.check_inflight_stop(bad_abort=True)
+
+    def check_inflight_stop(self, *, rejected=False, bad_abort=False):
+        self.propose()
+        live = self.publish()
+        if rejected:
+            self.propose("export default", "throw Error(); export default")
+        else:
+            self.propose("number:2", "number:3")
+        runtime = self.lab.runtime
+        fd = runtime.proc.stdout.fileno()
+        read, exchange = os.read, project_vite._exchange
+        waiting, release = threading.Event(), threading.Event()
+        commands, before_abort_ack = [], []
+
+        def record(proc, message, *args):
+            commands.append(next(iter(message)))
+            return exchange(proc, message, *args)
+
+        def before_read(channel, size):
+            if channel != fd or not commands or threading.current_thread() is not self.lab.worker:
+                return read(channel, size)
+            if commands == ["stageApi"]:
+                # Node has replied. Python has not consumed a single byte yet.
+                waiting.set()
+                release.wait(10)
+            if commands[-1] == "abortApi":
+                snapshot = self.lab.state()
+                before_abort_ack.append((snapshot["phase"], snapshot["actions"], runtime.staged))
+                if bad_abort:
+                    return b"staged\n"
+            return read(channel, size)
+
+        with (
+            patch.object(project_vite, "_exchange", record),
+            patch.object(os, "read", before_read),
+            patch.object(self.lab.task, "apply", wraps=self.lab.task.apply) as apply,
+        ):
+            revision = self.action("run")["revision"]
+            try:
+                self.assertTrue(waiting.wait(12))
+                stop = {"action": "stop", "revision": revision}
+                self.assertEqual(self.lab.action(stop)["phase"], "STOPPING")
+                with self.assertRaises(LabError):
+                    self.lab.action(stop)
+                self.assertEqual(self.lab.state()["actions"], [])
+                self.assertEqual(commands, ["stageApi"])
+            finally:
+                release.set()
+            result = self.wait("FAILED" if bad_abort else "CANCELLED")
+        apply.assert_not_called()
+        self.assertEqual(commands, ["stageApi"] if rejected else ["stageApi", "abortApi"])
+        self.assertEqual(before_abort_ack, [] if rejected else [("STOPPING", [], True)])
+        self.assertFalse(runtime.staged)
+        self.assertEqual(result["diff"], live["diff"])
+        if bad_abort:
+            self.assertFalse(result["dev_url"] or result["actions"])
+            self.assertTrue(self.lab.task.path.is_dir())
+        else:
+            self.assertEqual(result["actions"], ["resume", "discard"])
+            self.check_value(self.action("resume"), 2)

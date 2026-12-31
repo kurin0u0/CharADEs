@@ -131,6 +131,7 @@ class ProjectLab:
         self.voice_scope = secrets.token_hex(12)
         self.location = Location()
         self.generating = self.restoring = self.restored = False
+        self._publishing = False
         self.proposal = None
         self.snapshot = None
         self.iteration = 0
@@ -165,7 +166,7 @@ class ProjectLab:
                 if callable(fn)]
 
     def _actions(self):
-        if self.keep or self.closing.is_set() or self._offline():
+        if self.keep or self._publishing or self.closing.is_set() or self._offline():
             return []
         if self.lost:
             return ["discard"] if self.task and self.task.can_discard and not self.decoding else []
@@ -253,8 +254,9 @@ class ProjectLab:
                                 live.update(hands_free=True, location=self.location.public())
                     live.update(voice_scope=self.voice_scope, milestone=self._milestone())
             if self.vite:
-                url = self.runtime.url if self.runtime and self.iteration and not self.keep else ""
-                pending = bool(self.iteration and self.runtime and not url and not self.keep)
+                visible = self.iteration and self.runtime and not self.keep and not self._publishing
+                url = self.runtime.url if visible else ""
+                pending = bool(visible and not url)
                 live.update(vite=self.vite, dev_url=url, dev_pending=pending)
                 if self.stack:
                     live["stack"] = True
@@ -665,6 +667,9 @@ class ProjectLab:
                     self.phase = "AWAITING_APPROVAL"
                     self._emit("请补充需求。" if spec["question"] else "请核对 Spec。")
                 else:
+                    # Keep ownership across exceptional unlock/relock. The old
+                    # revision must not accept Stop after the final checkpoint.
+                    self._publishing = stage == "RUNNING_PREVIEW"
                     # Save the complete selected source, not just the subset edited this turn.
                     previous = None
                     if self.realtime and self.iteration and undo is None:
@@ -716,6 +721,14 @@ class ProjectLab:
                     or isinstance(exc, ExitUnconfirmed)
                     or (self.task is not None and not self.task.can_discard)
                 )
+                if stage == "RUNNING_PREVIEW" and self.iteration and not self.keep and not self._offline():
+                    # Preparation and candidate retirement can both outlive
+                    # our last ownership check. Verify V before offering any action.
+                    try:
+                        self._current()
+                    except Exception:  # noqa: BLE001 - unverified ownership freezes recovery
+                        self.keep = True
+                        exc = LabError("无法核对上次预览，请保留并检查任务目录。")
                 if self._offline():
                     self._service_lost()
                 elif self.keep or not self.iteration:
@@ -723,7 +736,9 @@ class ProjectLab:
                 if self.lost:
                     self._complete(stage, usage)
                     return
-                if not self.keep and (isinstance(exc, Cancelled) or self.cancel.is_set()):
+                if not self.keep and not self._publishing and (
+                    isinstance(exc, Cancelled) or self.cancel.is_set()
+                ):
                     self.phase = "CANCELLED"
                     self._emit("任务已停止。")
                 else:
@@ -788,6 +803,7 @@ class ProjectLab:
                 return
 
     def _complete(self, stage, usage):
+        self._publishing = False
         self.elapsed = self._elapsed()
         self.started = None
         self.usage.append({"stage": stage, "elapsed_ms": self.elapsed, "tokens": usage})

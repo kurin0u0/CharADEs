@@ -1,6 +1,6 @@
 # ADR 0027 · 在发布前裁决 Stop，按回执确认清退
 
-2026-12-31 · [M2 契约](../m2-stop-order/spec-astra.md) · 仅约定判据，实施待派单
+2026-12-31 · [M2 契约](../m2-stop-order/spec-astra.md) · [实施单 #92](https://github.com/kurin0u0/CharADEs/issues/92) 沿用此决定
 
 ## 背景
 

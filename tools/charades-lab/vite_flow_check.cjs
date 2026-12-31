@@ -232,6 +232,74 @@ async function checkReceipts(browser, url, preview) {
   }
 }
 
+// Lose a Stop receipt and the first read. A later task on the same server
+// must not supply the missing outcome, even with a higher revision.
+async function checkLostStop(browser, url, preview) {
+  const page = await browser.newPage();
+  const start = {...preview, dev_url:"", iteration:2, phase:"RUNNING_PREVIEW", actions:["stop"]};
+  const stopping = {...start, phase:"STOPPING", actions:[], revision:start.revision+1};
+  const done = {...start, revision:start.revision+2, phase:"CANCELLED", actions:["resume","discard"]};
+  const restored = {...preview, dev_url:"", revision:start.revision+1};
+  const posts = [];
+  let next = start, after = null;
+  await page.route(url + "state", route => next ? route.fulfill({json:next}) : route.abort());
+  await page.route(url + "action", route => {
+    posts.push(route.request().postDataJSON());
+    next = after;
+    return route.abort();
+  });
+  try {
+    await page.goto(url);
+    await page.locator("#stop").click();
+    const refresh = page.locator("#refresh");
+    await refresh.waitFor();
+    assert(await page.locator("#stop").isDisabled());
+    next = {...done, branch:"other-task"};
+    await Promise.all([page.waitForResponse(url + "state"), refresh.click()]);
+    await page.locator("#message").filter({hasText:"停止结果待核对"}).waitFor();
+    assert(!await page.locator("#resume").isVisible());
+    assert.doesNotMatch(await page.locator("#title").innerText(), /已停止执行/);
+    next = stopping;
+    await refresh.click();
+    await page.locator("#revision").filter({hasText:"rev " + next.revision}).waitFor();
+    next = done;
+    await page.locator("#resume").waitFor();
+    assert.equal(await page.locator("#revision").innerText(), "rev " + done.revision);
+    // First GET confirms acceptance. Every subsequent read, including a
+    // manual recheck, must still belong to the same task and operation.
+    const invalid = [
+      {...done, worktree:"other"}, {...done, voice_scope:"other"},
+      {...done, revision:start.revision}, {...done, revision:done.revision+1},
+      {...done, revision:stopping.revision}, restored, {...done, actions:["commit"]},
+    ];
+    for (const stale of invalid) {
+      next = start;
+      after = stopping;
+      await page.reload();
+      await page.locator("#stop").click();
+      await page.locator("#revision").filter({hasText:"rev " + stopping.revision}).waitFor();
+      next = stale;
+      await refresh.waitFor({timeout:5000});
+      assert.equal(await page.locator("#revision").innerText(), "rev " + stopping.revision);
+      assert(!await page.locator("#resume").isVisible());
+      assert(!await page.locator("#commit").isVisible());
+      next = done;
+      await refresh.click();
+      await page.locator("#resume").waitFor();
+    }
+    for (const result of [restored, done]) {
+      next = start;
+      after = result;
+      await page.reload();
+      await page.locator("#stop").click();
+      await page.locator(result === restored ? "#commit" : "#resume").waitFor();
+    }
+    assert.deepEqual(posts, Array(3 + invalid.length).fill({action:"stop", revision:start.revision}));
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(page, url, repo) {
   page.setDefaultTimeout(20000);
   const git = (...args) => execFileSync("git", ["-C", repo, ...args], {encoding:"utf8"}).trim();
@@ -341,7 +409,10 @@ async function check(page, url, repo) {
     return result;
   }
   const first = await publish(originals, null, 1);
-  if (joint) await checkReceipts(page.context().browser(), url, first);
+  if (joint) {
+    await checkLostStop(page.context().browser(), url, first);
+    await checkReceipts(page.context().browser(), url, first);
+  }
   assert.equal(first.iteration, 1);
   assert.equal(first.preview, "");
   assert.match(first.dev_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/$/);
