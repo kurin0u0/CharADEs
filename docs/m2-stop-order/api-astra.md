@@ -18,7 +18,8 @@
 - `R+1` 可以是旧轮次无动作的 `STOPPING`，也可能是发布先完成的相邻版本 `PREVIEW_ALIGN` 或本轮失败。已看见 `STOPPING` 后，同版本不能改判为发布或失败。
 - 可以直接读到 `R+2` 的终态。旧轮次不变，`CANCELLED` 仅有 resume 和 discard，`FAILED` 冻结或仅可丢弃。
 - 已知旧 `dev_url` 时，[动态预览](../03-specs/api/react-preview-api-astra.md)的健康版本必须保留原地址，包括可恢复失败和取消。等待服务退出时允许无地址、无动作的 `dev_pending`。冻结或仅可丢弃的失败仍须清空地址。
-- 发布先完成时，以本轮 `RUNNING_PREVIEW` 的 `milestone` 或本页同任务启动的 `run`、`undo` 核对轮次方向。已知方向必须相符，未知方向只核对是否相邻。进度不能证明发布成功。
+- 发布先完成时，以本轮 `RUNNING_PREVIEW` 的 `milestone` 或本页同任务启动的 `run`、`undo` 核对轮次方向。已知方向必须相符，未知方向允许相邻两版。进度只能收窄可接受的结果，不能证明发布成功。
+- `PREVIEW_ALIGN` 的轮次若减少一版，唯一快照已消耗，`actions` 不得再含 `undo`。正常前进仍可保留回退动作。
 - 证据不足时停用写操作，只允许重读。整页重载后只能说明当前任务状态。
 
 [ADR 0018](../adr/0018-read-only-reconciliation-astra.md) 的提交核对保持原样。HTTP 200、丢失预览或设备停止也不能证明进程已退出。只读快照不能补救服务端未确认的管道交换。

@@ -322,7 +322,7 @@ async function checkStopEvidence(browser, url, preview) {
   const failed = {...start, revision:start.revision+1, phase:"FAILED", actions:["resume","discard"]};
   const cancelled = {...failed, revision:start.revision+2, phase:"CANCELLED"};
   const posts = [], failures = [];
-  let next, running, after, loads = 0;
+  let next, running, after, loads = 0, conflict = false;
   await page.route(old, route => route.fulfill({contentType:"text/html", body:"old"}));
   await page.route(changed, route => { loads++; return route.abort(); });
   await page.route(url + "state", route => route.fulfill({json:next}));
@@ -330,6 +330,7 @@ async function checkStopEvidence(browser, url, preview) {
     const body = route.request().postDataJSON();
     posts.push(body);
     next = body.action === "stop" ? after : running;
+    if (body.action === "stop" && conflict) return route.fulfill({status:409,json:{error:"conflict"}});
     return body.action === "stop" ? route.abort() : route.fulfill({json:next});
   });
   async function probe(bad, good, launch) {
@@ -352,16 +353,18 @@ async function checkStopEvidence(browser, url, preview) {
     await page.waitForFunction(() => !document.querySelector("#refresh").hidden || document.querySelector("#stop").hidden);
     const refresh = page.locator("#refresh");
     if (!await refresh.isVisible()) {
-      failures.push([launch || running.milestone, bad.phase, bad.dev_url === old ? "direction" : bad.dev_url ? "changed" : "missing"]);
+      failures.push([launch || running.milestone, running.iteration, bad.phase, bad.iteration, bad.actions, conflict]);
     } else {
       assert.equal(await page.locator("#live").getAttribute("src"), old);
       assert(await page.locator("#stop").isDisabled());
-      assert(!await page.locator("#resume, #commit, #discard").filter({visible:true}).count());
+      assert.equal(await page.locator("#resume, #commit, #discard, #undo").filter({visible:true}).count(),0);
       next = good;
       await refresh.click();
       await page.locator("#revision").filter({hasText:"rev " + good.revision}).waitFor();
-      if (good.dev_url) await page.locator(good.phase === "PREVIEW_ALIGN" ? "#commit" : "#resume").waitFor();
-      else {
+      if (good.dev_url) {
+        await page.locator(good.phase === "PREVIEW_ALIGN" ? "#commit" : "#resume").waitFor();
+        assert.equal(await page.locator("#undo").isVisible(),good.actions.includes("undo"));
+      } else {
         assert.equal(await page.locator("#live").count(),0);
         assert.equal(await page.locator("#discard").isVisible(),good.actions.includes("discard"));
         assert(!await page.locator("#resume").isVisible());
@@ -373,18 +376,25 @@ async function checkStopEvidence(browser, url, preview) {
   try {
     for (const [action, milestone, step] of [["run","preview",1],["undo","restoring",-1]]) {
       running = {...start, milestone};
-      const published = {...preview, revision:start.revision+1, iteration:2+step};
+      const published = {...preview, realtime:"local", revision:start.revision+1, iteration:2+step,
+        actions:step === 1 ? [...preview.actions,"undo"] : preview.actions};
       for (const result of [failed,cancelled,published]) {
         for (const dev_url of [changed,""]) await probe({...result,dev_url},result);
       }
-      const reverse = {...published, iteration:2-step};
+      const reverse = {...published, iteration:2-step, actions:preview.actions};
       await probe(reverse,{...failed,dev_url:"",actions:[]});
       running = start; // No milestone. Use only this page's confirmed action.
       await probe(reverse,{...failed,dev_url:"",actions:["discard"]},action);
     }
+    // A successful rollback has spent its one snapshot, even at V3 -> V2.
+    for (const iteration of [2,3]) {
+      running = {...start, iteration, milestone:"restoring"};
+      const restored = {...preview, realtime:"local", milestone:"restored", revision:start.revision+1, iteration:iteration-1};
+      for (conflict of [false,true]) await probe({...restored,actions:[...restored.actions,"undo"]},restored);
+    }
     assert.deepEqual(failures,[]);
     assert.equal(loads,0);
-    console.log("PASS Stop checks preview address and run/undo direction, including safe failures");
+    console.log("PASS Stop checks preview address, direction, spent rollback snapshot and safe failures");
   } finally {
     await page.close();
   }

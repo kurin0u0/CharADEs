@@ -534,6 +534,7 @@ function matchesPreviewStop(next, {origin, step}) {
   if (!sameAddress) return false;
   if (phase === "PREVIEW_ALIGN") {
     const change = iteration - origin.iteration;
+    if (change === -1 && actions.includes("undo")) return false; // Rollback consumes the snapshot.
     return delta === 1 && Math.abs(change) === 1 && (!step || change === step) &&
       (origin.milestone !== "preview" || change === 1) && (origin.milestone !== "restoring" || change === -1) &&
       actions.includes("commit") && actions.includes("discard") &&
