@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import acoustic
 import natural_speech_cases as natural
+import spoken_target
 import test_voice_session as voice
 
 
@@ -40,20 +41,38 @@ class Decisions(unittest.TestCase):
                     self.assertIsNone(acoustic.decide(first, second))
 
     def test_target_comparison_is_limited_to_the_same_complete_operation(self):
+        # ADR 0028: differing colors no longer hide a changed target.
+        self.assertTrue(spoken_target.conflict("把标题改成蓝色", "把备注改成绿色"))
         for first, second in (
             ("把标题改成蓝色", "把标题改成绿色"),
-            ("把标题改成蓝色", "把备注改成绿色"),
             ("给标题加个长度限制", "把备注改成红色"),
             ("把标题改成红色再加粗", "把备注改成红色再加粗"),
             ("把标题改成红色", "把小标题改成红色"),
+            ("把标题、备注改成红色", "把备注和标题改成红色"),
+            ("把标题改成红色，再把备注改成蓝色", "把备注改成蓝色，再把标题改成红色"),
+            ("显示「把标题改成红色」", "显示「把备注改成红色」"),
+            ("显示“示例：『把备注改成红色』”", "显示“示例：『把标题改成红色』”"),
+            ("把标题改成红色，给它加个长度限制", "把标题改成红色。给它加个长度限制"),
         ):
             with self.subTest(first=first, second=second):
                 # No match here is not proof that the readings are equivalent.
-                self.assertFalse(acoustic._target_conflict(first, second))
+                self.assertFalse(spoken_target.conflict(first, second))
         self.assertEqual(
             acoustic.decide("给备注加个长限制", "给备注加个长度限制", prefer=True),
             {"decision": "use", "text": "给备注加个长度限制"},
         )
+
+    def test_multiple_actions_keep_their_owners_even_if_nouns_match(self):
+        for a, b in (
+            ("把标题改成红色，再把备注改成蓝色", "把标题改成蓝色，再把备注改成红色"),
+            ("把标题改成米白色，给备注加个长度限制", "给标题加个长度限制，把备注改成米白色"),
+            ("请把备注改为橘色吧", "嗯，麻烦把搜索框改为橘色吧"),
+            ("给长度提示加个字数限制", "给重名提示加个字数限制"),
+        ):
+            for first, second in ((a, b), (b, a)):
+                with self.subTest(first=first, second=second):
+                    self.assertEqual(acoustic.decide(first, second, prefer=True),
+                                     {"decision": "repeat", "text": second})
 
     def test_only_complete_equivalent_phrases_can_replace_the_final(self):
         for first, second in (
