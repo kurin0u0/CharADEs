@@ -16,4 +16,4 @@
 
 本次交付以文档检查和 Gemini、Claude 独立双审为准。实现与隔离测试待另行派单。运行时结果及 Owner 体验验收分别记录，契约合入后父需求保持开放。
 
-[验收标准](ac-astra.md) · [测试设计](tdd-astra.md) · [HLD](hld-astra.md) · [LLD](lld-astra.md) · [接口边界](api-astra.md) · [ADR 0026](../adr/0026-stop-order-astra.md)
+[验收标准](ac-astra.md) · [测试设计](tdd-astra.md) · [HLD](hld-astra.md) · [LLD](lld-astra.md) · [接口边界](api-astra.md) · [ADR 0027](../adr/0027-stop-order-astra.md)

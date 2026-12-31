@@ -16,7 +16,7 @@
 
 ## M2 · Stop 与候选 API 切换
 
-[Spec](m2-stop-order/spec-astra.md) · [AC](m2-stop-order/ac-astra.md) · [测试设计](m2-stop-order/tdd-astra.md) · [HLD](m2-stop-order/hld-astra.md) · [终态与事件顺序](m2-stop-order/lld-astra.md) · [API 影响](m2-stop-order/api-astra.md) · [ADR 0026](adr/0026-stop-order-astra.md)
+[Spec](m2-stop-order/spec-astra.md) · [AC](m2-stop-order/ac-astra.md) · [测试设计](m2-stop-order/tdd-astra.md) · [HLD](m2-stop-order/hld-astra.md) · [终态与事件顺序](m2-stop-order/lld-astra.md) · [API 影响](m2-stop-order/api-astra.md) · [ADR 0027](adr/0027-stop-order-astra.md)
 
 ## #73 刚才那条提示
 
