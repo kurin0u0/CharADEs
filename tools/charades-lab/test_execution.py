@@ -12,7 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import provider
+from codex_relay import observation
 from execution import Execution, valid_tokens
+from spoken import json_receipt
 from test_provider import END, START, command, stream
 
 
@@ -59,6 +61,111 @@ def receipt(usage):
 
 
 class AccountingTests(unittest.TestCase):
+    def test_cli_delivery_and_accounting_reject_the_same_broken_events(self):
+        message = {"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}}
+        thread = {"type": "thread.started", "thread_id": "thread"}
+        start = dict(START, turn_id="turn")
+        end = dict(END, usage=counts(), turn_id="turn", thread_id="thread")
+        terminal = stream(end)
+        broken = [
+            terminal.replace('"input_tokens": 10', '"input_tokens": ' + value)
+            for value in ("NaN", "Infinity", "-Infinity", "1e999", '1, "input_tokens": 10')
+        ] + [terminal + "\n", terminal.replace('"type":', '"type": "turn.failed", "type":')]
+        for fields in (
+            {"status": "failed"}, {"status": "incomplete"}, {"error": {}},
+            {"incomplete_details": {}}, {"incomplete": True}, {"turn_id": "other"},
+            {"thread_id": "other"}, {"turn": {"id": "other"}}, {"turn": {"error": {}}},
+        ):
+            broken.append(stream(end | fields))
+        for item, validate in ((message, lambda raw: json_receipt(0, raw, "")),
+                               (command(), lambda raw: provider.verify_turn(0, raw))):
+            prefix = stream(thread, start, item)
+            for index, bad in enumerate(broken + [stream({"type": "unknown"}, end)]):
+                with self.subTest(item=item["item"]["type"], case=index):
+                    data = prefix + bad
+                    e = Execution(local=True)
+                    request(e, "r", counts())
+                    e.observe_cli(data.encode(), natural=True)
+                    with self.assertRaises(provider.LabError):
+                        validate(data)
+                    self.assertIsNone(e.seal())
+                    self.assertEqual(e.report()["request_tokens"], [counts()])
+            good = prefix + stream(dict(end, status="completed", error=None, incomplete_details=None))
+            validate(good)
+            e = Execution(local=True)
+            request(e, "r", counts())
+            e.observe_cli(good.encode(), natural=True)
+            self.assertEqual(e.seal(), counts())
+
+    def test_missing_usage_is_not_a_broken_receipt(self):
+        item = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"note":"NaN"}'}}
+        for usage, expected in ((None, None), (counts(True), None), (counts(1.5), None),
+                                (counts(2**53), None), (counts(0, 0), counts(0, 0))):
+            with self.subTest(usage=usage):
+                end = END if usage is None else dict(END, usage=usage)
+                data = stream(START, item, end)
+                self.assertEqual(json_receipt(0, data, ""), ({"note": "NaN"}, expected))
+                e = Execution(local=True)
+                req = e.request()
+                response = dict(id="r", status="completed", error=None, incomplete_details=None,
+                                usage=usage, temperature=0.25)
+                event = {"type": "response.completed", "response": response}
+                reduced = observation(json.dumps(event).encode())
+                req.feed(opening("r") + b"data: " + json.dumps(reduced).encode() + b"\n\n")
+                req.close()
+                e.observe_cli(data.encode(), natural=True)
+                self.assertEqual(e.seal(), expected)
+                self.assertEqual(e.report()["request_tokens"], [expected])
+                self.assertEqual(e.report()["cli_tokens"], expected)
+
+    def test_payload_syntax_failure_preserves_separately_proven_usage(self):
+        for text in ('{"n":NaN}', '{"n":Infinity}', '{"n":-Infinity}', '{"n":1e999}', '{"n":1,"n":2}'):
+            with self.subTest(text=text):
+                item = {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+                raw = stream(START, item, dict(END, usage=counts()))
+                e = Execution(local=True)
+                request(e, "a", counts())
+                e.observe_cli(raw.encode(), natural=True)
+                with self.assertRaises(provider.LabError):
+                    json_receipt(0, raw, "")
+                self.assertEqual(e.seal(), counts())
+
+    def test_response_must_be_consistent_before_and_after_projection(self):
+        response = {"id": "a", "usage": counts()}
+        end = {"type": "response.completed", "response": response}
+        broken = []
+        for fields in ({"status": "failed"}, {"status": "cancelled"}, {"status": "in_progress"},
+                       {"status": "incomplete"}, {"error": {}}, {"incomplete_details": {}},
+                       {"incomplete": True}, {"response_id": "other"}):
+            broken.extend([end | fields, end | {"response": response | fields}])
+        frames = [json.dumps(event).encode() for event in broken]
+        for value in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b'0,"extra":1'):
+            frames.append(b'{"extra":' + value + b',' + json.dumps(end).encode()[1:])
+        for index, raw in enumerate(frames):
+            with self.subTest(case=index):
+                e = Execution(local=True)
+                req = e.request()
+                req.feed(opening("a") + b"data: " + raw + b"\n\n")
+                req.close()
+                e.observe_cli(receipt(counts()).encode(), natural=True)
+                self.assertIsNone(e.seal())
+                self.assertEqual(e.report()["request_tokens"], [None])
+                with self.assertRaises(ValueError):
+                    observation(raw)
+
+    def test_completed_response_with_failed_status_is_not_a_total(self):
+        e = Execution(local=True)
+        req = e.request()
+        req.feed(opening("a") + closing("a", counts()).replace(
+            b'"id": "a"', b'"id": "a", "status": "failed"'))
+        req.close()
+        self.assertEqual(output(e, receipt(counts())), counts())
+        self.assertIsNone(e.seal())
+        report = e.report()
+        self.assertEqual(report["cli_tokens"], counts())
+        self.assertEqual(report["request_tokens"], [None])
+        self.assertEqual(report["requests_complete"], 0)
+
     def test_pair_is_bounded_and_filters_details(self):
         for key in counts():
             for value in (None, -1, True, 0.5, "5", 2**53):

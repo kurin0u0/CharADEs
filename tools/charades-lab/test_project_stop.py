@@ -521,20 +521,44 @@ class WorktreeTests(unittest.TestCase):
         f.setUp()
         f.new_session()
 
-    def test_e1_complete_cli_usage_survives_rejected_edits(self):
+    def _approved_receipt(self, raw):
         f = self.f
 
-        def invalid(prompt, schema, cancel):
-            item = {"type": "agent_message", "text": '{"changes":[]}'}
+        def scripted(prompt, schema, cancel):
             return provider.run_cli(
-                [sys.executable, "-I", "-B", "-c", "import sys; print(sys.argv[1], end='')", stream(item)],
+                [sys.executable, "-I", "-B", "-c", "import sys; print(sys.argv[1], end='')", raw],
                 f.repo.parent, {}, prompt, cancel, threading.Event(), None, validate=json_receipt,
             )
 
         f.draft()
-        f.query.side_effect = invalid
-        f.act("approve")
-        failed = f.wait("FAILED")
+        f.query.side_effect = scripted
+        with patch.object(Task, "apply", autospec=True, side_effect=Task.apply) as apply:
+            f.act("approve")
+            f.lab.worker.join(10)
+            self.assertFalse(f.lab.worker.is_alive())
+        return f.lab.state(), apply.call_count
+
+    def _edit_receipt(self):
+        edit = test_project_iterations.change("theme.css", "red", "blue")
+        return stream({"type": "agent_message", "text": json.dumps({"changes": [edit]})})
+
+    def test_e7_non_json_cli_terminal_cannot_reach_apply(self):
+        raw = self._edit_receipt().replace('"input_tokens": 19', '"input_tokens": NaN')
+        state, calls = self._approved_receipt(raw)
+        self.assertEqual((state["phase"], calls, state["usage"][-1]["tokens"],
+                          self.f.lab.cancel.report()["reason"]), ("FAILED", 0, None, "invalid_turn"))
+        self.assertFalse(state["diff"] or state["commit"])
+        self.assertEqual((self.f.lab.task.path / "theme.css").read_bytes(),
+                         (self.f.repo / "theme.css").read_bytes())
+
+    def test_e7_valid_cli_terminal_reaches_apply_once(self):
+        state, calls = self._approved_receipt(self._edit_receipt())
+        self.assertEqual((state["phase"], calls, state["usage"][-1]["tokens"]),
+                         ("PREVIEW_ALIGN", 1, TOKENS))
+
+    def test_e1_complete_cli_usage_survives_rejected_edits(self):
+        failed, calls = self._approved_receipt(stream({"type": "agent_message", "text": '{"changes":[]}'}))
+        self.assertEqual((failed["phase"], calls), ("FAILED", 0))
         self.assertEqual(failed["actions"], ["discard"])
         self.assertFalse(failed["diff"] or failed["commit"])
         self.assertEqual(failed["usage"][-1]["tokens"], TOKENS)

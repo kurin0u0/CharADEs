@@ -156,6 +156,40 @@ class BoundaryTests(unittest.TestCase):
             Handler.forward(SimpleNamespace(wfile=io.BytesIO()), upstream)
         self.assertNotIn("end", [c.args[0] for c in notify.call_args_list])
 
+    def test_relay_to_reader_requires_one_consistent_response_even_without_usage(self):
+        from codex_local import LocalCall
+        from codex_relay import Handler
+        from execution import Execution
+        start = {"type": "response.created", "response": {"id": "r", "status": "in_progress"}}
+        part = {"type": "response.output_text.delta", "item_id": "item", "delta": "private"}
+        end = {"type": "response.completed", "response_id": "r", "response": {
+            "id": "r", "status": "completed", "error": None, "incomplete_details": None}}
+        for middle, tail, valid in (
+            (part, [end], True), (dict(part, response_id="r"), [end], True),
+            (dict(part, response_id="foreign"), [end], False),
+            (dict(part, response={"id": "foreign"}), [end], False),
+            (part, [end, end], False), (part, [], False),
+        ):
+            with self.subTest(middle=middle, count=len(tail)):
+                data = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n"
+                                for event in [start, middle, *tail])
+                upstream = io.BytesIO(data)
+                upstream.length = 0
+                control = io.StringIO()
+                client = io.BytesIO()
+                with patch("codex_relay.sys.stdout", control):
+                    Handler.forward(SimpleNamespace(wfile=client), upstream)
+                self.assertEqual(client.getvalue(), data)
+                self.assertNotIn("private", control.getvalue())
+                turn = Execution(local=True)
+                call = LocalCall(turn)
+                call.request = turn.request()
+                pipe = io.BytesIO(control.getvalue().encode())
+                call._consume(SimpleNamespace(stdout=pipe, stdin=io.BytesIO()))
+                self.assertEqual(call.ended, valid)
+                self.assertFalse(call.request.complete)
+                self.assertEqual(call.delta.is_set(), middle in (part, dict(part, response_id="r")))
+
 
 class ReceiptTests(unittest.TestCase):
     def test_unsafe_cli_count_is_not_a_total(self):
