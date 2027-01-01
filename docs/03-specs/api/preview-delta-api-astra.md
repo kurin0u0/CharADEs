@@ -19,13 +19,28 @@
 | `/preview-delta/close` | `session` | 返回 `closed: true`，释放本次授权。已关闭时幂等，不作用于新 session。可在其他请求执行中先行取消 |
 | `/action` | 仅新动作 `action: "adopt_delta"` 加 `revision, session, draft_ref` | 只允许同一已核对草案，成功一次即结束会话，返回原项目状态格式，进入下一 revision 的待审卡。不能携带 text、notes、Spec、diff、proof 或其他动作 |
 
-`turn` 只收 `application/octet-stream`。附唯一的 `X-Lab-Session`、`X-Lab-Revision`、`X-Lab-Delta-Region`、`X-Lab-Width`、`X-Lab-Height`。尺寸与 revision 为 ASCII 十进制整数。区域为 `top/middle/bottom` 时宽高各 1–480，`none/multiple` 时宽高均为 0。正文依次为 2–384000 偶数字节的单声道 16 kHz PCM16LE 和恰好宽 × 高 × 3 字节逐行 RGB，无其他数据。无图不得入视觉模型。上限包含前卷和尾部，过长整轮拒绝。不接受旧 `X-Lab-Recall`、字幕、Notes、复听、补答、批准或其他模式头。反向混用同样拒绝。
+`turn` 只收 `application/octet-stream`。附唯一的 `X-Lab-Session`、`X-Lab-Revision`、`X-Lab-Delta-Region`、`X-Lab-Width`、`X-Lab-Height`。尺寸与 revision 为 ASCII 十进制整数。区域为 `top/middle/bottom` 时宽高各 1–480，`none/multiple` 时宽高均为 0。正文依次为 2–384000 偶数字节的单声道 16 kHz PCM16LE 和恰好宽 × 高 × 3 字节逐行 RGB，无其他数据。无图不得入视觉模型。上限包含前卷、句中停顿和句尾。[宿主倒计时](../../preview-delta/lld-astra.md#短句预算与退出)结束后不得截断上传，超限不发 turn。服务端按正文扣除 RGB 后判断音频长度，超过 384000 字节返回 400 和固定提示「整段录音超过 12 秒，本次未采用」。不进 ASR 或视觉模型。不接受旧 `X-Lab-Recall`、字幕、Notes、复听、补答、批准或其他模式头。反向混用同样拒绝。
 
 成功均为 200 JSON，正文一次给全，不消费半包。目标和草案响应带当前 `revision, iteration`，页内只交给发起请求时仍存活的同一 session。
 
 - `turn` 识别成功另含 `kind: "target", heard, region, target, color, target_ref`。heard 只允许本机完整的可显示原话，1–500 字。target 仅 `length/duplicate`，color 仅 `deep_blue/deep_green`。宿主按固定表显示待核对文案、颜色和保护项。
 - `turn` 无法指认时仅另含 `kind`，取 `unseen, ambiguous, clarify_color, clarify_number, unchanged, unsupported, ignored` 之一。按枚举显示对应说明或追问，禁回显口令，不能获得引用。控制指令最多终止本轮。无旧会话的控制、历史、挑战或自动补答语义。
 - `target` 成功另含 `kind: "draft", target, color, draft_ref, spec`。spec 严格使用原六个字符串字段，`question` 为空。与当前已应用卡比对后展示逐字段差异。服务端单独保留副本，采纳不信任浏览器回传的卡。不能证明受限格式时只返回版本和 `kind: "unsupported"`，无引用。
+
+## 单轮结束后的提示
+
+以下仅使用本设计的固定枚举，不传任意模型答复。先核对控制、挑战和批准风险，命中即 ignored。其余裸数字、颜色或对象名直接 unsupported，不进入追问。然后判[口述范围](../../preview-delta/lld-astra.md#自然说法和完整订正)。口述不合格时不读图。每项只能返回一个终止原因，不给 target_ref、draft_ref、pending 或补答令牌。宿主清理会话和设备，只保留固定说明与下一步。
+
+| kind | 提示和操作 |
+| --- | --- |
+| ignored | 检出控制、挑战或批准词，即使有合法前缀也终止。提示「本轮已结束，没有执行操作」，不复述口令 |
+| clarify_number | 带有改动请求但数量选项或单位不清，如「改成十五」。指出缺项并说明此处不改数值。建议退出后另开普通口述，不继续收音 |
+| clarify_color | 说了要改颜色却没说具体颜色，或给出两个备选色。只问缺的颜色，提示重新指认并完整重说 |
+| unsupported | 其他不完整订正、否定反转、漏说保留项、额外动作、明确数值或范围外需求。仅说明本次只支持一条短提示的文字颜色，需保留其他提示。可退出，不自动改投或再提问 |
+| ambiguous / unseen | 多条时只问所指对象，未看到或未读清时直接说明。请重新指认并单独触发一次 |
+| unchanged | 已应用卡就是该颜色，仅说明卡片原值，无需采纳 |
+
+「重新指认」须由本人点击，重新授权后单独触发、完整说明。按钮不延续之前的语音或图像。[追问](../../preview-delta/spec-astra.md#每次只听一句)只是解释缺项，不能继续接收单个数字、颜色或对象名。识别满 25 秒未完成、出稿满 5 秒未完成、核对或采纳超时、授权到期分别显示具体失效环节，明确未取得有效结果。采纳回执丢失遵循下节的只读核对。
 
 ## 失效和错误
 

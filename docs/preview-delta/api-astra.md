@@ -7,7 +7,9 @@
 | [只读回看](../03-specs/api/preview-recall-api-astra.md) | 维持显式 recall、`X-Lab-Recall`、固定问题、只读回答。旧样例的四个 POST 白名单不变。无目标凭据，不得转交给新入口 |
 | [普通看图](../03-specs/api/realtime-preview-api-astra.md)、[手动框选](../03-specs/api/visual-feedback-api-astra.md) | 原有帧、权限、传输与载荷上限不变。严禁把账本、源码或 Diff 附加到看图请求。新流程不调用 `/visual-draft` |
 | [本机对话](../03-specs/api/live-dialogue-api-astra.md)、[澄清](../03-specs/api/spec-conversation-api-astra.md) | 不扩展 focus 枚举，不把视觉文本作为 note、clarify、local_spec 或订阅 draft 的输入。原关麦语义仅适用旧入口 |
-| [#55 口述](../mandarin-asr/api-astra.md)、[独立审批](../03-specs/api/hands-free-api-astra.md) | 保留原定稿、`conflict` 和未送达语义。新入口仅消费自己的短句，不继承上一轮 pending、挑战或 proof，不发 `/realtime/confirm` |
+| [#55 口述](../mandarin-asr/api-astra.md)、[独立审批](../03-specs/api/hands-free-api-astra.md) | 保留原定稿、`conflict` 和未送达语义。新入口只接收[含前卷和句尾的单句 12 秒音频](lld-astra.md#短句预算与退出)，保留[普通口述的原上限和二次理解](../03-specs/api/stream-notes-api-astra.md#67-长句与局部补答)，不继承上一轮 pending、挑战或 proof，不发 `/realtime/confirm` |
 | [项目](../03-specs/api/project-voice-api-astra.md)、[停止与恢复](../m2-stop-order/api-astra.md) | 只新增受限能力、临时会话与 `adopt_delta`。不新建项目阶段，不让 `draft_ref` 通过 approve、run 或 commit 校验。原 `stop` 仍按原阶段生效，反馈自身的停止只销毁临时会话 |
+
+[日常说法](lld-astra.md#自然说法和完整订正)只改变本机完整定稿的匹配范围，未增加模型载荷、可采纳字段或权限。终止时按[固定提示](../03-specs/api/preview-delta-api-astra.md#单轮结束后的提示)说明单句已结束。
 
 只有采纳才改变待审卡。前台隐藏其他入口不构成鉴权，服务器必须验证当前可用动作、任务、媒体会话、一次性引用和版本。并发项目变更先使未采纳提议失效，原操作依其旧契约独立校验。版本、授权或结果未知时不能用普通路径补救。退出或关闭此能力不改已发布项目。

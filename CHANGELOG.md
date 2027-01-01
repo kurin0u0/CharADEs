@@ -17,7 +17,7 @@
 
 ## 2027-01-01 · 预览指认与增量 Spec 契约 · Astra
 
-- 新增[本机预览反馈设计](docs/preview-delta/spec-astra.md)，约定独立同意、短提示指认、已应用 Spec 与累计 Diff 核对、最小字段变化、撤销及分层验收。未开放新入口，旧回看仍只读（#97，节点 preview-delta）
+- 新增[本机预览反馈设计](docs/preview-delta/spec-astra.md)，约定独立同意、短提示指认、已应用 Spec 与累计 Diff 核对、最小字段变化、撤销及分层验收。补充[日常说法和反例](docs/preview-delta/tdd-astra.md#日常说法和拒绝对照)与单句 12 秒提示。未开放新入口，旧回看仍只读（#97，节点 preview-delta）
 
 ## 2027-01-01 · 中文长句复听配置筛查 · Astra
 
