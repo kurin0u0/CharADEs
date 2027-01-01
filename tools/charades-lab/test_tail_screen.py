@@ -63,6 +63,47 @@ class Scoring(unittest.TestCase):
         self.assertIn("F4-E-245:head", losses)
         self.assertIn("F4-E-245:part0", losses)
 
+    def test_mixed_digits_and_new_negations_are_not_silent_gains(self):
+        for case, old, bad, field, part in [
+                ("F3", "七", "٩7", 1, 3), ("F4", "十五", "٩15", 1, 1),
+                ("F4", "十五", "0.15", 1, 1), ("F4", "十五", "215", 1, 1),
+                ("F4", "三", "3٣", 0, 0), ("F4", "三", "３", 0, 0)]:
+            with self.subTest(bad=bad):
+                text = self.s.TEXTS[case].replace("/", "").replace(old, bad)
+                result = self.s.score(case, text)
+                self.assertFalse(result["ok"])
+                checks = result["checks"]
+                self.assertFalse(checks["quantity"] or checks[f"field{field}"] or checks[f"part{part}"])
+                self.assertTrue(checks[f"field{1-field}"])
+                if case == "F4":
+                    self.assertTrue(checks[f"part{1-part}"])
+        for case in self.s.PARTS:
+            for word in ("别", "禁止", "不", "没"):
+                with self.subTest(case=case, word=word):
+                    text = self.s.TEXTS[case].replace("/", "")
+                    self.assertFalse(self.s.score(case, word + text)["checks"].get("negation", True))
+        totals = dict(cpu_s=1, rss_bytes=10, p95_ms=10, errors=1, deletions=0, timeouts=0)
+        a, b = [self.s.row("F3-T-190", "天气不好", self.s.TEXTS["F3"].replace("把茶叶", x+"把茶叶"),
+                           "ok", 1000) for x in ("再", "不")]
+        self.assertIn("F3-T-190:negation", self.s.regressions(totals, totals, [a], [b]))
+
+    def test_environment_includes_runtime_and_rechecks_last_worker(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import tail_screen as screen
+        with patch.object(screen, "version", return_value="fixture"):
+            files = screen.freeze_environment("fixture")["source"]
+            self.assertTrue({"speech_server.py", "streaming_asr.py", "spoken_quantity.py",
+                             "spoken_target.py", "voice_approval.py"}.issubset(files))
+        with (TemporaryDirectory() as temp, patch.object(screen, "load"),
+              patch.object(screen, "freeze_environment", side_effect=[{}]*13 + [{"changed": True}]),
+              patch.object(screen.subprocess, "run"), patch.object(screen, "read_run", return_value={"rows":[]}),
+              patch.object(screen, "choose", return_value={"winner":2}), patch("builtins.print")):
+            target = Path(temp) / "screen"
+            with self.assertRaisesRegex(ValueError, "Environment changed"):
+                screen.screen(Path(temp), "fixture", target)
+            self.assertFalse((target / "selection.json").exists())
+
     def test_id_gate_and_ties(self):
         def sample(key):
             case = key[:2]
