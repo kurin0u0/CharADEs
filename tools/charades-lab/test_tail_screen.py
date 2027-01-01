@@ -43,6 +43,26 @@ class Scoring(unittest.TestCase):
                          ("F1", "今天上午有雾，下午适合散步吗2")):
             self.assertFalse(self.s.score(key, bad)["ok"])
 
+    def test_mistakes_in_one_field_must_not_mask_another(self):
+        text = self.s.TEXTS["F4"].replace("/", "")
+        for original, bad, correct in [("十五分钟", "十六分钟", True), ("十五分钟", "1.5分钟", True),
+                                       ("周三", "周二", False), ("周三", "周٣", False)]:
+            with self.subTest(bad=bad):
+                result = self.s.score("F4", text.replace(original, bad))
+                self.assertFalse(result["ok"])
+                checks = result["checks"]
+                self.assertFalse(checks["quantity"])
+                self.assertEqual(checks["head"], correct)
+                self.assertEqual(checks["part0"], correct)
+                self.assertEqual(checks["part1"], not correct)
+                self.assertTrue(checks["tail"])
+        a, b = [self.s.row("F4-E-245", text, changed, "ok", 1000)
+                for changed in (text.replace("十五", "十六"), text.replace("周三", "周二"))]
+        totals = dict(cpu_s=1, rss_bytes=10, p95_ms=10, errors=1, deletions=0, timeouts=0)
+        losses = self.s.regressions(totals, totals, [a], [b])
+        self.assertIn("F4-E-245:head", losses)
+        self.assertIn("F4-E-245:part0", losses)
+
     def test_id_gate_and_ties(self):
         def sample(key):
             case = key[:2]
