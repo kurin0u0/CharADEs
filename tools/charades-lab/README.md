@@ -41,6 +41,8 @@ npm ci --prefix vite --ignore-scripts --no-fund --no-audit
 
 ### 中文分段复听与对话（可选）
 
+本机开发工具 [tail_inputs.py](tail_inputs.py)、[tail_screen.py](tail_screen.py) 和 [tail_overlap.py](tail_overlap.py) 仅用于隔离合成实验，不接入会话。见[复跑命令与未测项](../../docs/mandarin-asr/tail-results-astra.md#复跑)。筛查未找到合格的替代线程配置。
+
 需先装好以上语音环境、字幕与本机 Qwen3-VL。额外使用 [FireRedASR2 AED](https://k2-fsa.github.io/sherpa/onnx/FireRedAsr/pretrained.html)。首次联网下载约 800 MiB 的固定归档，安装后约 1.2 GiB。可用 `--archive PATH` 指定同一发行包离线安装。安装器验证归档和三个文件，已有安装只校验。模型权重不进仓库。服务运行时只用本机。
 
 ```bash

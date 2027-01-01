@@ -30,7 +30,7 @@
 
 ## #55 本机中文口述与上下文理解
 
-[第七轮长句复听与超时回退](mandarin-asr/tail-latency-astra.md) · [配对验收](mandarin-asr/ac-astra.md#第七轮验收) · [ADR 0030](adr/0030-mandarin-relisten-latency-astra.md) · [交付与退出](05-delivery/mandarin-asr-astra.md#第七轮交付)
+[第七轮长句复听与超时回退](mandarin-asr/tail-latency-astra.md) · [配置筛查结果](mandarin-asr/tail-results-astra.md) · [配对验收](mandarin-asr/ac-astra.md#第七轮验收) · [ADR 0030](adr/0030-mandarin-relisten-latency-astra.md) · [交付与退出](05-delivery/mandarin-asr-astra.md#第七轮交付)
 
 [第六轮分流与本机配对实测](mandarin-asr/natural-results-astra.md) · [自然口述冲突与同目标对照](mandarin-asr/natural-speech-astra.md) · [本机合成语音计划](mandarin-asr/natural-speech-astra.md#本机合成语音计划) · [ADR 0028](adr/0028-natural-speech-targets-astra.md)
 

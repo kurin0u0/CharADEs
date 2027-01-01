@@ -70,3 +70,5 @@
 [#101](https://github.com/kurin0u0/CharADEs/issues/101) 仅约定[合成输入配对实验](tail-latency-astra.md)。Chat 和已选文件的 Notes + Prefer 各自保留完整原话、首份控制优先、复听冲突保护与本机二次理解。先比较相同模型和断句下的 CPU 线程配置。提前处理仅限隔离实验，不能驱动真实会话。无运行时、公开协议、设备授权、默认配置或数据存储变化。
 
 [历史超时和重述](tail-latency-astra.md#历史样本)分开核对。当前继续暂停扩大试用，真人 M5 仍需本人自愿按实际设备、口音、语速和环境另验。
+
+[#107 开发筛查](tail-results-astra.md)未发现可稳定减少超时的线程配置。保留原 4 threads，未进入两套正式验收。

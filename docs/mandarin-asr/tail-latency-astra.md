@@ -2,7 +2,7 @@
 
 [#101 与预研记录](https://github.com/kurin0u0/CharADEs/issues/101#issuecomment-8249896132) · [验收标准](ac-astra.md#第七轮验收) · [ADR 0030](../adr/0030-mandarin-relisten-latency-astra.md) · [交付](../05-delivery/mandarin-asr-astra.md#第七轮交付)
 
-本轮只定义配对实验。后续实现单负责运行、计时和填报结果。A15 的历史成绩保留，当前没有候选实测。
+本页保留 #101 冻结的配对设计。[#107 实测](tail-results-astra.md)在筛查环节淘汰全部候选，后文正式配对仍为计划。A15 的历史成绩保留。
 
 ## 历史样本
 
