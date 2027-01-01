@@ -74,9 +74,19 @@ class Attempt:
     busy: bool = False
     failure: tuple[str, float] | None = None
     cancelled: float | None = None
+    causes: list = field(default_factory=list)
     spans: list = field(default_factory=list)
     worker: threading.Thread | None = None
     returned: threading.Event = field(default_factory=threading.Event)
+
+    def fail(self, reason, at):
+        self.causes.append((at, reason))
+        self.failure = (reason, at)
+
+    def cancel(self, at):
+        if self.cancelled is None:
+            self.causes.append((at, "cancelled"))
+            self.cancelled = at
 
 
 class _Slot:
@@ -106,7 +116,7 @@ class _Slot:
         if owner:
             owner.released = self.clock()
             if threading.current_thread() is owner.caller:
-                owner.failure = ("error", owner.released)  # Dispatch failed.
+                owner.fail("error", owner.released)  # Dispatch failed.
             owner.returned.set()
 
     def locked(self):
@@ -127,7 +137,7 @@ class Observed(acoustic.Listener):
                 return decoder(piece)
             except Exception:
                 # Even TimeoutError is an early decoder exception, not budget expiry.
-                trial.failure = ("error", clock())
+                trial.fail("error", clock())
                 raise
             finally:
                 trial.spans.append((len(piece) // 2, start, clock()))
@@ -151,43 +161,38 @@ class Observed(acoustic.Listener):
         cancel = cancelled.set
 
         def signal():
-            if trial.cancelled is None:
-                trial.cancelled = self.clock()
+            trial.cancel(self.clock())
             cancel()
 
         def check(text, **kwargs):
             unsafe = excluded(text, **kwargs)
             if unsafe and threading.current_thread() is trial.worker:
-                trial.failure = ("rejected", self.clock())
+                trial.fail("rejected", self.clock())
             return unsafe
 
-        self.slot.attempt = trial
-        try:
-            # Only this isolated process's acoustic lookups. Keep the product checks.
-            with (patch.object(acoustic, "time", SimpleNamespace(monotonic=stamp)),
-                  patch.object(acoustic, "excluded", check),
-                  patch.object(cancelled, "set", signal)):
-                result = super().read(pcm, first, cancelled, long=long)
-        finally:
-            self.slot.attempt = None
-            trial.end = self.clock()
-        if cancelled.is_set() and trial.cancelled is None:
-            trial.cancelled = trial.end
+        with patch.object(cancelled, "set", signal):
+            self.slot.attempt = trial
+            try:
+                # Only this isolated process's acoustic lookups. Keep the product checks.
+                with (patch.object(acoustic, "time", SimpleNamespace(monotonic=stamp)),
+                      patch.object(acoustic, "excluded", check)):
+                    result = super().read(pcm, first, cancelled, long=long)
+            finally:
+                self.slot.attempt = None
+                trial.end = self.clock()
+            info = stratum(pcm) if trial.started is not None else None
+        if cancelled.is_set():
+            trial.cancel(self.clock())
         if trial.started is None:
             trial.status = ("busy" if trial.busy else
                             "cancelled" if trial.cancelled is not None else "not_dispatched")
             return None
-        info = stratum(pcm)
         trial.budget = min(45, acoustic.WAIT * info["segments"])
         deadline = trial.started + trial.budget
         # Preserve the first terminal event. Cancellation always prevents use,
         # even if the request had already failed or expired. The caller can
         # short-circuit the final clock check after a late cancellation.
-        causes = []
-        if trial.cancelled is not None:
-            causes.append((trial.cancelled, "cancelled"))
-        if trial.failure:
-            causes.append((trial.failure[1], trial.failure[0]))
+        causes = trial.causes.copy()  # Stable order breaks ties on a coarse clock.
         if trial.decision >= deadline or (result is None and trial.end >= deadline):
             causes.insert(0, (deadline, "timeout"))
         if causes:
@@ -198,10 +203,16 @@ class Observed(acoustic.Listener):
             trial.status = "missing"
         else:
             trial.status = "ok"
-        return result if trial.status == "ok" and trial.cancelled is None else None
+        if cancelled.is_set():
+            trial.cancel(self.clock())
+            if trial.status == "ok":
+                trial.status = "cancelled"
+            return None
+        return result if trial.status == "ok" else None
 
     def finish(self, limit=45):
         t = self.trial
+        limit = min(45, limit)
         before = self.clock()
         observed_release = False
         if t.acquired is not None:
@@ -210,7 +221,7 @@ class Observed(acoustic.Listener):
                 t.worker.join(max(0, limit - (self.clock() - before)))
         now = self.clock()
         exited = not t.worker.is_alive() if t.worker else None
-        drained = (not self.slot.locked() and exited is not False
+        drained = (now <= before + limit and not self.slot.locked() and exited is not False
                    and (t.acquired is None or observed_release))
         occupied_until = now if t.released is None else t.released
 

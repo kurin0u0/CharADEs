@@ -23,7 +23,9 @@ def measured(item):
     if status == "busy":
         trace.update(acquire_ms=None, start_ms=None, check_ms=None, budget_ms=0, release_ms=None,
                      released=False, worker_exited=None, occupancy_ms=None, spans=[])
-    item.update(trace=trace, final_matches=True, final_samples=160000)
+    if status == "missing":
+        trace["spans"] = []
+    item.update(trace=trace, final_matches=True, final_samples=160000, segment_samples=[160000])
     return item
 
 
@@ -85,7 +87,8 @@ class Scoring(unittest.TestCase):
     def test_mixed_digits_and_new_negations_are_not_silent_gains(self):
         for case, old, bad, field, part in [
                 ("F3", "七", "٩7", 1, 3), ("F4", "十五", "٩15", 1, 1),
-                ("F4", "十五", "0.15", 1, 1), ("F4", "十五", "215", 1, 1),
+                ("F4", "十五", "0.15", 1, 1), ("F4", "十五", ".15", 1, 1),
+                ("F3", "七", ".7", 1, 3), ("F4", "十五", "215", 1, 1),
                 ("F4", "三", "3٣", 0, 0), ("F4", "三", "３", 0, 0)]:
             with self.subTest(bad=bad):
                 text = self.s.TEXTS[case].replace("/", "").replace(old, bad)
@@ -222,11 +225,11 @@ class Scoring(unittest.TestCase):
                 altered[1, 2]["rows"][0]["trace"].update(change)
                 with self.assertRaises(ValueError):
                     self.s.choose(altered)
-        for field in ("final_matches", "final_samples", *runs[1,2]["rows"][0]["trace"]):
+        for field in ("final_matches", "final_samples", "segment_samples", *runs[1,2]["rows"][0]["trace"]):
             with self.subTest(missing=field):
                 altered = copy.deepcopy(runs)
                 row = altered[1, 2]["rows"][0]
-                (row if field.startswith("final_") else row["trace"]).pop(field)
+                (row if field in row else row["trace"]).pop(field)
                 with self.assertRaises(ValueError):
                     self.s.choose(altered)
 
@@ -408,7 +411,7 @@ class Observation(unittest.TestCase):
 
     def test_screen_uses_final_not_caption_or_unsafe_input(self):
         from tail_screen import trial
-        from tail_score import TEXTS
+        from tail_score import TEXTS, verify_record
         import json
 
         original = TEXTS["F1"]
@@ -419,6 +422,12 @@ class Observation(unittest.TestCase):
             record = trial("F1-T-190", source, expected, lambda: lambda _: "批准运行",
                            lambda _: original, listener, paced=False)
             self.assertEqual(record["status"], status)
+            verify_record(record)
+            for name in ("worker_exited", "check_ms", "final_matches"):
+                damaged = copy.deepcopy(record)
+                (damaged if name in damaged else damaged["trace"]).pop(name)
+                with self.assertRaises(ValueError):
+                    verify_record(damaged)
             self.assertTrue(record["final_matches"])
             self.assertEqual(record["final_samples"], len(expected)//2)
             self.assertTrue(record["trace"]["drained"])

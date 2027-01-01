@@ -29,27 +29,37 @@ CONFIGS = (4, 2, 3, 6)
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万]"
 NUM = re.compile(DIGIT + "+")
 NEGATION = re.compile("[不别別没沒无無未非甭莫勿毋禁否]")
-# A raw number and its unit must end at a known boundary in this fixed corpus.
-# Keep the weekday independent of the duration, even if the next word differs.
+# Public units have a closed set of legal suffixes. The development fields
+# stand alone: unrelated recognition errors must not mask a changed value.
 FIELDS = {
-    "F3": ((r"第(?:一|1)杯", "只倒"), (r"只倒(?:七|7)分满", "")),
-    "F4": ((r"周(?:三|3)", "的?下午"), (r"开场前(?:十五|15)分钟", "到楼下")),
+    "F3": ((r"第(?:一|1)杯", None), (r"(?:七|7)分满", None)),
+    "F4": ((r"周(?:三|3)", None), (r"(?:十五|15)分钟", None)),
     "V5": ((r"标题最多(?:十|10)个?(?:字符|字)", "不改后端|提示放在"),),
     "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", ""),),
     "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", "超过时"),),
 }
-MARKS = r"[+%٪‰‱/\\⁄−–—~±负-]"
+MARKS = r"[+%٪‰‱/\\⁄∕−–—~±负-]"
 
 
 def _field(pattern, suffix, compact):
     for m in re.finditer(pattern, compact):
-        before = compact[max(0, m.start()-1):m.start()]
+        before = compact[:m.start()]
         # Compatibility normalization may veto a mark. It must never turn an
         # unsupported digit into a permitted spelling.
-        if before.isnumeric() or re.search(MARKS, unicodedata.normalize("NFKC", before)):
+        left = unicodedata.normalize("NFKC", before)
+        if (left[-1:].isnumeric() or re.search(MARKS + "$", left)
+                or (m[0][0].isnumeric() and left.endswith((".", "点", "٫", "\ufffd")))
+                or re.search(rf"{DIGIT}[.,，。至到点]\Z", left)):
             continue
-        rest = compact[m.end():].lstrip("，,。；;、！？!?.")
-        if not rest or (suffix and re.match(suffix, rest)):
+        rest = compact[m.end():].lstrip("，,。；;、！？!?.．")
+        if suffix is not None:
+            if not rest or (suffix and re.match(suffix, rest)):
+                return True
+            continue
+        right = unicodedata.normalize("NFKC", rest)
+        if not (rest[:1].isnumeric() or right[:1].isnumeric() or re.match(MARKS, right)
+                or right.startswith(("\ufffd", "٫"))
+                or re.match(rf"[至到点]{DIGIT}", right)):
             return True
     return False
 
@@ -141,22 +151,92 @@ def p95(items):
     return sorted(items)[math.ceil(.95 * len(items)) - 1]
 
 
+def _ms(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _trace(item, status):
+    """Only complete new evidence can select a configuration. No legacy defaults."""
+    t = item["trace"]
+    wait, begin, end = t["wait_ms"], t["drain_start_ms"], t["drain_end_ms"]
+    if (not all(map(_ms, (item["wait_ms"], wait, begin, end, t["drain_ms"], t["budget_ms"])))
+            or wait != item["wait_ms"] or not wait <= begin <= end <= begin + 45000
+            or not math.isclose(end - begin, t["drain_ms"], abs_tol=1e-6)
+            or t["status"] != status or t["drained"] is not True or t["cancel_ms"] is not None):
+        raise ValueError("Missing or inconsistent wait, cancellation or cleanup")
+    acquire, start, check = t["acquire_ms"], t["start_ms"], t["check_ms"]
+    release, held = t["release_ms"], t["occupancy_ms"]
+    failure, failed = t["failure"], t["failure_ms"]
+    spans, exited = t["spans"], t["worker_exited"]
+    if status == "busy":
+        if (any(v is not None for v in (acquire, start, check, release, held, failure, failed, exited))
+                or t["released"] is not False or t["late"] is not False or spans != [] or t["budget_ms"]):
+            raise ValueError("Busy read cannot own a slot or worker")
+        return
+
+    if (not all(map(_ms, (acquire, start, check, release, held)))
+            or not acquire <= start <= check <= wait or not start <= release <= end
+            or t["released"] is not True or t["late"] is not (release > wait)
+            or not math.isclose(held, release - acquire, abs_tol=1e-6)):
+        raise ValueError("Inconsistent slot lifetime")
+    if failure is None:
+        if failed is not None:
+            raise ValueError("Unattributed failure")
+    elif failure not in ("error", "rejected") or not _ms(failed) or not start <= failed <= release:
+        raise ValueError("Invalid failure event")
+    if exited is not True:
+        # Only caller-side dispatch failure can release without a worker.
+        if exited is not None or spans != [] or failure != "error" or failed != release:
+            raise ValueError("Missing worker exit")
+
+    lengths = item["segment_samples"]
+    if t["budget_ms"] != min(45000, 2000 * len(lengths)):
+        raise ValueError("Changed budget")
+    deadline = start + t["budget_ms"]
+    if status == "timeout":
+        if (wait < deadline or (failed is not None and failed < deadline)
+                or (exited and check < deadline)):
+            raise ValueError("Unproven deadline expiry")
+    elif status in ("error", "rejected"):
+        if failure != status or failed >= deadline or failed > wait:
+            raise ValueError("Missing timely failure")
+    elif status in ("ok", "missing"):
+        if failure is not None or release > check or check >= deadline:
+            raise ValueError("Invalid completion")
+    else:
+        raise ValueError("Unmeasured or invalidated request")
+
+    previous = start
+    actual = []
+    for n, a, b in spans:
+        if (type(n) is not int or not 0 < n <= 192000 or not _ms(a) or not _ms(b)
+                or not previous <= a <= b <= release):
+            raise ValueError("Invalid decode interval")
+        actual.append(n)
+        previous = b
+    if status == "missing":
+        if actual == lengths:
+            raise ValueError("Spurious missing segment")
+    elif actual != lengths[:len(actual)] or (status == "ok" and actual != lengths):
+        raise ValueError("Inconsistent segment coverage")
+
+
 def verify_record(item):
-    trace = item.get("trace", {})
-    wait = trace.get("wait_ms")
-    check = trace.get("check_ms")
-    if (type(wait) not in (int, float) or not math.isfinite(wait) or wait < 0
-            or type(item.get("wait_ms")) not in (int, float) or item["wait_ms"] != wait
-            or (check is not None and (type(check) not in (int, float) or not 0 <= check <= wait))
-            or trace.get("status") != item["status"] or trace.get("drained") is not True
-            or trace.get("cancel_ms") is not None or trace.get("worker_exited") is False
-            or (trace.get("acquire_ms") is not None and trace.get("released") is False)
-            or item.get("final_matches") is False):
-        raise ValueError("Missing or inconsistent timing, validity or release evidence")
-    for path in ("Chat", "Notes"):
-        route_info = item.get("paths", {}).get(path, {})
-        if route_info.get("outcome") not in ROUTES.get(route_info.get("choice"), ()):
-            raise ValueError("Unsafe or incomplete route")
+    try:
+        lengths = item["segment_samples"]
+        if (item["final_matches"] is not True or type(item["final_samples"]) is not int
+                or not isinstance(lengths, list) or not lengths
+                or any(type(n) is not int or not 0 < n <= 192000 for n in lengths)
+                or sum(lengths) != item["final_samples"]
+                or (len(lengths) > 1 and sum(lengths[-2:]) <= 192000)):
+            raise ValueError("Unverified source or segment boundaries")
+        _trace(item, item["status"])
+        for path in ("Chat", "Notes"):
+            routed = item["paths"][path]
+            if routed["outcome"] not in ROUTES.get(routed["choice"], ()):
+                raise ValueError("Unsafe or incomplete route")
+    except (KeyError, TypeError, OverflowError) as error:
+        raise ValueError("Incomplete trial evidence") from error
 
 
 def summary(run, r):
@@ -165,9 +245,7 @@ def summary(run, r):
         raise ValueError("Incomplete or reordered screen")
     for item in rows:
         verify_record(item)
-        if item["status"] not in ("ok", "timeout", "busy", "rejected", "missing", "error"):
-            raise ValueError("Unmeasured request")
-    if not all(math.isfinite(run[k]) and run[k] > 0 for k in ("cpu_s", "rss_bytes")):
+    if not all(_ms(run[k]) and run[k] > 0 for k in ("cpu_s", "rss_bytes")):
         raise ValueError("Missing process evidence")
     return dict(n=len(rows), cpu_s=run["cpu_s"], rss_bytes=run["rss_bytes"],
                 timeouts=sum(x["status"] == "timeout" for x in rows),
@@ -204,6 +282,9 @@ def choose(runs):
     if set(runs) != set(product((1, 2), CONFIGS)):
         raise ValueError("Need both rounds and every configuration")
     stats = {(r, t): summary(run, r) for (r, t), run in runs.items()}
+    reference = {x["id"]: x["segment_samples"] for x in runs[1, 4]["rows"]}
+    if any(x["segment_samples"] != reference[x["id"]] for run in runs.values() for x in run["rows"]):
+        raise ValueError("Non-comparable final input")
     passed, excluded = {}, {}
     for t in CONFIGS[1:]:
         reasons, gains = [], []

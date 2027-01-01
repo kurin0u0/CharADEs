@@ -24,7 +24,7 @@ from realtime import Room
 from speech_server import load_decoder
 from streaming_asr import load_captions
 from tail_inputs import digest, load
-from tail_measure import Observed, vad
+from tail_measure import Observed, stratum, vad
 from tail_score import CONFIGS, PLAN, choose, row, score, verify_record
 
 HERE = Path(__file__).resolve().parent
@@ -119,6 +119,7 @@ def trial(key, source, expected, captions, first, listener, *, paced=True):
     end = markers.get("input", markers["done"])
     item.update(trace=trace, vad=dispatch, caption=score(key[:2], caption),
                 final_matches=final == expected, final_samples=len(final)//2,
+                segment_samples=stratum(final)["lengths"],
                 chunks=chunk_count, first_ms=(markers["heard"] - start) * 1000,
                 request_ms=(listener.trial.request - start) * 1000,
                 decision_ms=(end - start) * 1000)
