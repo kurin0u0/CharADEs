@@ -3,6 +3,7 @@
 import hmac
 import http.client
 import json
+import math
 import socket
 import sys
 from http.server import BaseHTTPRequestHandler
@@ -24,11 +25,33 @@ def admitted(path, fields, capability, port):
     return None
 
 
-def unique(pairs):
+def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
         raise ValueError
     return obj
+
+
+def _finite(raw):
+    number = float(raw)
+    if not math.isfinite(number):
+        raise ValueError("non-finite JSON number")
+    return number
+
+
+def strict_json(raw):
+    # Shared with the supervisor. The isolated relay cannot import project files.
+    return json.loads(raw, object_pairs_hook=_unique, parse_constant=_finite, parse_float=_finite)
+
+
+def check_status(obj, *, completed):
+    """Optional fields may be absent, but cannot contradict a successful event."""
+    if (not isinstance(obj, dict) or obj.get("error") is not None
+            or obj.get("incomplete_details") is not None
+            or (obj.get("incomplete") is not None and obj["incomplete"] is not False)
+            or obj.get("status") in ("failed", "cancelled", "canceled", "incomplete", "error")
+            or (completed and obj.get("status", "completed") != "completed")):
+        raise ValueError("contradictory event status")
 
 
 def model_request(request):
@@ -52,19 +75,30 @@ def observation(raw):
     """Pass only allowlisted accounting fields on the private control pipe."""
     if raw.strip() == b"[DONE]":
         return "[DONE]"
-    event = json.loads(raw, object_pairs_hook=unique)
-    kind = event["type"]
-    if not isinstance(kind, str) or len(kind) > 96:
+    event = strict_json(raw)
+    kind = event.get("type") if isinstance(event, dict) else None
+    if (not isinstance(kind, str) or len(kind) > 96 or not kind.startswith("response.")
+            or kind in ("response.failed", "response.incomplete", "response.cancelled",
+                        "response.canceled", "response.error")):
         raise ValueError
+    completed = kind == "response.completed"
+    response = event.get("response", {})
+    check_status(event, completed=completed)
+    check_status(response, completed=completed)
     result = {"type": kind}
-    if kind in ("response.created", "response.completed"):
-        response = event["response"]
-        rid = response["id"]
-        if not isinstance(rid, str) or not 0 < len(rid) <= 256:
+    # Never confuse an item's ID or an SSE event ID with the response's ID.
+    if (completed or kind == "response.created") and "id" not in response:
+        raise ValueError
+    ids = [obj[key] for obj, key in ((response, "id"), (response, "response_id"),
+                                    (event, "response_id")) if key in obj]
+    if ids:
+        rid = ids[0]
+        if (not isinstance(rid, str) or not 0 < len(rid) <= 256 or not rid.strip()
+                or any(value != rid for value in ids)):
             raise ValueError
         result["response"] = {"id": rid}
         usage = response.get("usage")
-        if kind == "response.completed" and isinstance(usage, dict):
+        if completed and isinstance(usage, dict):
             result["response"]["usage"] = {
                 k: usage[k] for k in ("input_tokens", "output_tokens")
                 if type(usage.get(k)) is int and 0 <= usage[k] < 2**53
@@ -87,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = self.rfile.read(size)
         if len(payload) != size:
             return self.send_error(400)
-        payload = model_request(json.loads(payload, object_pairs_hook=unique))
+        payload = model_request(strict_json(payload))
         notify("admit")
         if sys.stdin.buffer.read(1) != b"1":
             return

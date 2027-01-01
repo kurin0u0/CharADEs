@@ -1,10 +1,11 @@
 """Per-approval cancellation, group exit evidence and token accounting. Memory only."""
 
 import copy
-import json
 import os
 import threading
 import time
+
+from codex_relay import check_status, observation, strict_json
 
 KEYS = ("input_tokens", "output_tokens")
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -18,19 +19,8 @@ def valid_tokens(raw):
     return None
 
 
-def unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return result
-
-
-def _invalid(_):
-    raise ValueError("invalid JSON number")
-
-
 def parse_event(raw):
-    event = json.loads(raw, object_pairs_hook=unique, parse_constant=_invalid)
+    event = strict_json(raw)
     if not isinstance(event, dict) or not isinstance(event.get("type"), str):
         raise ValueError("invalid event")
     return event
@@ -72,33 +62,61 @@ class _Usage:
         return self.seen == 1 and self.error is None
 
 
+def _events(data):
+    """One JSONL grammar. Only accounting can retain a repeated terminal."""
+    started = item = ended = False
+    ids = {}
+    for index, line in enumerate(data.removesuffix(b"\n").split(b"\n")):
+        event = parse_event(line.decode("utf-8"))
+        kind = event["type"]
+        turn = event.get("turn", {})
+        check_status(event, completed=kind == "turn.completed")
+        check_status(turn, completed=kind == "turn.completed")
+        for obj, key, scope in ((event, "thread_id", "thread"), (turn, "thread_id", "thread"),
+                                (event, "turn_id", "turn"), (turn, "id", "turn")):
+            if key in obj:
+                value = obj[key]
+                if (not isinstance(value, str) or not value.strip()
+                        or ids.setdefault(scope, value) != value):
+                    raise ValueError("ambiguous turn identity")
+        if not index and kind == "thread.started":
+            continue
+        if not started and kind == "turn.started":
+            started = True
+        elif started and item and kind == "turn.completed":
+            ended = True
+        elif not started or ended or kind not in ("item.started", "item.updated", "item.completed"):
+            raise ValueError("unexpected turn event")
+        else:
+            body = event.get("item")
+            if not isinstance(body, dict) or not isinstance(body.get("type"), str) or not body["type"]:
+                raise ValueError("invalid item")
+            if kind == "item.completed":
+                if body["type"] == "agent_message":
+                    check_status(body, completed=True)
+                item |= body["type"] in ("command_execution", "agent_message")
+        yield event
+
+
+def successful_turn(stdout):
+    events = list(_events(stdout.encode("utf-8")))
+    if sum(event["type"] == "turn.completed" for event in events) != 1:
+        raise ValueError("expected one completed turn")
+    return events
+
+
 def _turn(data, natural):
     """Observe stdout independently of permission to deliver its result."""
     usage = _Usage()
-    started = item = False
-    for index, line in enumerate(data.removesuffix(b"\n").split(b"\n")):
-        try:
-            event = parse_event(line.decode("utf-8"))
-            kind = event["type"]
-            if not index and kind == "thread.started":
-                continue
-            if not started and kind == "turn.started":
-                started = True
-            elif started and item and kind == "turn.completed":
+    try:
+        for event in _events(data):
+            if event["type"] == "turn.completed":
                 usage.record(event.get("usage"))
-            elif not started or usage.seen or kind not in ("item.started", "item.updated", "item.completed"):
-                raise ValueError
-            elif (not isinstance(event.get("item"), dict)
-                  or not isinstance(event["item"].get("type"), str) or not event["item"]["type"]):
-                raise ValueError
-            elif kind == "item.completed":
-                if failed_item(event["item"]):
-                    # Preserve a later usage frame as a partial observation only.
-                    usage.error = "failed_item"
-                item |= event["item"]["type"] in ("command_execution", "agent_message")
-        except (ValueError, RecursionError):
-            usage.error = "invalid_turn"
-            break
+            elif event["type"] == "item.completed" and failed_item(event["item"]):
+                # Preserve a later usage frame as a partial observation only.
+                usage.error = "failed_item"
+    except (ValueError, RecursionError):
+        usage.error = "invalid_turn"
     if data and not natural and not usage.error:
         usage.error = "incomplete_exit"
     return usage
@@ -114,6 +132,11 @@ class _Request(_Usage):
         self.ended_ns = self.rid = None
         self.buffer = bytearray()
         self.done = False
+
+    @property
+    def successful(self):
+        """A valid response may still lack trustworthy counts."""
+        return self.ended_ns is not None and self.seen == 1 and self.error in (None, "invalid_usage")
 
     def feed(self, chunk):
         with self.owner.guard:
@@ -149,26 +172,23 @@ class _Request(_Usage):
         if data == "[DONE]" and self.seen:
             self.done = True
             return
-        event = parse_event(data)
+        event = observation(data.encode("utf-8"))
+        if not isinstance(event, dict):
+            raise ValueError
         kind = event["type"]
         if kinds and kinds != [kind]:
             raise ValueError
         if kind == "response.created":
             rid = event["response"]["id"]
-            if (self.rid is not None or not isinstance(rid, str) or not rid
-                    or len(rid) > 256 or rid in self.owner.response_ids):
+            if self.rid is not None or rid in self.owner.response_ids:
                 raise ValueError
             self.owner.response_ids.add(rid)
             self.rid = rid
-        elif self.rid is None:
+        elif self.rid is None or ("response" in event and event["response"]["id"] != self.rid):
             raise ValueError
         elif kind == "response.completed":
-            if event["response"]["id"] != self.rid:
-                raise ValueError
             self.record(event["response"].get("usage"))
-        elif self.seen or not kind.startswith("response.") or kind in (
-            "response.failed", "response.incomplete", "response.cancelled"
-        ):
+        elif self.seen:
             raise ValueError
 
     def close(self, complete=True):

@@ -14,6 +14,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from codex_isolation import CODEX, MODEL, RELAY, ROOT, SERVER, clean_env, command, listener
+from codex_relay import strict_json
 from provider import Cancelled, ExitUnconfirmed, LabError, run_cli, stop_process
 from realtime_local import _Unix
 from spoken import DISABLED, json_receipt
@@ -139,7 +140,7 @@ class LocalCall:
     def _consume(self, relay):
         try:
             for line in iter(lambda: relay.stdout.readline(16384), b""):
-                tag, value = json.loads(line)
+                tag, value = strict_json(line)
                 if tag == "ready":
                     self.ready.set()
                 elif tag == "admit" and self.request is None:
@@ -151,16 +152,18 @@ class LocalCall:
                 elif tag == "frame" and self.request:
                     raw = "[DONE]" if value == "[DONE]" else json.dumps(value)
                     self.request.feed(b"data: " + raw.encode() + b"\n\n")
+                    if self.request.error == "invalid_stream":
+                        return
                     if (isinstance(value, dict) and value["type"] == "response.output_text.delta"
                             and not self.delta.is_set()):
                         self.delta_ns = time.monotonic_ns()
                         self.delta.set()
                 elif tag == "end" and self.request:
-                    self.ended = True
                     self.request.close()
+                    self.ended = self.request.successful
                 else:
                     break
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             pass
         finally:
             relay.stdin.close()

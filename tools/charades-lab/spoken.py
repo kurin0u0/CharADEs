@@ -9,7 +9,8 @@ import threading
 from contextlib import ExitStack
 from pathlib import Path
 
-from execution import valid_tokens
+from codex_relay import strict_json
+from execution import successful_turn, valid_tokens
 from lab import COUNTER, Lab
 from provider import LabError, cli_home, find_codex, run_cli
 from visual import encode_png
@@ -54,28 +55,18 @@ def login(status, stdout, stderr):
         raise LabError("需要已有的 ChatGPT 登录。请核对 Codex CLI，本次不会使用 API key。")
 
 
-def _unique(pairs):
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError
-    return dict(pairs)
-
-
 def json_receipt(status, stdout, _stderr):
     """Accept a single tool-free turn. The caller validates the payload schema."""
     if status:
         raise LabError("Codex 未正常完成，请检查订阅、网络及 CLI 版本。不会自动重试。")
     try:
-        events = [
-            json.loads(line, object_pairs_hook=_unique) for line in stdout.rstrip("\n").split("\n")
-        ]
-        if events and events[0]["type"] == "thread.started":
-            events.pop(0)
+        events = successful_turn(stdout)
         if [e["type"] for e in events] != ["turn.started", "item.completed", "turn.completed"]:
             raise ValueError
         item = events[1]["item"]
         if item["type"] != "agent_message":
             raise ValueError
-        obj = json.loads(item["text"], object_pairs_hook=_unique)
+        obj = strict_json(item["text"])
         if not isinstance(obj, dict):
             raise TypeError
         return obj, valid_tokens(events[-1].get("usage"))

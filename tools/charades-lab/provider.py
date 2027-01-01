@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from execution import Execution, failed_item, parse_event, valid_tokens
+from execution import Execution, failed_item, successful_turn, valid_tokens
 
 
 class LoopbackServer(ThreadingHTTPServer):
@@ -439,27 +439,15 @@ def verify_turn(returncode, output):
     if returncode:
         raise LabError("Codex CLI 运行失败。请核对本机 CLI 版本及实验配置。")
     try:
-        events = [parse_event(line) for line in output.splitlines()]
-        types = [e["type"] for e in events]
-        if (
-            not events
-            or types[-1] != "turn.completed"
-            or types.count("turn.completed") != 1
-            or types.count("turn.started") != 1
-            or "turn.failed" in types
-            or "error" in types
-        ):
-            raise LabError("Codex 没有返回完整的成功回执。")
+        events = successful_turn(output)
         saw_command = False
-        for index, e in enumerate(events):
+        for e in events:
             if e["type"] != "item.completed":
                 continue
             item = e["item"]
             if failed_item(item):
                 raise LabError("CLI 返回了错误事件或子命令失败。")
             if item["type"] == "command_execution":
-                if index < types.index("turn.started"):
-                    raise LabError("子命令回执早于本轮开始。")
                 saw_command = True
         if not saw_command:
             raise LabError("CLI 报告结束，但没有执行命令。")
