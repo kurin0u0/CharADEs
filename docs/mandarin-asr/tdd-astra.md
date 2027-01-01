@@ -157,3 +157,16 @@ NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs
 [#99 配对实测与复跑](natural-results-astra.md)按 ID 与方向报告旧版失败、候选结果和补充对照。[隔离 Chrome](../../tools/charades-lab/natural_speech_check.cjs) 逐格换会话。[声学](../../tools/charades-lab/natural_speech_probe.py)和[理解](../../tools/charades-lab/natural_speech_bench.py)只跑已安装的本机模型与固定合成输入。CI 覆盖 mock 计分、分母、超时和退步检测。
 
 [计分复核](natural-results-astra.md#计分复核)要求按字段职责核对 Notes 与可见答复。V2 的目标、限制、追问和实际回答须一致，不能因追问单独正确而判整张卡通过。旧证据不足则标记无法确认，独立重新推理另计，不覆盖原始结果。
+
+## 第七轮 · 长句复听配对
+
+[#101 测试设计](tail-latency-astra.md)冻结独立筛查、同源配对、计时点、失败分母和退出条件。实施单按 [A16–A20](ac-astra.md#第七轮验收)先验证失败注入与计分，再实测。当前没有第七轮模型或浏览器结果。
+
+04 已完成[独立集材料盘点](tail-latency-astra.md#独立集预检与补充评分)，尚未放行。旧脚本只作历史诊断。先用替身验证三类误计，包括把无样本层算成零失败、把 384 次热测算成 384 个独立样本、把固定解码回放当成实测尾延迟。缺少真实 Qwen 调用、首尾任一侧判据或清退证据时，不得从旧分数推断相应项通过。
+
+| 测试层 | 现有入口与后续核对 |
+| --- | --- |
+| 计时与记账 | [声学 probe](../../tools/charades-lab/natural_speech_probe.py)、[计分回归](../../tools/charades-lab/test_natural_speech_probe.py) 用替身验证截止前后、同一时刻取消、前项占槽、晚归、退出未确认、分母缺项，以及失败从超时移到忙时不能得分 |
+| 覆盖与保护 | [分段回归](../../tools/charades-lab/test_acoustic_segments.py)、[HTTP](../../tools/charades-lab/test_spoken_followup.py) 与 [Chrome](../../tools/charades-lab/natural_speech_check.cjs) 逐组验证[边界和控制](tail-latency-astra.md#保护回归)。缺尾、异源、跨段数字和失效结果须有反例和正常对照 |
+| 分流与理解 | [配对工具](../../tools/charades-lab/natural_speech_bench.py)与[评分测试](../../tools/charades-lab/test_natural_speech_bench.py)复核实际选文、未送达、数量追问和字段矛盾。该工具的固定解码回放不能测实时尾延迟 |
+| 实机证据 | 后续按[同源配对](tail-latency-astra.md#同源配对)补齐真实节奏与单调时钟记录，提交命令、版本、运行顺序、原始分母、配对变化和未测项。只在隔离项目使用合成输入与本机模型，CI 的替身检查不代替本机实测 |
