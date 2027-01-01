@@ -63,10 +63,34 @@ class _Usage:
         return self.seen == 1 and self.error is None
 
 
+def _observe_item(pending, kind, body):
+    if not isinstance(body, dict) or not isinstance(body.get("type"), str) or not body["type"]:
+        raise ValueError("invalid item")
+    # A standalone completion is legal. Once started, an item needs a matching
+    # completion. At most one anonymous item can be outstanding at a time.
+    key = body.get("id")
+    if "id" in body and (not isinstance(key, str) or not key.strip()):
+        raise ValueError("invalid item id")
+    if kind == "item.started":
+        if key in pending:
+            raise ValueError("duplicate start")
+        pending[key] = body["type"]
+    elif kind == "item.updated" or key in pending:
+        if pending.get(key) != body["type"]:
+            raise ValueError("unmatched item")
+        if kind == "item.completed":
+            del pending[key]
+    if kind == "item.completed" and body["type"] == "agent_message":
+        if not consistent_status(body, completed=True):
+            raise ValueError("contradictory message status")
+    return kind == "item.completed" and body["type"] in ("command_execution", "agent_message")
+
+
 def _events(data):
     """One JSONL grammar. Only accounting can retain a repeated terminal."""
     started = item = ended = False
     ids = {}
+    pending = {}
     for index, line in enumerate(data.removesuffix(b"\n").split(b"\n")):
         event = parse_event(line.decode("utf-8"))
         kind = event["type"]
@@ -84,18 +108,12 @@ def _events(data):
             continue
         if not started and kind == "turn.started":
             started = True
-        elif started and item and kind == "turn.completed":
+        elif started and item and not pending and kind == "turn.completed":
             ended = True
         elif not started or ended or kind not in ("item.started", "item.updated", "item.completed"):
             raise ValueError("unexpected turn event")
         else:
-            body = event.get("item")
-            if not isinstance(body, dict) or not isinstance(body.get("type"), str) or not body["type"]:
-                raise ValueError("invalid item")
-            if kind == "item.completed":
-                if body["type"] == "agent_message" and not consistent_status(body, completed=True):
-                    raise ValueError("contradictory message status")
-                item |= body["type"] in ("command_execution", "agent_message")
+            item |= _observe_item(pending, kind, event.get("item"))
         yield event
 
 
