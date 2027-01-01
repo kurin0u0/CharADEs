@@ -104,6 +104,35 @@ class Scoring(unittest.TestCase):
                 screen.screen(Path(temp), "fixture", target)
             self.assertFalse((target / "selection.json").exists())
 
+    def test_whole_unit_and_raw_compatibility_marks(self):
+        for case in ("V5", "V6", "V8"):
+            original = self.s.TEXTS[case].replace("/", "")
+            for wrong in ("字节", "字幅", "字符组", "字元", "字码"):
+                with self.subTest(case=case, unit=wrong):
+                    checks = self.s.score(case, original.replace("字符", wrong))["checks"]
+                    self.assertFalse(checks["field0"] or checks["quantity"] or checks["quantity_ok"])
+            for unit in ("个字", "字", "字符", "个字符"):
+                actual = original.replace("个字符", unit).replace("，", "")
+                self.assertTrue(self.s.score(case, actual)["ok"])
+        for mark in ("﹪", "٪", "‱", "％", "%", "⁄", "﹢", "－", "﹣"):
+            with self.subTest(mark=mark):
+                original = self.s.TEXTS["F4"].replace("/", "")
+                score = self.s.score("F4", original.replace("周三", "周3"+mark))
+                self.assertFalse(score["ok"])
+                checks = score["checks"]
+                self.assertFalse(checks["quantity"] or checks["field0"] or checks["part0"] or checks["head"])
+                self.assertTrue(checks["part1"] and checks["field1"])
+
+    def test_routing_failures_stop_the_entire_screen(self):
+        text = self.s.TEXTS["F1"]
+        for failure in ("control_or_action", "unexpected_call", "unexpected_text", "incomplete", "missing"):
+            for path in ("Chat", "Notes"):
+                with self.subTest(path=path, failure=failure):
+                    outcomes = [("same", text)] * 2
+                    outcomes[int(path == "Notes")] = (failure, None)
+                    with patch.object(self.s, "route", side_effect=outcomes), self.assertRaises(ValueError):
+                        self.s.row("F1-T-190", text, text, "ok", 100)
+
     def test_id_gate_and_ties(self):
         def sample(key):
             case = key[:2]
@@ -120,6 +149,10 @@ class Scoring(unittest.TestCase):
                     row["wait_ms"] = {4: 1000, 2: 960, 3: 940, 6: 980}[t]
                 runs[r, t] = dict(rows=rows, cpu_s=100, rss_bytes=100000)
         self.assertEqual(self.s.choose(runs)["winner"], 2)
+        unsafe = copy.deepcopy(runs)
+        unsafe[1, 3]["rows"][0]["paths"]["Notes"] = {"choice":"control_or_action", "outcome":"lost"}
+        with self.assertRaises(ValueError):
+            self.s.choose(unsafe)
         for key, value in (("cpu_s", 105.0001), ("rss_bytes", 100000 + 16 * 2**20 + 1)):
             failed = copy.deepcopy(runs)
             failed[1, 2][key] = value
@@ -233,6 +266,62 @@ class Observation(unittest.TestCase):
                     self.assertIsNone(listener.read(b"12", "标题", threading.Event(), long=True))
                 info = listener.finish()
                 self.assertEqual(info["status"], expected)
+                self.assertTrue(info["drained"])
+
+    def test_slot_release_before_first_decode_is_not_worker_exit(self):
+        cancel, released, leave = threading.Event(), threading.Event(), threading.Event()
+        decoder = Mock()
+        listener = self.m.Observed(decoder)
+        start = threading.Thread.start
+        def hold(thread):
+            run = thread.run
+            def pause():
+                cancel.set()
+                run()
+                released.set()
+                leave.wait(3)
+            thread.run = pause
+            start(thread)
+        try:
+            with patch.object(threading.Thread, "start", hold):
+                self.assertIsNone(listener.read(b"12", "标题", cancel, long=True))
+            self.assertTrue(released.wait(1))
+            decoder.assert_not_called()
+            info = listener.finish(limit=.01)
+            self.assertFalse(info["drained"])
+            self.assertEqual(info["status"], "cancelled")
+            self.assertTrue(info["released"])
+            self.assertFalse(info["worker_exited"])
+        finally:
+            leave.set()
+        info = listener.finish(limit=1)
+        self.assertTrue(info["drained"] and info["worker_exited"])
+        self.assertGreaterEqual(info["drain_end_ms"], info["drain_start_ms"])
+
+    def test_later_cancellation_preserves_first_failure_and_blocks_consumption(self):
+        start = threading.Thread.start
+        for when, value, stop, expected in [
+                (2.001, "标题", 2.011, "timeout"), (.5, TimeoutError(), .6, "error"),
+                (.5, "", .6, "rejected"), (.5, "标题", .6, "cancelled"),
+                (1.999, "标题", 2.011, "timeout")]:
+            with self.subTest(when=when, expected=expected):
+                now, cancel = [0], threading.Event()
+                def decode(_):
+                    now[0] = when
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+                def stall(thread):
+                    start(thread)
+                    thread.join(timeout=1)
+                    now[0] = stop
+                    cancel.set()
+                listener = self.m.Observed(decode, clock=lambda: now[0])
+                with patch.object(threading.Thread, "start", stall):
+                    self.assertIsNone(listener.read(b"12", "标题", cancel, long=True))
+                info = listener.finish()
+                self.assertEqual(info["status"], expected)
+                self.assertEqual(info.get("cancel_ms"), stop * 1000)
                 self.assertTrue(info["drained"])
 
     def test_rejection_early_exception_and_cross_segment_controls(self):
