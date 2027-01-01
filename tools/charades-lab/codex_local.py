@@ -152,10 +152,8 @@ class LocalCall:
                 elif tag == "frame" and self.request:
                     raw = "[DONE]" if value == "[DONE]" else json.dumps(value)
                     self.request.feed(b"data: " + raw.encode() + b"\n\n")
-                    if self.request.error == "invalid_stream":
-                        return
-                    if (isinstance(value, dict) and value["type"] == "response.output_text.delta"
-                            and not self.delta.is_set()):
+                    if (not self.request.error and not self.delta.is_set()
+                            and isinstance(value, dict) and value["type"] == "response.output_text.delta"):
                         self.delta_ns = time.monotonic_ns()
                         self.delta.set()
                 elif tag == "end" and self.request:

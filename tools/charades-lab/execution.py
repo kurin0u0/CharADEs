@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from codex_relay import check_status, observation, strict_json
+from codex_relay import consistent_status, observation, strict_json
 
 KEYS = ("input_tokens", "output_tokens")
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -32,6 +32,7 @@ def failed_item(item):
         return item.get("severity") != "warning"
     if item["type"] == "command_execution":
         return (item.get("status") != "completed"
+                or not consistent_status(item, completed=True)
                 or type(item.get("exit_code")) is not int or item["exit_code"] != 0)
     return False
 
@@ -70,8 +71,8 @@ def _events(data):
         event = parse_event(line.decode("utf-8"))
         kind = event["type"]
         turn = event.get("turn", {})
-        check_status(event, completed=kind == "turn.completed")
-        check_status(turn, completed=kind == "turn.completed")
+        if not all(consistent_status(obj, completed=kind == "turn.completed") for obj in (event, turn)):
+            raise ValueError("contradictory turn status")
         for obj, key, scope in ((event, "thread_id", "thread"), (turn, "thread_id", "thread"),
                                 (event, "turn_id", "turn"), (turn, "id", "turn")):
             if key in obj:
@@ -92,8 +93,8 @@ def _events(data):
             if not isinstance(body, dict) or not isinstance(body.get("type"), str) or not body["type"]:
                 raise ValueError("invalid item")
             if kind == "item.completed":
-                if body["type"] == "agent_message":
-                    check_status(body, completed=True)
+                if body["type"] == "agent_message" and not consistent_status(body, completed=True):
+                    raise ValueError("contradictory message status")
                 item |= body["type"] in ("command_execution", "agent_message")
         yield event
 
@@ -169,7 +170,7 @@ class _Request(_Usage):
             return
         if self.done:
             raise ValueError
-        if data == "[DONE]" and self.seen:
+        if data == "[DONE]" and self.seen and not kinds:
             self.done = True
             return
         event = observation(data.encode("utf-8"))
@@ -196,7 +197,7 @@ class _Request(_Usage):
             if self.owner.sealed or self.ended_ns is not None:
                 return
             self.ended_ns = self.owner.clock()
-            if not complete or self.buffer:
+            if (not complete or self.buffer) and self.error != "invalid_stream":
                 self.error = "truncated_request"
             self.buffer.clear()
             self.rid = None

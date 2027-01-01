@@ -44,14 +44,13 @@ def strict_json(raw):
     return json.loads(raw, object_pairs_hook=_unique, parse_constant=_finite, parse_float=_finite)
 
 
-def check_status(obj, *, completed):
+def consistent_status(obj, *, completed):
     """Optional fields may be absent, but cannot contradict a successful event."""
-    if (not isinstance(obj, dict) or obj.get("error") is not None
-            or obj.get("incomplete_details") is not None
-            or (obj.get("incomplete") is not None and obj["incomplete"] is not False)
-            or obj.get("status") in ("failed", "cancelled", "canceled", "incomplete", "error")
-            or (completed and obj.get("status", "completed") != "completed")):
-        raise ValueError("contradictory event status")
+    return (isinstance(obj, dict) and obj.get("error") is None
+            and obj.get("incomplete_details") is None
+            and (obj.get("incomplete") is None or obj["incomplete"] is False)
+            and obj.get("status") not in ("failed", "cancelled", "canceled", "incomplete", "error")
+            and (not completed or obj.get("status", "completed") == "completed"))
 
 
 def model_request(request):
@@ -83,8 +82,8 @@ def observation(raw):
         raise ValueError
     completed = kind == "response.completed"
     response = event.get("response", {})
-    check_status(event, completed=completed)
-    check_status(response, completed=completed)
+    if not all(consistent_status(obj, completed=completed) for obj in (event, response)):
+        raise ValueError("contradictory response status")
     result = {"type": kind}
     # Never confuse an item's ID or an SSE event ID with the response's ID.
     if (completed or kind == "response.created") and "id" not in response:
@@ -161,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                 data.append(line[5:].strip())
             if line.startswith(b"event:"):
                 events.append(line[6:].strip().decode())
-            if not line.strip() and (data or events):
+            if line in (b"\n", b"\r\n") and (data or events):
                 meta = observation(b"\n".join(data))
                 if events and (not isinstance(meta, dict) or events != [meta["type"]]):
                     raise ValueError
