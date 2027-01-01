@@ -8,6 +8,25 @@ from unittest.mock import Mock, patch
 import acoustic
 
 
+def measured(item):
+    """One single-segment synthetic request with absolute times relative to dispatch."""
+    wait, status = item["wait_ms"], item["status"]
+    late = status == "timeout"
+    release = wait + 20 if late else wait - 2
+    end = max(release, wait) + .3
+    failure = status if status in ("error", "rejected") else None
+    trace = dict(status=status, wait_ms=wait, acquire_ms=.1, start_ms=.2, check_ms=wait-1,
+                 budget_ms=2000, release_ms=release, released=True, occupancy_ms=release-.1,
+                 worker_exited=True, drained=True, drain_start_ms=wait+.1, drain_end_ms=end,
+                 drain_ms=end-wait-.1, cancel_ms=None, late=late, spans=[[160000, 1, release-1]],
+                 failure=failure, failure_ms=release-1 if failure else None)
+    if status == "busy":
+        trace.update(acquire_ms=None, start_ms=None, check_ms=None, budget_ms=0, release_ms=None,
+                     released=False, worker_exited=None, occupancy_ms=None, spans=[])
+    item.update(trace=trace, final_matches=True, final_samples=160000)
+    return item
+
+
 class Scoring(unittest.TestCase):
     def setUp(self):
         import tail_score
@@ -153,8 +172,7 @@ class Scoring(unittest.TestCase):
                             if key == "F4-E-245":
                                 first, second = "天气不好", b if t == 2 else a
                             item = self.s.row(key, first, second, "ok", wait)
-                            item["trace"] = dict(wait_ms=wait, drained=True, status="ok")
-                            rows.append(item)
+                            rows.append(measured(item))
                         runs[r, t] = dict(rows=rows if r == 1 else rows[::-1], cpu_s=1, rss_bytes=10)
                 result = self.s.choose(runs)
                 self.assertIsNone(result["winner"])
@@ -171,6 +189,49 @@ class Scoring(unittest.TestCase):
                     with patch.object(self.s, "route", side_effect=outcomes), self.assertRaises(ValueError):
                         self.s.row("F1-T-190", text, text, "ok", 100)
 
+    def test_inconsistent_or_missing_evidence_stops_even_a_fast_winner(self):
+        runs = {}
+        for r in (1, 2):
+            for t in self.s.CONFIGS:
+                wait = 1570 if t == 2 else 1800
+                rows = []
+                for k in self.s.PLAN:
+                    text = self.s.TEXTS[k[:2]].replace("/", "")
+                    rows.append(measured(self.s.row(k, text, text, "ok", wait)))
+                runs[r,t] = dict(rows=rows if r == 1 else rows[::-1], cpu_s=1, rss_bytes=10)
+        self.assertEqual(self.s.choose(runs)["winner"], 2)
+        for change in (dict(release_ms=3000, late=True, occupancy_ms=2999.9),
+                       dict(worker_exited=None), dict(failure="error", failure_ms=500),
+                       dict(drain_end_ms=1570), dict(check_ms=.01), dict(late=True),
+                       dict(occupancy_ms=0), dict(spans=[]), dict(budget_ms=4000),
+                       dict(spans=[[159999, 1, 1567]]), dict(start_ms=float("nan"))):
+            with self.subTest(change=change):
+                altered = copy.deepcopy(runs)
+                altered[1, 2]["rows"][0]["trace"].update(change)
+                with self.assertRaises(ValueError):
+                    self.s.choose(altered)
+        for field in ("final_matches", "final_samples", *runs[1,2]["rows"][0]["trace"]):
+            with self.subTest(missing=field):
+                altered = copy.deepcopy(runs)
+                row = altered[1, 2]["rows"][0]
+                (row if field.startswith("final_") else row["trace"]).pop(field)
+                with self.assertRaises(ValueError):
+                    self.s.choose(altered)
+
+    def test_wait_budget_starts_at_slot_and_failures_keep_distinct_evidence(self):
+        key = "F1-T-190"
+        text = self.s.TEXTS["F1"]
+        timely = measured(self.s.row(key, text, text, "ok", 2002))
+        timely["trace"].update(acquire_ms=3, start_ms=3, check_ms=2002, occupancy_ms=1997,
+                               spans=[[160000, 4, 1999]])
+        self.s.verify_record(timely)
+        for status, wait in (("timeout", 2005), ("error", 20), ("busy", 5), ("rejected", 2001)):
+            item = measured(self.s.row(key, text, None, status, wait))
+            self.s.verify_record(item)
+            if status == "error":
+                item["trace"].update(worker_exited=None, spans=[], failure_ms=18, check_ms=.2)
+                self.s.verify_record(item)
+
     def test_id_gate_and_ties(self):
         def sample(key):
             case = key[:2]
@@ -185,7 +246,7 @@ class Scoring(unittest.TestCase):
                     rows.reverse()
                 for row in rows:
                     row["wait_ms"] = {4: 1000, 2: 960, 3: 940, 6: 980}[t]
-                    row["trace"] = dict(wait_ms=row["wait_ms"], drained=True, status="ok")
+                    measured(row)
                 runs[r, t] = dict(rows=rows, cpu_s=100, rss_bytes=100000)
         self.assertEqual(self.s.choose(runs)["winner"], 2)
         unsafe = copy.deepcopy(runs)
@@ -196,7 +257,9 @@ class Scoring(unittest.TestCase):
         for (r, t), run in mismatch.items():
             for item in run["rows"]:
                 item["wait_ms"] = 1700 if t == 2 else 1800
-                item["trace"] = dict(status="ok", drained=True, wait_ms=1790 if t == 2 else 1800)
+                measured(item)
+                if t == 2:
+                    item["trace"]["wait_ms"] = 1790
         with self.assertRaises(ValueError):
             self.s.choose(mismatch)
         for field in ({"check_ms": 1801}, {"worker_exited": False}, {"acquire_ms": .1, "released": False}):
@@ -211,8 +274,9 @@ class Scoring(unittest.TestCase):
             self.assertEqual(self.s.choose(failed)["winner"], 3)
         for status in ("busy", "error", "missing", "rejected", "timeout"):
             failed = copy.deepcopy(runs)
-            failed[1, 2]["rows"][0]["status"] = status
-            failed[1, 2]["rows"][0]["trace"]["status"] = status
+            first = self.s.TEXTS["F1"]
+            failed[1, 2]["rows"][0] = measured(self.s.row("F1-T-190", first, None, status,
+                                                           2004 if status == "timeout" else 960))
             self.assertEqual(self.s.choose(failed)["winner"], 3)
         for r in (1, 2):
             for t in (4, 2, 3, 6):
@@ -221,8 +285,7 @@ class Scoring(unittest.TestCase):
                 status = "timeout" if t == 4 else "rejected"
                 runs[r, t]["rows"][0] = self.s.row(k, self.s.TEXTS[k[:2]].replace("/", ""),
                                                    None, status, 2004 if t == 4 else 1500)
-                item = runs[r, t]["rows"][0]
-                item["trace"] = dict(wait_ms=item["wait_ms"], drained=True, status=status)
+                measured(runs[r, t]["rows"][0])
         self.assertIsNone(self.s.choose(runs)["winner"])
         runs[1, 4]["rows"].pop()
         with self.assertRaises(ValueError):
