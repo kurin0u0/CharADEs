@@ -247,6 +247,63 @@ class Scoring(unittest.TestCase):
                 item["trace"].update(worker_exited=None, spans=[], failure_ms=18, check_ms=.2)
                 self.s.verify_record(item)
 
+    def test_inconsistent_synchronous_dispatch_or_score_cannot_flip_selection(self):
+        runs = {}
+        for r in (1, 2):
+            for t in self.s.CONFIGS:
+                rows = []
+                for key in self.s.PLAN:
+                    text = self.s.TEXTS[key[:2]].replace("/", "")
+                    wait = 1570 if t == 2 else 1800
+                    if key == "F4-T-190":
+                        item = self.s.row(key, text, None, "error", 1500)
+                    elif key == "F1-T-190":
+                        changed = text + ("啊啊" if (r, t) == (1, 2) else "啊")
+                        item = self.s.row(key, changed, changed, "ok", wait)
+                    else:
+                        item = self.s.row(key, text, text, "ok", wait)
+                    rows.append(measured(item))
+                runs[r,t] = dict(rows=rows if r == 1 else rows[::-1], cpu_s=1, rss_bytes=10)
+        self.assertIsNone(self.s.choose(runs)["winner"])
+        damaged = copy.deepcopy(runs)
+        bad = next(x for x in damaged[1,2]["rows"] if x["id"] == "F4-T-190")
+        bad["second"] = bad["first"]
+        with self.subTest(case="failure with perfect score"), self.assertRaises(ValueError):
+            self.s.choose(damaged)
+        item = measured(self.s.row("F1-T-190", self.s.TEXTS["F1"], None, "timeout", 2005))
+        self.s.verify_record(item)  # Real worker drains later.
+        t = item["trace"]
+        t.update(worker_exited=None, spans=[], failure="error", check_ms=.2, failure_ms=2006,
+                 release_ms=2006, occupancy_ms=2005.9)
+        with self.subTest(case="synchronous release after return"), self.assertRaises(ValueError):
+            self.s.verify_record(item)
+        t.update(failure_ms=2004, release_ms=2004, occupancy_ms=2003.9, late=False)
+        self.s.verify_record(item)
+
+    def test_consistency_of_present_scores_paths_and_counts(self):
+        text = self.s.TEXTS["F1"]
+        for status in ("timeout", "error", "busy", "missing", "rejected", "ok"):
+            record = measured(self.s.row("F1-T-190", text, text if status == "ok" else None,
+                                         status, 2005 if status == "timeout" else 1000))
+            self.s.verify_record(record)
+            for change in (dict(chars=12), dict(errors=-1), dict(deletions=14), dict(errors=0.5),
+                           dict(ok=not record["second"]["ok"]), dict(checks={})):
+                with self.subTest(status=status, change=change), self.assertRaises(ValueError):
+                    altered = copy.deepcopy(record)
+                    altered["second"].update(change)
+                    self.s.verify_record(altered)
+            for path in ("Chat", "Notes"):
+                for choice, outcome in [("same" if status != "ok" else "fallback", "ok"),
+                                        (record["paths"][path]["choice"], "wrong"),
+                                        ("conflict", "repeat")]:
+                    with self.subTest(status=status, path=path, choice=choice), self.assertRaises(ValueError):
+                        altered = copy.deepcopy(record)
+                        altered["paths"][path] = dict(choice=choice, outcome=outcome)
+                        self.s.verify_record(altered)
+            with self.subTest(status=status, replace=True), self.assertRaises(ValueError):
+                record["second"] = self.s.score("F1", None if status == "ok" else text)
+                self.s.verify_record(record)
+
     def test_id_gate_and_ties(self):
         def sample(key):
             case = key[:2]
