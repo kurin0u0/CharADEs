@@ -3,6 +3,7 @@
 import math
 import re
 import unicodedata
+from functools import cache
 from itertools import product
 
 from acoustic_probe import align
@@ -117,6 +118,7 @@ def score(case, text):
     if not text:
         checks = dict.fromkeys(checks, False)
     return dict(checks=checks, ok=all(checks.values()) and clean(text) == clean(ref),
+                present=bool(text), heard_chars=len(norm(text)),
                 errors=errors, deletions=deleted, chars=len(norm(ref)))
 
 
@@ -133,6 +135,8 @@ def row(key, first, second, status, wait_ms):
         if choice not in ROUTES:
             raise ValueError("Unsafe or incomplete route")
         if value is not None:
+            if value != (second if choice == "second" else first):
+                raise ValueError("Route and delivered text disagree")
             outcome = "ok" if score(case, value)["ok"] else "wrong"
         elif choice == "conflict":
             outcome = "repeat"
@@ -143,7 +147,7 @@ def row(key, first, second, status, wait_ms):
         if outcome not in ROUTES[choice]:
             raise ValueError("Unexpected routed text")
         paths[name] = dict(choice=choice, outcome=outcome)
-    return dict(id=key, status=status, wait_ms=wait_ms, paths=paths,
+    return dict(id=key, status=status, wait_ms=wait_ms, paths=paths, same_text=first == second,
                 first=score(case, first), second=score(case, second))
 
 
@@ -186,8 +190,11 @@ def _trace(item, status):
         raise ValueError("Invalid failure event")
     if exited is not True:
         # Only caller-side dispatch failure can release without a worker.
-        if exited is not None or spans != [] or failure != "error" or failed != release:
+        if (exited is not None or spans != [] or failure != "error" or failed != release
+                or release > wait or check != start):
             raise ValueError("Missing worker exit")
+    elif failure is not None and not spans:
+        raise ValueError("No decode evidence for worker failure")
 
     lengths = item["segment_samples"]
     if t["budget_ms"] != min(45000, 2000 * len(lengths)):
@@ -214,11 +221,60 @@ def _trace(item, status):
             raise ValueError("Invalid decode interval")
         actual.append(n)
         previous = b
+    if spans and failure == "error" and not spans[-1][1] <= failed <= previous:
+        raise ValueError("Decoder error outside the last decode")
+    if spans and failure == "rejected" and failed < previous:
+        raise ValueError("Rejection before the last decode ended")
     if status == "missing":
         if actual == lengths:
             raise ValueError("Spurious missing segment")
     elif actual != lengths[:len(actual)] or (status == "ok" and actual != lengths):
         raise ValueError("Inconsistent segment coverage")
+
+
+@cache
+def _empty(case):
+    return score(case, None)
+
+
+def _check_score(result, empty):
+    """Only invariants derivable without retaining either reading."""
+    checks = result["checks"]
+    n, m = result["chars"], result["heard_chars"]
+    errors, deleted = result["errors"], result["deletions"]
+    if (not isinstance(checks, dict) or checks.keys() != empty["checks"].keys()
+            or any(type(v) is not bool for v in checks.values())
+            or type(result["present"]) is not bool or type(result["ok"]) is not bool
+            or any(type(x) is not int or x < 0 for x in (n, m, errors, deleted))
+            or n != empty["chars"] or deleted > n or errors > max(n, m)
+            # Insertions equal m - n + deletions. Remaining edits are substitutions.
+            or not 0 <= m - n + deleted <= errors - deleted
+            or (result["ok"] and (not all(checks.values()) or not m))
+            or (not result["present"] and result != empty)):
+        raise ValueError("Invalid reading or edit counts")
+
+
+def _check_delivery(item):
+    empty = _empty(PLAN[item["id"]][0])
+    first, second, same = item["first"], item["second"], item["same_text"]
+    for result in (first, second):
+        _check_score(result, empty)
+    if "caption" in item:
+        _check_score(item["caption"], empty)
+    ok = item["status"] == "ok"
+    if (not first["present"] or ok != second["present"] or (not ok and second != empty)
+            or type(same) is not bool or (same and first != second)):
+        raise ValueError("Missing or contradictory reading")
+    for path in ("Chat", "Notes"):
+        routed = item["paths"][path]
+        choice, outcome = routed["choice"], routed["outcome"]
+        if (outcome not in ROUTES.get(choice, ()) or (choice == "fallback") != (not ok)
+                or (choice == "same") != same):
+            raise ValueError("Unsafe or inconsistent route")
+        if outcome in ("ok", "wrong"):
+            selected = second if choice == "second" else first
+            if (outcome == "ok") != selected["ok"]:
+                raise ValueError("Outcome contradicts selected reading")
 
 
 def verify_record(item):
@@ -231,10 +287,7 @@ def verify_record(item):
                 or (len(lengths) > 1 and sum(lengths[-2:]) <= 192000)):
             raise ValueError("Unverified source or segment boundaries")
         _trace(item, item["status"])
-        for path in ("Chat", "Notes"):
-            routed = item["paths"][path]
-            if routed["outcome"] not in ROUTES.get(routed["choice"], ()):
-                raise ValueError("Unsafe or incomplete route")
+        _check_delivery(item)
     except (KeyError, TypeError, OverflowError) as error:
         raise ValueError("Incomplete trial evidence") from error
 
