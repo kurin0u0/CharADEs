@@ -121,6 +121,30 @@ class Observation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.m.vad(source, paced=False, feed=lambda b: None, expected=bytes(len(audio)))
 
+    def test_screen_uses_final_not_caption_or_unsafe_input(self):
+        from tail_screen import trial
+        from tail_score import TEXTS
+        import json
+
+        original = TEXTS["F1"]
+        source = b"\x00\x20" * 16000 + bytes(84000)
+        expected = source[:2 * 18560]
+        for result, status in [(original, "ok"), ("确认编码", "rejected"), (TimeoutError(), "error")]:
+            listener = self.m.Observed(Mock(side_effect=[result]))
+            record = trial("F1-T-190", source, expected, lambda: lambda _: "批准运行",
+                           lambda _: original, listener, paced=False)
+            self.assertEqual(record["status"], status)
+            self.assertTrue(record["trace"]["drained"])
+            for path in record["paths"].values():
+                self.assertEqual(path["choice"], "same" if status == "ok" else "fallback")
+            self.assertNotIn(original, json.dumps(record, ensure_ascii=False))
+        for mismatch in (expected[:-2], expected[2:], expected[:-2] + b"12"):
+            decode = Mock()
+            with self.assertRaises(ValueError):
+                trial("F1-T-190", source, mismatch, lambda: lambda _: "临时",
+                      decode, self.m.Observed(decode), paced=False)
+            decode.assert_not_called()
+
     def test_actual_deadline_not_request_time(self):
         for elapsed, expected in [(1.999, "ok"), (2, "timeout"), (2.001, "timeout")]:
             at = [0.0]
