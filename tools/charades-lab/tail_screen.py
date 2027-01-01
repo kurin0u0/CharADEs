@@ -182,7 +182,9 @@ def read_run(path, phase, threads):
 def freeze_environment(fingerprint):
     files = ["tail_screen.py", "tail_measure.py", "tail_inputs.py", "tail_score.py", "tail_vad.cjs",
              "dialogue_audio.js", "acoustic.py", "realtime.py", "natural_speech_bench.py",
-             "natural_speech_probe.py", "mandarin_probe.py", "acoustic_probe.py"]
+             "natural_speech_probe.py", "mandarin_probe.py", "acoustic_probe.py",
+             "speech_server.py", "streaming_asr.py", "spoken_quantity.py", "spoken_target.py",
+             "voice_approval.py", "setup_speech.py", "setup_captions.py", "setup_acoustic.py"]
     return dict(manifest=fingerprint, python=platform.python_version(), os=platform.mac_ver()[0],
                 onnx=version("sherpa-onnx"), numpy=version("numpy"),
                 node=subprocess.check_output(["node", "-v"], text=True).strip(),
@@ -208,6 +210,8 @@ def screen(root, fingerprint, results):
             if phase != "cold":
                 runs[int(phase[1]), t] = run
             print(phase, t, "complete", len(run["rows"]), flush=True)
+    if freeze_environment(fingerprint) != frozen:
+        raise ValueError("Environment changed")
     outcome = choose(runs)
     (results / "selection.json").write_text(json.dumps(outcome, indent=2, allow_nan=False))
     print("selected", outcome["winner"], flush=True)

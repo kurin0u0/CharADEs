@@ -25,10 +25,12 @@ PARTS = {
 PLAN = {f"{case}-{voice[0]}-{rate}": (case, voice, rate)
         for case, voice, rate in product(PARTS, VOICES, RATES)}
 CONFIGS = (4, 2, 3, 6)
-NUM = re.compile(r"[\d零〇一二两三四五六七八九十百千万]+")
+DIGIT = r"[0-9零〇一二两三四五六七八九十百千万]"
+NUM = re.compile(DIGIT + "+")
+NEGATION = re.compile("[不别別没沒无無未非甭莫勿毋禁否]")
 FIELDS = {
-    "F3": (r"第(?:一|1)杯", r"(?:七|7)分满"),
-    "F4": (r"周(?:三|3)", r"(?:十五|15)分钟"),
+    "F3": (r"第(?:一|1)杯", r"只倒(?:七|7)分满"),
+    "F4": (r"周(?:三|3)", r"开场前(?:十五|15)分钟"),
     "V5": (r"标题最多(?:十|10)个?(?:字符|字)",),
     "V6": (r"备注最多(?:十五|15)个?(?:字符|字)",),
     "V8": (r"备注最多(?:二十|20)个?(?:字符|字)",),
@@ -39,7 +41,8 @@ MARKS = r"[+＋%％‰/／−﹣－–—~～±负-]"
 
 
 def _field(pattern, compact):
-    return bool(re.search(rf"(?<!{MARKS})(?:{pattern})(?!{MARKS})", compact))
+    boundary = rf"(?:{MARKS}|\d|{DIGIT})"
+    return bool(re.search(rf"(?<!{boundary})(?:{pattern})(?!{boundary})", compact))
 
 
 def _canonical(text):
@@ -78,8 +81,9 @@ def score(case, text):
             checks[f"part{i}"] = start >= 0 and local_valid(part)
             if start >= 0:
                 cursor = start + len(clean(part))
+        checks["negation"] = NEGATION.findall(norm(text)) == NEGATION.findall(norm(ref))
         if case == "F2":
-            checks["negation"] = "不要经过施工的路段" in norm(text) and norm(text).count("不") == 1
+            checks["negation"] &= "不要经过施工的路段" in norm(text)
     else:
         clean = _clauses
         checks = {k: v for k, v in public_score(case, text).items() if v is not None}
