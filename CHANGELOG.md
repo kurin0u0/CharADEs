@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2027-01-01 · 预览指认与增量 Spec 契约 · Astra
+
+- 新增[本机预览反馈设计](docs/preview-delta/spec-astra.md)，约定独立同意、短提示指认、已应用 Spec 与累计 Diff 核对、最小字段变化、撤销及分层验收。未开放新入口，旧回看仍只读（#97，节点 preview-delta）
+
 ## 2027-01-01 · 中文长句复听配置筛查 · Astra
 
 - 新增[隔离筛查、失败回退与提前处理对照](docs/mandarin-asr/tail-results-astra.md)。三种候选均未通过，停止正式配对，保留原配置（#107，节点 mandarin-asr）
