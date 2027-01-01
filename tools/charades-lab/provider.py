@@ -1,9 +1,10 @@
-"""Scripted loopback Responses service for a disposable Codex CLI rehearsal."""
+"""Local CLI lifecycle and scripted loopback Responses fixture."""
 
 import contextlib
 import json
 import os
 import secrets
+import selectors
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
+
+from execution import Execution, failed_item, successful_turn, valid_tokens
 
 
 class LoopbackServer(ThreadingHTTPServer):
@@ -172,63 +175,197 @@ def signal_group(proc, sig):
     return True
 
 
-def stop_process(proc):
+def stop_process(proc, *, execution=None, name="cli", drain=None):
+    """Retire a process group. The owner records finish() after reaping and verification."""
+    if execution is not None and not execution.pending(name):
+        raise ExitUnconfirmed("本轮进程已结算，不再尝试清退。")
+    try:
+        _stop_group(proc, execution, name, drain)
+    except (ExitUnconfirmed, OSError) as exc:
+        # Losing visibility is final even if an outer finally sees a later exit.
+        if execution is not None:
+            execution.finish(name, confirmed=False)
+        if isinstance(exc, ExitUnconfirmed):
+            raise
+        raise ExitUnconfirmed("无法核对进程组，已禁止丢弃。") from exc
+
+
+def _stop_group(proc, execution, name, drain):
     for sig, timeout in ((signal.SIGTERM, 0.55), (signal.SIGKILL, 0.5)):
+        # On macOS even a zero signal can return EPERM for a zombie leader.
+        if proc.poll() is not None and not signal_group(proc, 0):
+            return
         deadline = time.monotonic() + timeout
-        signal_group(proc, sig)
+        if execution is not None:
+            execution.signal(name, forced=sig == signal.SIGKILL)
+        try:
+            signal_group(proc, sig)
+        except ExitUnconfirmed:
+            # Exit may have raced the signal. Only a fresh proof of both facts is safe.
+            if proc.poll() is not None and not signal_group(proc, 0):
+                return
+            raise
         while True:
-            # Reap the leader, then wait for the entire group, even if its pipes closed.
+            if drain is not None:
+                with contextlib.suppress(OSError):
+                    drain()
             if proc.poll() is not None and not signal_group(proc, 0):
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(0.01, remaining))
+    if execution is not None:
+        execution.finish(name, confirmed=False, timed_out=True)
     raise ExitUnconfirmed("无法确认进程组已退出，已禁止丢弃。")
 
 
-def run_cli(args, task, env, prompt, cancel, completed_tool, progress, *, validate=None, timeout=20):
-    if cancel.is_set():
-        raise Cancelled()
-    proc = subprocess.Popen(
-        args,
-        cwd=task,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        text=True,
-    )
-    try:
-        deadline = time.monotonic() + timeout
-        pending = prompt
-        while True:
-            if cancel.is_set():
-                raise Cancelled()
-            if time.monotonic() >= deadline:
-                raise LabError("CLI 超时，已停止本次实验，不会自动重派。")
-            if completed_tool.is_set() and progress is not None:
-                progress()
-                progress = None
+class _Pipes:
+    """Drain stderr even beyond the capture limit. Never resume stdin during retirement."""
+
+    def __init__(self, prompt, execution):
+        self.execution = execution
+        self.pending = memoryview(prompt.encode())
+        self.out, self.err = bytearray(), bytearray()
+        self.overflow = False
+        self.err_truncated = False
+        self.events = selectors.DefaultSelector()
+
+    def open(self, proc):
+        self.proc = proc
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            os.set_blocking(pipe.fileno(), False)
+            self.events.register(pipe, selectors.EVENT_READ)
+        os.set_blocking(self.proc.stdin.fileno(), False)
+        if self.pending:
+            self.events.register(self.proc.stdin, selectors.EVENT_WRITE)
+        else:
+            self.proc.stdin.close()
+
+    def close_input(self):
+        if not self.proc.stdin.closed:
+            with contextlib.suppress(KeyError):
+                self.events.unregister(self.proc.stdin)
+            self.proc.stdin.close()
+
+    def pump(self, wait=0):
+        # Each readiness cycle has a fixed budget, even with a noisy writer.
+        for key, mode in self.events.select(wait):
             try:
-                stdout, stderr = proc.communicate(pending, timeout=0.04)
-                if completed_tool.is_set() and progress is not None:
-                    progress()
-                if validate is not None:
-                    return validate(proc.returncode, stdout, stderr)
-                return verify_turn(proc.returncode, stdout)
-            except subprocess.TimeoutExpired:
-                pending = None
-    finally:
-        # Popen.__exit__ waits indefinitely, including after an unconfirmed stop.
+                if mode == selectors.EVENT_WRITE:
+                    write = self.execution.write if self.execution else os.write
+                    sent = write(key.fd, self.pending[:65536])
+                    if sent is None:
+                        raise Cancelled()
+                    self.pending = self.pending[sent:]
+                    if not self.pending:
+                        self.close_input()
+                else:
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        self.events.unregister(key.fileobj)
+                    elif key.fileobj is self.proc.stdout:
+                        if len(self.out) + len(data) > 4 * 1024 * 1024:
+                            self.overflow = True
+                        elif not self.overflow:
+                            self.out.extend(data)
+                    else:
+                        self.err_truncated |= len(data) + len(self.err) > 65536
+                        self.err.extend(data[:65536 - len(self.err)])
+            except BlockingIOError:
+                pass
+            except BrokenPipeError:
+                self.close_input()
+
+    def drain(self):
+        # A TERM handler may have flushed its final JSONL while its parent was exiting.
+        deadline = time.monotonic() + 0.15
+        while self.events.get_map() and time.monotonic() < deadline:
+            self.pump(0.005)
+
+
+def _role(args):
+    if args[1:] == ["login", "status"]:
+        return "login"
+    if len(args) == 3 and str(args[1]).endswith("/vite/runner.mjs") and args[2] == "check":
+        return "compile"
+    if len(args) == 2 and str(args[1]).endswith("/vite/stack_config.mjs"):
+        return "config"
+    return "cli"
+
+
+def run_cli(args, task, env, prompt, cancel, completed_tool, progress, *,
+            validate=None, timeout=20, role=None):
+    execution = cancel if isinstance(cancel, Execution) else None
+    if role is not None and role not in ("syntax_0", "syntax_1", "syntax_2", "syntax_3"):
+        raise LabError("未知的编译检查。")
+    name = role or _role(args)
+    pipes = _Pipes(prompt, execution)
+    with pipes.events:
+        if cancel.is_set() or (execution and not execution.begin(name)):
+            raise Cancelled()
         try:
-            if proc.poll() is None or signal_group(proc, 0):
-                stop_process(proc)
+            proc = subprocess.Popen(
+                args, cwd=task, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, start_new_session=True, bufsize=0,
+            )
+        except OSError:
+            if execution:
+                execution.not_started(name)
+            raise
+        except Exception:
+            if execution:
+                execution.finish(name, confirmed=False)
+            raise
+        natural = confirmed = False
+        try:
+            try:
+                pipes.open(proc)
+                deadline = time.monotonic() + timeout
+                while proc.poll() is None:
+                    if cancel.is_set():
+                        raise Cancelled()
+                    if time.monotonic() >= deadline:
+                        raise LabError("CLI 超时，已停止本次实验，不会自动重派。")
+                    if pipes.overflow:
+                        raise LabError("CLI 输出过长，未接受本轮结果。")
+                    if completed_tool.is_set() and progress is not None:
+                        progress()
+                        progress = None
+                    pipes.pump(0.02)
+                natural = proc.returncode == 0
+            finally:
+                pipes.close_input()
+                remaining = proc.poll() is None or signal_group(proc, 0)
+                if remaining:
+                    natural = False
+                    stop_process(proc, execution=execution, name=name, drain=pipes.pump)
+                pipes.drain()
+                if pipes.events.get_map():
+                    raise ExitUnconfirmed("进程退出后管道仍被占用，请保留现场。")
+                confirmed = True
         finally:
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 with contextlib.suppress(OSError):
                     pipe.close()
+            if execution:
+                execution.finish(name, confirmed=confirmed)
+                if name == "cli":
+                    execution.observe_cli(bytes(pipes.out), natural=(
+                        natural and confirmed and not pipes.overflow
+                    ))
+        if remaining:
+            raise LabError("CLI 退出后仍有子进程。")
+        if pipes.overflow or (name == "login" and pipes.err_truncated):
+            raise LabError("没有收到完整 CLI 输出。")
+        if cancel.is_set():
+            raise Cancelled()
+        if completed_tool.is_set() and progress is not None:
+            progress()
+        stdout = pipes.out.decode("utf-8")
+        if validate is not None:
+            return validate(proc.returncode, stdout, pipes.err.decode("utf-8", "replace"))
+        return verify_turn(proc.returncode, stdout)
 
 
 @contextlib.contextmanager
@@ -302,39 +439,18 @@ def verify_turn(returncode, output):
     if returncode:
         raise LabError("Codex CLI 运行失败。请核对本机 CLI 版本及实验配置。")
     try:
-        events = [json.loads(line) for line in output.splitlines()]
-        types = [e["type"] for e in events]
-        if (
-            not events
-            or types[-1] != "turn.completed"
-            or types.count("turn.completed") != 1
-            or types.count("turn.started") != 1
-            or "turn.failed" in types
-            or "error" in types
-        ):
-            raise LabError("Codex 没有返回完整的成功回执。")
-        commands = []
-        for index, e in enumerate(events):
+        events = successful_turn(output)
+        saw_command = False
+        for e in events:
             if e["type"] != "item.completed":
                 continue
             item = e["item"]
-            if item["type"] == "error" and item.get("severity") != "warning":
-                raise LabError("CLI 返回了错误事件。")
+            if failed_item(item):
+                raise LabError("CLI 返回了错误事件或子命令失败。")
             if item["type"] == "command_execution":
-                if index < types.index("turn.started"):
-                    raise LabError("子命令回执早于本轮开始。")
-                commands.append(item)
-        if not commands:
+                saw_command = True
+        if not saw_command:
             raise LabError("CLI 报告结束，但没有执行命令。")
-        if any(
-            c["status"] != "completed" or type(c["exit_code"]) is not int or c["exit_code"] != 0
-            for c in commands
-        ):
-            raise LabError("CLI 报告结束，但子命令失败。")
-        usage = events[-1].get("usage")
-        keys = ("input_tokens", "output_tokens")
-        if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0 for k in keys):
-            return {k: usage[k] for k in keys}
-        return None
-    except (ValueError, TypeError, KeyError) as exc:
+        return valid_tokens(events[-1].get("usage"))
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise LabError("无法验证 Codex 事件，停止本次实验。") from exc

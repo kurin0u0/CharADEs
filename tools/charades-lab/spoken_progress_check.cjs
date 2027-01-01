@@ -299,7 +299,7 @@ async function check(page,url) {
 
 // Run the real local VAD. Only the input clock, recognition and task
 // snapshots are controlled. Three loud windows start a candidate, not a turn.
-async function checkStopOnset(page, url) {
+async function checkStopOnset(page, url, phase) {
   page.setDefaultTimeout(8000);
   await require("./speech_fixture.cjs")({addInitScript: f =>
     page.addInitScript("(" + f + ")();(" + synthetic + ")(true);")});
@@ -308,7 +308,9 @@ async function checkStopOnset(page, url) {
   await page.route(url + "state", async route => {
     if (!state) {
       const initial = await (await route.fetch()).json();
-      state = {...initial, phase:"RUNNING_PREVIEW", iteration:2, actions:["stop"], milestone:"preview"};
+      state = {...initial, phase, iteration:phase === "EXECUTING" ? 0 : 2, actions:["stop"],
+        milestone:phase === "EXECUTING" ? "preparing" : "preview",
+        events:[{ms:1, message:"已批准，正在创建独立工作区。"}]};
     }
     return route.fulfill({json:state});
   });
@@ -322,7 +324,8 @@ async function checkStopOnset(page, url) {
   });
   await page.route(url + "action", route => {
     stops.push(route.request().postDataJSON());
-    state = {...state, phase:"STOPPING", revision:state.revision+1, actions:[]};
+    state = {...state, phase:"STOPPING", revision:state.revision+1, actions:[], milestone:"stopping",
+      events:[...state.events, {ms:2, message:"正在停止，等待确认进程退出。"}]};
     return route.fulfill({json:state});
   });
   await page.goto(url);
@@ -372,7 +375,9 @@ async function main() {
     const url = String(data).trim();
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
     browser = await chromium.launch({channel:"chrome",headless:true,args:["--mute-audio"]});
-    await checkStopOnset(await browser.newPage(),url);
+    for (const phase of ["RUNNING_PREVIEW", "EXECUTING"]) {
+      await checkStopOnset(await browser.newPage(),url,phase);
+    }
     await check(await browser.newPage(),url);
   } finally {
     server.kill("SIGINT");

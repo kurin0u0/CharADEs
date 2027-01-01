@@ -119,4 +119,98 @@ NODE_PATH="$PWD/vite/node_modules" node spoken_progress_check.cjs
 
 实施单须将 E1–E3、E5–E10 的可控断言接入 [CI](../../.github/workflows/ci.yml)。状态与恢复放入 [test_project](../../tools/charades-lab/test_project.py)、[test_project_iterations](../../tools/charades-lab/test_project_iterations.py)、[test_project_git](../../tools/charades-lab/test_project_git.py)，流与进程放入 [test_provider](../../tools/charades-lab/test_provider.py)、[test_spoken](../../tools/charades-lab/test_spoken.py)，HTTP 和页面复用 [test_project_http](../../tools/charades-lab/test_project_http.py)、[spoken_progress_check](../../tools/charades-lab/spoken_progress_check.cjs) 与 [vite_flow_check](../../tools/charades-lab/vite_flow_check.cjs)。当前 CI 显式列模块，须纳入新增套件及 `test_provider.ReceiptTests`、`test_provider.ProcessTests` 并核对实际运行数。`LoopbackTests` 依赖真实 CLI，跳过不能计入覆盖。E12 复用上文 T1–T9。
 
-CI 无设备、无模型、无账号。E4 在有真实 CLI 的隔离机用 [test_lab](../../tools/charades-lab/test_lab.py) 同类装置，CI 只跑受控替身。E11 仅显式本机执行。实施单补复跑命令、同口径基线、逐层结果与未测项。[交付安排](../05-delivery/codex-stop-accounting-astra.md)规定独立复验。本契约未运行这些实验。
+CI 无设备、无模型、无账号。E4 在有真实 CLI 的隔离机用 [test_lab](../../tools/charades-lab/test_lab.py) 同类装置，CI 只跑受控替身。E11 仅显式本机执行。[交付安排](../05-delivery/codex-stop-accounting-astra.md)规定独立复验。
+
+## 实施记录
+
+2026-12-31 · [#103](https://github.com/kurin0u0/CharADEs/issues/103) · 基线 `79c335a`。本节记录作者本机取证。04 的独立样本、远端 CI 和 Owner 体验另计。
+
+### 受控回归
+
+[01 的 Chrome 注入](https://github.com/kurin0u0/CharADEs/issues/103#issuecomment-8251481404)和 [04 的旧版基线](https://github.com/kurin0u0/CharADEs/issues/103#issuecomment-8251562890)独立保留。作者在原路径复现无效编辑丢失已证计量、超安全整数被采信、启动结果不明仍交付、异常退锁后受理旧 Stop、旧 Spec 和累计 Diff 漂移仍可操作。首版 Chrome 用例在旧逻辑仅 16/45 符合，修复后 45/45，扩充后 50/50。各次重复样本不累计。
+
+| 层 | 断言和运行位置 | 作者结果 |
+| --- | --- | --- |
+| E1–E3、E5、E8 | [test_project_stop](../../tools/charades-lab/test_project_stop.py) 通过真实 `ProjectLab.action` 控制批准、创建、发布、退锁、停止及恢复 | 重复或旧操作拒绝。未确认启动和丢失 Vite 句柄冻结。旧服务单独丢失仅可丢弃。漂移在展示动作前和实际操作时均复核 |
+| E6、E7 | [test_execution](../../tools/charades-lab/test_execution.py)、[test_provider](../../tools/charades-lab/test_provider.py)、[test_codex_acceptance](../../tools/charades-lab/test_codex_acceptance.py) | 覆盖 TERM 后末帧、堵塞管道、同一终帧重复与冲突、独立请求等值、整组存活和缺证。模拟 2 秒与多 1 ns 两侧。另保留真实活进程并抑制两次信号，等待 550 + 500 ms 到期后 `FAILED` 无动作，另行清退后仍冻结 |
+| E9 | [execution_stop_check](../../tools/charades-lab/execution_stop_check.cjs)，真实页面和模拟响应 | 包括 branch 变化、events 或 usage 消失、首轮多出 resume、候选另行拒绝、重启、读取失败再读 R、健康恢复与丢弃。只有一次 Stop 写操作 |
+| E10 | [test_codex_acceptance](../../tools/charades-lab/test_codex_acceptance.py)、[test_codex_tool_check](../../tools/charades-lab/test_codex_tool_check.py) | 错轮、同身份错误阶段、丢失本机绑定、模型缺失、陌生连接、重定向、截断和不支持的流均拒绝。CI 只测构造、替身和无害子进程 |
+| E12 | 原项目、语音、Vite、联调及回退回归 | 原 153 项 Python 通过。Chrome `project_check`、`spoken_progress_check`、`realtime_check`、`vite_flow_check --joint` 通过，含地址、方向、一次性回退与旧语音起声 |
+
+在 `tools/charades-lab` 运行以下新增和定向组。首版 Python 69/69，Chrome 50/50。[CI](../../.github/workflows/ci.yml) 显式运行同组，保留原 S1–S6 和 T1–T9。没有执行需真实 CLI 的 `LoopbackTests`。
+
+```sh
+python3 -B -m unittest -v test_provider.ReceiptTests test_provider.ProcessTests test_execution test_project_stop test_codex_acceptance test_codex_tool_check
+NODE_PATH="$PWD/vite/node_modules" node execution_stop_check.cjs
+python3 -B test_project_stop.py ProcessTests
+```
+
+E3 依次为无帧、已 flush、已 flush 且忽略 TERM。Stop 发出至读到终态的旧版重跑为 38.730、37.784、590.099 ms。修复后 18.056、15.699、589.117 ms，前两次正常终止，第三次强杀。三次进程组均消失，只有 `discard`，合计均为 `null`。后两次各保留 CLI 部分观测 19/7，正常退出对照合计 19/7。单次对照不用于推算性能提升。
+
+### E4 真实 CLI 配 fixture
+
+使用[工具对照](../../tools/charades-lab/codex_tool_check.py)，无真实模型。工具和后代须各自持有一个预建文件的共享读锁，观察方分别查询持锁进程及退出。首次试跑首请求命中，CLI / 全部清退 14.638 / 20.581 ms。工具调用未命中，后续请求场景未启动。
+
+`ab28721` 将第二请求独立出来。用未提供的合成函数触发 CLI 反馈，不运行工具，不用第二请求证明工具启动。三个计划位置均尝试。首请求与第二请求在途各命中 1/1，CLI / 全部清退分别为 17.011 / 21.444、15.421 / 21.949 ms，无强杀或超时。首请求无用量，第二组仅第一请求有 fixture 的 10/5，合计均为 `null`。
+
+工具执行 0/1。`exec_command` 在 macOS 受限环境报告 `EPERM`，独立无害对照也观察到嵌套 `sandbox-exec` 无法应用。未取得两把锁，不能证明工具启动或优雅清退，脚本退出码为 1。没有放宽 sandbox。Python 直接启动的读锁对照通过，不能代替真实 CLI 的工具组。
+
+[CR](https://github.com/kurin0u0/CharADEs/pull/104#issuecomment-8252420933) 后补 3 个反例，旧版两项失败、一项权限异常。`07b391037413dc0d91d5a8ad04aa25d74bad8703` 将退出未证固定在首次裁决，先封存再释放。复跑首请求和第二请求各 1/1，CLI / 全部清退 18.114 / 21.433、12.974 / 22.717 ms，计量与上次一致。工具 0/1，仍为 `EPERM`，脚本退出码 1。
+
+该版定向组与 E11 同时运行时 71/72，有一次受控丢弃 6189.639 ms，超出 3 秒目标。只保留了结果末尾，无法区分首轮和旧版案例，原因未定。单独复跑定向组 72/72，旧版丢弃 395.422 ms，首轮 347.060 ms。两次结果分开保留。Chrome E9 复跑 50/50。
+
+[第二轮 CR](https://github.com/kurin0u0/CharADEs/pull/104#issuecomment-8253047600) 补测首次预览清退失去权限、超时和丢失句柄，旧逻辑有两条路径尝试清退两次。另测 TERM 前、发送时和等待期间失去进程组权限，及本机模型和转发器的同类故障。`371eecf8ff1587ffec300700c69a401a54caac1d` 立即固定未证状态，拒绝二次发信号或删除任务缓存。该版 E4 首请求和第二请求各 1/1，CLI / 全部清退为 13.553 / 20.062、12.978 / 20.962 ms，计量不变，工具组仍为 0/1，命令退出码 1。
+
+修复后串行复测，定向 Python 76/76，`test_vite_process` 和 `test_vite_flow` 18/18，Chrome E9 50/50。未移交的首个 Vite 服务遇退出未知时，重复关闭没有再发信号，现场与原退出记录均保留。
+
+`a92dcaefc0cc9d903976973ec93d647c20f49c9e` 在 E7 修复后重新执行 E4。首请求和第二请求各命中 1/1，CLI / 全部清退分别为 27.492 / 41.746、12.911 / 20.472 ms。第二组确认首请求 10/5，整轮未知。工具启动仍为 0/1，`permission_denied`，无父子进程锁证明，命令退出码 1。三组互不替代，未放宽隔离。
+
+### E7 回执与计量
+
+[独立复核](https://github.com/kurin0u0/CharADEs/pull/104#issuecomment-8270645321)后在 `cf82e4a` 上重现。仅把 `input_tokens` 从 19 改为裸 `NaN`，计量报 `invalid_turn`，合成任务却进入 `PREVIEW_ALIGN` 并调用一次 `Task.apply`。正常编辑与业务拒绝编辑两个对照通过。仅把同 ID 的 `response.completed` 标成 `failed`，CLI 和上游均为 10/5，仍给出合计。`294ad2d` 固定上述反例和相邻输入，9 个测试方法中 6 个含失败，共 55 次断言失败。`34a365d` 复测 9/9。
+
+`4da6ea2` 再现 SSE 空格行提前结束、`[DONE]` 掩盖错误事件、清退覆盖归属错误和命令结果矛盾，4 个方法共 6 次断言失败，`be12bd9` 复测 4/4。`dce1a46` 加测未闭合的 `command_execution`，编辑已拒绝却仍把两个请求计为完整 20/10。相同 ID 不同类型、相同类型不同 ID、重复起始及无起始更新也未正确拒绝。`a92dcae` 合并上述用例，去重后复测 15/15。完整定向回归 88/88，另跑 `test_spoken`、`test_project_model`、`test_visual_model` 32/32。
+
+用例覆盖外层与内层 JSON、缓存与合计字段内的非有限数、重复键、身份变化和错误状态。非法 CLI 帧不再触发 `apply`，合成任务文件不变，合计未知。内层编辑失败时保留独立可证的用量。正常纯答、合成工具配对、缺统计与显式零值分别对照。转发器至监督进程以内存管道验证，正文不出现在控制消息中。定向测试由现有 CI 选择器执行，工具配对样例不替代 E4 实机验证。
+
+### E11 真实 CLI 与本机模型
+
+按[本机命令](../../tools/charades-lab/README.md#编码停止的隔离验收)执行，`codex-cli 0.180.0-alpha.5.1`、`llama-b13792`、`Qwen3VL-2B-Instruct-Q4_K_M.gguf`，CPU，单 slot。每批先校验 runtime、权重和三个 profile，主进程和各自后代的六组无害对照均通过。协议排障独立于计划批次，曾遇隔离元数据读取失败、工具声明与 schema 同传导致 HTTP 400、组长尚未回收引起退出证明不足。修复后再执行计划。全程没有订阅请求或真实输入。
+
+A 为首版工作区试跑，未单独固化实现 SHA，仅作前置观测。B 对应 `eb84c461941af17cf39b248f7dc536c8207b7402`，加入并行清退、写调用计数和时序。两批各计划并尝试正常 2、目标取消 3。各批正常编辑 2/2，在途命中 3/3，受理后优雅达标 3/3，未启动、未证在途、抢先完成、强杀、超标、退出未知均为 0。每行一次批准、一次真实请求、HTTP 200。正常行的 CLI 和请求各自完整且相等，只计一次。取消行两侧都缺末帧，0/1 请求可核用量，整轮未知。
+
+| 样本 | 阶段 / 冷启动 ms | 输入 / 输出 | CLI / 转发器 / 模型 / 全部清退 ms | 封存 ms | 操作及丢弃 ms |
+| --- | --- | --- | --- | --- | --- |
+| A1 建 V | 14913 / 11725 | 338 / 18 | — | — | 成功预览 |
+| A2 停第二轮 | 13633 / 10825 | 未知 | 35.978 / 36.778 / 121.505 / 121.505 | 302.644 | 恢复 V 后丢弃 316.724 |
+| A3 建 V | 15171 / 11819 | 336 / 18 | — | — | 成功预览 |
+| A4 停第二轮 | 14764 / 12222 | 未知 | 28.880 / 48.311 / 146.503 / 146.503 | 342.495 | 丢弃 489.510 |
+| A5 停首轮 | 15220 / 12259 | 未知 | 19.618 / 32.692 / 120.423 / 120.423 | 317.336 | 丢弃 449.703 |
+| B1 建 V | 12430 / 9514 | 340 / 18 | — | — | 成功预览 |
+| B2 停第二轮 | 13978 / 11614 | 未知 | 14.572 / 36.652 / 117.153 / 117.248 | 288.016 | 恢复 V 后丢弃 292.468 |
+| B3 建 V | 12581 / 9649 | 340 / 18 | — | — | 成功预览 |
+| B4 停第二轮 | 15328 / 12513 | 未知 | 13.474 / 27.904 / 130.065 / 130.272 | 362.050 | 丢弃 556.474 |
+| B5 停首轮 | 13761 / 10794 | 未知 | 20.150 / 29.219 / 115.746 / 115.915 | 292.442 | 丢弃 492.839 |
+| C1 建 V | 13288 / 9886 | 338 / 18 | — | — | 成功预览 |
+| C2 停第二轮 | 13272 / 10635 | 未知 | 26.897 / 23.795 / 84.633 / 84.741 | 254.797 | 恢复 V 后丢弃 285.149 |
+| C3 建 V | 11528 / 8741 | 336 / 18 | — | — | 成功预览 |
+| C4 停第二轮 | 12897 / 10672 | 未知 | 14.066 / 15.997 / 87.988 / 88.111 | 267.782 | 丢弃 444.100 |
+| C5 停首轮 | 12265 / 9890 | 未知 | 18.581 / 17.834 / 92.030 / 92.119 | 239.066 | 丢弃 403.069 |
+| D1 建 V | 13518 / 10775 | 336 / 18 | — | — | 成功预览 |
+| D2 停第二轮 | 12379 / 10398 | 未知 | 28.852 / 25.419 / 73.799 / 73.913 | 255.854 | 恢复 V 后丢弃 306.330 |
+| D3 建 V | 12373 / 9600 | 338 / 18 | — | — | 成功预览 |
+| D4 停第二轮 | 13398 / 11198 | 未知 | 27.914 / 23.789 / 97.372 / 97.529 | 286.427 | 丢弃 574.858 |
+| D5 停首轮 | 12628 / 10215 | 未知 | 15.316 / 23.372 / 108.622 / 108.748 | 276.182 | 丢弃 512.131 |
+| E1 建 V | 13844 / 11020 | 336 / 18 | — | — | 成功预览 |
+| E2 停第二轮 | 12966 / 10677 | 未知 | 19.134 / 14.608 / 90.301 / 90.422 | 273.049 | 恢复 V 后丢弃 298.103 |
+| E3 建 V | 13621 / 10464 | 336 / 18 | — | — | 成功预览 |
+| E4 停第二轮 | 12365 / 9935 | 未知 | 13.808 / 22.819 / 97.898 / 98.035 | 278.467 | 丢弃 451.617 |
+| E5 停首轮 | 13085 / 10504 | 未知 | 21.175 / 21.889 / 68.623 / 68.717 | 219.369 | 丢弃 423.634 |
+
+C 为 CR 后 `07b3910` 的固定批次，正常 2/2，目标取消计划和尝试均为 3，在途命中 3/3，优雅达标 3/3，无强杀、超标、退出未知或未命中。正常两行的 CLI 与上游用量相符，取消三行均缺两侧末帧。
+
+D 为第二轮 CR 后 `371eecf` 的固定批次，与受控回归串行。正常 2/2，目标取消计划和尝试均为 3，在途命中 3/3，优雅达标 3/3，无强杀、超标、退出未知或未命中。正常两行 CLI 与上游用量一致，取消三行没有可核实的末帧。
+
+E 批对应 E7 修复 `a92dcae`，正常 2/2，目标取消计划和尝试均为 3，在途命中 3/3，优雅达标 3/3，未命中、强杀、超标和退出未知均为 0。正常两次均核对 CLI 和上游 336/18。取消三次均无可核实的用量末帧。表中 E 批行号只表示本批次序。
+
+清退与封存相对锁内 t0。B 三次观察到终态为 288.152、362.238、292.603 ms，C 为 254.959、267.975、239.206 ms，D 为 256.024、286.598、276.325 ms，E 为 273.223、278.624、219.539 ms。以首个生成增量和受理前后同一 slot 活动证明在途。B 至 E 正常各 apply 一次，取消各零次，commit 为零。五批均复核旧版、累计 Diff、分支、工作树、文件及 index，终态后继续观察至少 2 秒，未发现迟到写入。E11 十五次显式丢弃后均恢复源仓库，单独的 3 秒判据均通过。无法推断取消实耗、订阅后端退出或 Owner 体验。

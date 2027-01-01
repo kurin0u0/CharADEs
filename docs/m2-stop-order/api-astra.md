@@ -36,7 +36,11 @@
 
 已有的 `repo/base/branch/worktree`、选区与存在时的 `voice_scope` 不得漂移。首轮 `_source` 可能在同一 R 从空绑定任务，只有可归属的同轮绑定才可沿用，不能在断线后直接认领陌生目录。健康旧预览的地址须保留，冻结或服务丢失允许清空。沿用 `dev_pending` 无动作等待和语音起声版本检查。证据矛盾、缺失、跨轮或服务重启无法关联时，仅允许重读，不补发写请求。页面不能从进度、耗时或用量反推出退出证明。
 
+[project.js](../../tools/charades-lab/project.js) 的 `matchesExecutionStop` 先按已知分支和工作树绑定，再逐项比较事件、用量前缀、终态动作和原预览。核对期间即使再次读到 R 也不恢复写操作。服务重启后无法证明原调用归属时保持未知。测试注入响应只用于检验客户端，服务器独立执行版本和工作树检查。
+
 ## 编码用量
+
+本机 `Execution.report()` 提供 `request_tokens`、`cli_tokens`、`requests_complete`、`tokens`、`reason` 和计时。订阅模式请求明细不可见，返回 `null`。取消前后已归属的用量可能只出现在单项观测中。整轮是否完整要到 `seal()` 时判断。该记录不经 `GET /state` 传输，不保存模型正文。
 
 [项目协议](../03-specs/api/project-voice-api-astra.md) 的 `usage` 保持每阶段一条。`stage=EXECUTING` 的 `elapsed_ms` 仍为阶段耗时。`tokens` 仅含完整可信的一对 `input_tokens`、`output_tokens`，否则为 `null`。下列细分供本机验收，均不新增线上字段、日志正文或存储格式。
 
@@ -46,3 +50,5 @@
 4. 取消中只读到末帧而 CLI 未正常完结、缺任一必需统计、流截断或两侧冲突，合计均为 `unknown`。分来源列出已核实的输入与输出、覆盖请求数、缺失或冲突原因。未知部分不补零，不把部分观测称为总量。封存后迟到帧和其他调用的帧不得补账。计量去重绝不放宽 [json_receipt](../../tools/charades-lab/spoken.py) 对成功结果的单轮、无工具及结构要求。
 
 **唯一终帧是完整合计的必要条件。** 同一 CLI 轮次出现第二个 `turn.completed`，或同一上游请求出现第二个 `response.completed`，即使数值完全相同、另一侧完整且退出码为 0，本轮 `usage.tokens` 均为 `null`。一致的重复只在分来源观测中保留一份，矛盾的来源项记未知。不同请求各有一个合法末帧且数值碰巧相等时，仍按不同请求计入。以上判据针对封存前已收到的帧。
+
+**完成证据必须自洽。** JSON 任意层的重复键、裸 `NaN`、`±Infinity` 和解析后非有限的浮点数都使该帧无效。CLI 已开始的 item 必须按同一 ID 和 type 结束。CLI 和 Responses 终帧若提供 `status`，须为 `completed`。`error` 与 `incomplete_details` 只允许缺省或 `null`，也不能声明 `incomplete=true`。同一轮次或请求的显式身份不能冲突。失败或矛盾的回执不能交付或计完整用量。合法回执若仅缺少安全整数用量，仍按原规则校验编辑。内层编辑 JSON 非法时拒绝编辑，外层独立核实的模型用量仍保留。

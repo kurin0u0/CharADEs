@@ -75,6 +75,8 @@ jobs:
           python -B -m unittest -v test_preview_recall test_acoustic_tail test_realtime_recall
           python -B -m unittest -v test_natural_speech_probe test_natural_speech_bench
           python -B -m unittest -v test_project test_project_flow test_project_model test_project_git test_project_http test_speech test_project_preview test_project_iterations
+          # Controlled processes and fixtures only. Never start a real CLI or model in CI.
+          python -B -m unittest -v test_provider.ReceiptTests test_provider.ProcessTests test_execution test_project_stop test_codex_acceptance test_codex_tool_check
           python -B -m unittest -v test_visual test_visual_model test_spoken test_dialogue_spec test_realtime test_realtime_local test_realtime_openai test_voice_session test_stream_asr test_local_spec test_clarify test_mandarin_context test_acoustic test_acoustic_segments test_spoken_quantity test_spoken_followup test_acoustic_probe test_setup_acoustic test_hands_free test_locator
 
       - name: Set up Node.js for the pinned preview runtime
@@ -101,6 +103,7 @@ jobs:
           python -B -m unittest -v test_recall_trial
           NODE_PATH="$PWD/vite/node_modules" node recall_trial_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node spoken_progress_check.cjs
+          NODE_PATH="$PWD/vite/node_modules" node execution_stop_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node stream_notes_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node ledger_check.cjs
           NODE_PATH="$PWD/vite/node_modules" node clarify_check.cjs

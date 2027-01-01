@@ -20,7 +20,7 @@
 
 ## 编码期间的 Stop
 
-[契约单 #96](https://github.com/kurin0u0/CharADEs/issues/96) 承接 [#94 清退记录](https://github.com/kurin0u0/CharADEs/issues/87#issuecomment-8247960100)。以下为待实施要求。用户刚批准编码，第一次生成还没结束，或正在修改一个可用的预览。用户要能停住本次编码、检查已产生的消耗和保留的工作树，再决定是否回到上一版或丢弃任务。
+[契约单 #96](https://github.com/kurin0u0/CharADEs/issues/96) 承接 [#94 清退记录](https://github.com/kurin0u0/CharADEs/issues/87#issuecomment-8247960100)。[实施单 #103](https://github.com/kurin0u0/CharADEs/issues/103) 覆盖首次生成和已有可用预览两种场景。用户能停住本次编码、核对已知用量和保留的工作树，再决定是否回到上一版或丢弃任务。只得到部分用量时，项目页面保持未知。分来源观测仅用于本机验收。
 
 - 从 `ProjectLab.action` 的 `approve` 进入 `EXECUTING` 开始，包含创建任务、调用 CLI、模型在途、解析结果、准备预览和交付结果。受理 Stop 后不得再交出可运行的候选、应用编辑或触发提交。完成先赢时原 Stop 失效。候选的 `run` 和 `undo` 仍按 ADR 0027 独立裁决。
 - [项目 Spec](../01-requirements/project-spec-opus.md) AC-4.2 要分别回答进程是否在 2 秒内优雅退出、实耗能否核实、现场能否恢复。AC-6.1 的 3 秒从另一次明确丢弃开始。对 AC-6.2 仅提供编码阶段耗时与 Token 证据，整链路、抽帧、其他模型和费用仍需单独验收。

@@ -39,6 +39,12 @@ flowchart TD
 
 ### 本机隔离
 
+[#103](https://github.com/kurin0u0/CharADEs/issues/103) 提供[独立命令](../../tools/charades-lab/README.md#编码停止的隔离验收)。[合成项目](../../tools/charades-lab/codex_acceptance.py)在构造 `ProjectLab` 时显式绑定 `LocalTrial`。网页没有选择器。批准前仅使用合成输入和草拟卡片，编码用原 `edit`、`json_receipt` 和 `Task.apply`。丢失绑定、阶段错误或重复消费均拒绝。默认项目保留订阅检查和原命令。
+
+[进程隔离](../../tools/charades-lab/codex_isolation.py)为三个角色各建私有目录。预检用同一 profile 验证进程和后代能读写本目录、不能读写邻目录的合成标记，并测试许可和禁止的本机端口及 Unix socket。CLI 仅访问一次性入口，模型仅监听指定 socket。转发器只能接收入站请求并连接该 socket，不转发 HTTP 凭证。每轮清退由 [LocalCall](../../tools/charades-lab/codex_local.py) 负责，模型和转发器分别退出，CLI 不必先退。
+
+[转发器](../../tools/charades-lab/codex_relay.py)只接受一个带本轮随机能力值的请求。`llama-b13792` 拒绝同时带工具与输出 schema 的请求，CLI 在关闭 shell 后仍声明 `message_user`。因此只接受无工具或这一项声明，去除 `tools`、`tool_choice` 和 `parallel_tool_calls`。保留模型输入、指令和 schema，原样传递 SSE 响应字节。流的核对信息另走私有管道，不保留生成内容。上游重定向、非 SSE、超时和意外工具均中止。
+
 显式选择验收入口后才允许启动。所有生成步骤均禁止使用默认订阅路径。CLI 使用空白 `HOME`、`CODEX_HOME`、`TMPDIR` 和最小环境，固定可执行文件、模型及唯一 custom provider（`wire_api=responses`、`requires_openai_auth=false`、`request_max_retries=0`、`stream_max_retries=0`）。用隔离配置或显式参数，验证实际生效，不能依赖被 `--ignore-user-config` 忽略的配置。禁止读取用户配置、凭证、历史、插件或项目指令，关闭联网搜索、MCP、子代理、更新、遥测及云端 fallback。保留只读 sandbox、`--json`、`--ephemeral` 和输出 schema。
 
 CLI 仅能连本次私有 loopback 入口，入口仅能转发到专属 Unix socket 上的离线 `llama-server` 和固定 Qwen 权重。入口只接受本轮绑定的 `POST /v1/responses`，拒绝外来请求、凭证、重定向及重放，不记录正文，不改写响应或补造用量。身份须由受限通道或一次性本机能力验证，不能只认源地址。模型无 IP 出口。用 OS 级隔离限制 CLI、后代及转发器的网络和文件访问，不改系统防火墙，不以清空代理代替隔离。

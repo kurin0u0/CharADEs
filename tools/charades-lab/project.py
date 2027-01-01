@@ -12,13 +12,14 @@ import time
 from dataclasses import dataclass
 
 from dialogue_spec import respond
+from execution import Execution
 from local_spec import DraftTurn, validate_notes
 from locator import Location, locate
 from project_git import validate_selection
 from project_model import _card, draft, edit, validate_spec
 from project_preview import render_preview
 from project_vite import Vite
-from provider import Cancelled, ExitUnconfirmed, LabError
+from provider import Cancelled, ExitUnconfirmed, LabError, run_cli
 
 DRAFTS = ("IDLE", "TRANSCRIBED", "AWAITING_APPROVAL")
 RUNNING = ("SPEC_DRAFTING", "EXECUTING", "RUNNING_PREVIEW")
@@ -37,6 +38,16 @@ class PreviewSnapshot:
         if isinstance(self.source, str):
             return self.source
         return {name: text for name, text in self.source.items() if current[name] != text}
+
+
+@dataclass
+class _Approval:
+    """Retain the approved input and prior publication until recovery is verified."""
+
+    version: tuple
+    task: tuple | None
+    runtime: object
+    address: str
 
 
 def candidate_view(entry, source, changes):
@@ -60,7 +71,7 @@ def candidate_view(entry, source, changes):
     }
 
 
-def syntax(file, text):
+def syntax(file, text, *, cancel=None, ordinal=0):
     """Parse only. Never import, run, or resolve dependencies in the project."""
     if file.endswith((".html", ".css")):
         return  # Render statically. No parser or browser can certify correctness.
@@ -78,7 +89,17 @@ def syntax(file, text):
         cmd = [node, "--check"]
         if not file.endswith(".js"):
             cmd.append("--input-type=" + ("module" if file.endswith(".mjs") else "commonjs"))
+    def checked(status, _stdout, _stderr):
+        if status:
+            raise LabError("语法检查失败，未应用修改。")
+
     try:
+        if isinstance(cancel, Execution):
+            # Each parser owns a separate process group, never a CLI usage receipt.
+            return run_cli(
+                cmd, "/", {"PATH": os.defpath}, text, cancel, threading.Event(), None,
+                validate=checked, timeout=5, role=f"syntax_{ordinal}",
+            )
         subprocess.run(
             cmd,
             input=text.encode(),
@@ -93,7 +114,8 @@ def syntax(file, text):
 
 
 class ProjectLab:
-    def __init__(self, project, *, visual=False, dialogue=False, realtime=""):
+    def __init__(self, project, *, visual=False, dialogue=False, realtime="", provider=None):
+        self.provider = provider
         self.project = project
         self.visual = visual
         self.lock = threading.RLock()
@@ -132,6 +154,7 @@ class ProjectLab:
         self.location = Location()
         self.generating = self.restoring = self.restored = False
         self._publishing = False
+        self._approval = None
         self.proposal = None
         self.snapshot = None
         self.iteration = 0
@@ -467,11 +490,44 @@ class ProjectLab:
             raise LabError("上次预览与任务不一致，请保留现场。")
         return source
 
+    def _version(self):
+        return (
+            self.project.root, self.project.base, self.scope, self.spec, self.iteration,
+            self.applied, self.diff, self.preview, self.snapshot,
+        )
+
+    def _task_identity(self):
+        if self.task:
+            return self.task, self.task.path, self.task.branch
+        return None
+
+    def _check_approval(self, *, files=False):
+        original = self._approval
+        if original is None:
+            return
+        if (self._version() != original.version or self._task_identity() != original.task
+                or (self.iteration and not self.lost and (
+                    self.runtime is not original.runtime
+                    or (self.runtime and self.runtime.running and self.runtime.url != original.address)
+                ))):
+            self.keep = True
+            raise LabError("批准范围或上次预览已改变，请保留现场。")
+        if files:
+            if self.iteration:
+                self._current()
+            elif self.task:
+                self.task.current()
+            else:
+                self.project.check()
+
     def _finish(self, kind):
         try:
+            # An action offered by an earlier snapshot is not proof of continued ownership.
+            self._check_approval(files=True)
             if kind == "resume":
                 self.restored = False
-                self._current()
+                if self._approval is None:
+                    self._current()
                 self.spec, self.previous = self.applied, None
                 self.transcript = self.error = ""
                 self.phase = "PREVIEW_ALIGN"
@@ -492,6 +548,7 @@ class ProjectLab:
                 self.applied = None
                 self.phase = "ROLLED_BACK"
                 self._emit("已丢弃本轮任务。")
+            self._approval = None
         except Exception:  # noqa: BLE001 - no recovery after an uncertain Git result
             self.keep = True
             self._retire_preview()
@@ -505,7 +562,14 @@ class ProjectLab:
         self.phase = stage
         self.started = time.monotonic()
         self.error = ""
-        self.cancel = threading.Event()
+        if stage == "EXECUTING":
+            self.cancel = Execution(local=self.provider is not None)
+            self._approval = _Approval(
+                copy.deepcopy(self._version()), self._task_identity(), self.runtime,
+                self.runtime.url if self.runtime else "",
+            )
+        else:
+            self.cancel = threading.Event()
         if stage == "SPEC_DRAFTING" and proposal is not None:
             self.cancel = DraftTurn(self.revision)
             self._emit("正在本机整理选中的口述，不发送源码。")
@@ -517,11 +581,28 @@ class ProjectLab:
             self._emit("已批准运行，正在核对候选与工作区。")
         else:
             self._emit("已批准，正在核对工作区。" if self.iteration else "已批准，正在创建独立工作区。")
+        if self.provider is not None and stage in ("SPEC_DRAFTING", "EXECUTING"):
+            self.cancel.lab_provider = self.provider
+            self.cancel.lab_stage = stage
+            self.cancel.lab_revision = self.revision + 1
+        self.worker = None
         try:
             self.worker = threading.Thread(target=self._run, args=(stage, proposal, image, undo))
             self.worker.start()
         except (RuntimeError, OSError):
+            # A start failure can be reported after the OS has created the thread.
+            # Revoke its admission while still holding the action lock.
+            ambiguous = self.worker is not None and self.worker.ident is not None
             self.worker = self.started = None
+            if stage == "EXECUTING":
+                self.cancel.seal()
+                self.keep = ambiguous
+                try:
+                    self._check_approval(files=True)
+                except Exception:  # noqa: BLE001 - failed verification cannot allow recovery
+                    self.keep = True
+                if self.keep:
+                    self._retire_preview()
             self.phase = proposal[1] if isinstance(self.cancel, DraftTurn) else "FAILED"
             self.error = "后台服务未能启动。"
 
@@ -553,7 +634,10 @@ class ProjectLab:
         task = self.project.task(self.scope if len(self.selected) == 1 else self.selected)
         with self.lock:
             self._checkpoint()
+            if self._approval is None:
+                raise LabError("编码批准已失效。")
             self.task = task
+            self._approval.task = self._task_identity()
         return task.start()
 
     def _prepare(self, source, changes):
@@ -571,16 +655,34 @@ class ProjectLab:
             )
             return ""
         if len(self.selected) == 1:
-            syntax(self.scope, changes)
+            syntax(self.scope, changes, cancel=self.cancel)
             sources = {self.scope: changes}
         else:
-            for name, text in changes.items():
+            for index, (name, text) in enumerate(changes.items()):
                 self._checkpoint()
-                syntax(name, text)
+                syntax(name, text, cancel=self.cancel, ordinal=index)
             sources = source | changes
         return render_preview(sources, self.style_nonce)
 
+    def _step(self, name, operation, *args):
+        # The same admission barrier covers slow Git setup and local preview preparation.
+        execution = self.cancel
+        if not execution.begin(name):
+            raise Cancelled()
+        confirmed = True
+        try:
+            return operation(*args)
+        except ExitUnconfirmed:
+            confirmed = False
+            raise
+        finally:
+            execution.finish(name, confirmed=confirmed)
+
     def _run(self, stage, proposal=None, image=None, undo=None):
+        # _launch owns this lock through Thread.start and revision publication.
+        with self.lock:
+            if threading.current_thread() is not self.worker:
+                return
         usage = None
         local = stage == "SPEC_DRAFTING" and proposal is not None
         try:
@@ -622,24 +724,30 @@ class ProjectLab:
                 self._checkpoint()
                 preview = self._prepare(source, changes)
             else:
-                source = self._source()
+                source = self._step("task", self._source)
                 with self.lock:
                     self._checkpoint()
+                    self._check_approval()
                     self.generating = True
                     self._emit("工作区已核对，正在生成修改。")
+                options = {"api_entry": self.api_entry} if self.api_entry else {}
+                changes, usage = edit(self.spec, source, self.cancel, **options)
+                if self.cancel.uncertain:
+                    raise ExitUnconfirmed("无法确认编码进程退出，请保留现场。")
+                self._checkpoint()
                 if self.api_entry:
-                    changes, usage = edit(self.spec, source, self.cancel, api_entry=self.api_entry)
                     view = candidate_view(self.api_entry, source, changes)
+                    self._check_approval(files=True)
                     with self.lock:
                         self._checkpoint()
+                        self._check_approval()
+                        self._publishing = True
                         self.proposal = (source, changes, view)
                         self.phase = "AWAITING_RUN"
                         self._emit("候选尚未写入或运行，请核对本轮差异和完整 API。")
                         self._complete(stage, usage)
                     return
-                changes, usage = edit(self.spec, source, self.cancel)
-                self._checkpoint()
-                preview = self._prepare(source, changes)
+                preview = self._step("prepare", self._prepare, source, changes)
             with self.lock:
                 # Publish the whole round or accept stop before the first write.
                 self._checkpoint()
@@ -669,7 +777,13 @@ class ProjectLab:
                 else:
                     # Keep ownership across exceptional unlock/relock. The old
                     # revision must not accept Stop after the final checkpoint.
-                    self._publishing = stage == "RUNNING_PREVIEW"
+                    if stage == "EXECUTING":
+                        self._check_approval()
+                        if self.cancel.uncertain and not (
+                            self.runtime and not self.iteration and self.cancel.can_publish
+                        ):
+                            raise ExitUnconfirmed("无法确认预览准备已退出，请保留现场。")
+                    self._publishing = True
                     # Save the complete selected source, not just the subset edited this turn.
                     previous = None
                     if self.realtime and self.iteration and undo is None:
@@ -716,11 +830,26 @@ class ProjectLab:
                 if self.task and not self.task.started:
                     # An invalid selection failed before creating anything on disk.
                     self.task = None
+                    if stage == "EXECUTING":
+                        self._approval.task = None
                 self.keep = (
                     self.keep
                     or isinstance(exc, ExitUnconfirmed)
                     or (self.task is not None and not self.task.can_discard)
                 )
+                # Retire an unpublished first server before proving the task is disposable.
+                retire_first = stage == "EXECUTING" and not self.iteration
+                if retire_first:
+                    self._retire_preview()
+                if stage == "EXECUTING":
+                    self.proposal = None
+                    self.keep = self.keep or self.cancel.uncertain
+                    if not self.keep:
+                        try:
+                            self._check_approval(files=True)
+                        except Exception:  # noqa: BLE001 - ownership must be proven before recovery
+                            self.keep = True
+                            exc = LabError("无法核对编码任务，请保留并检查任务目录。")
                 if stage == "RUNNING_PREVIEW" and self.iteration and not self.keep and not self._offline():
                     # Preparation and candidate retirement can both outlive
                     # our last ownership check. Verify V before offering any action.
@@ -731,7 +860,7 @@ class ProjectLab:
                         exc = LabError("无法核对上次预览，请保留并检查任务目录。")
                 if self._offline():
                     self._service_lost()
-                elif self.keep or not self.iteration:
+                elif not retire_first and (self.keep or not self.iteration):
                     self._retire_preview()
                 if self.lost:
                     self._complete(stage, usage)
@@ -787,6 +916,12 @@ class ProjectLab:
         )
         self._emit(self.error)
 
+    def _interrupt(self):
+        if isinstance(self.cancel, Execution):
+            self.cancel.cancel_without_stop()
+        else:
+            self.cancel.set()
+
     def _watch(self, runtime):
         # A stale monitor can never act on a replacement task. Reads of /state are passive.
         while not self.closing.wait(0.15):
@@ -795,7 +930,7 @@ class ProjectLab:
                     return
                 if runtime.running:
                     continue
-                self.cancel.set()
+                self._interrupt()
                 if self.phase in RUNNING or self.phase == "STOPPING":
                     return  # The worker rechecks service health before publication and on failure.
                 self._service_lost()
@@ -803,6 +938,12 @@ class ProjectLab:
                 return
 
     def _complete(self, stage, usage):
+        if stage == "EXECUTING":
+            if threading.current_thread() is not self.worker or self.cancel.sealed:
+                return
+            usage = self.cancel.seal(fallback=usage)
+            if self.phase in ("AWAITING_RUN", "PREVIEW_ALIGN"):
+                self._approval = None
         self._publishing = False
         self.elapsed = self._elapsed()
         self.started = None
@@ -814,7 +955,7 @@ class ProjectLab:
         with self.lock:
             self.proposal = None
             self.closing.set()
-            self.cancel.set()
+            self._interrupt()
             worker = self.worker
         if worker:
             worker.join()
@@ -822,4 +963,5 @@ class ProjectLab:
             self.monitor.join()
         with self.lock:
             self.snapshot = None
-            self._stop_preview()
+            if getattr(self.runtime, "exit_unconfirmed", False) is not True:
+                self._stop_preview()

@@ -11,6 +11,19 @@ DETAILS = ("goal", "behavior", "non_goals", "acceptance")
 FIELDS = (*DETAILS, "question")
 
 
+def _query(prompt, schema, cancel, **options):
+    # Only the private, per-launch binding can select the local acceptance path.
+    binding = getattr(cancel, "__dict__", {})
+    local = binding.get("lab_provider")
+    if local is None:
+        if binding.get("local") or "lab_stage" in binding:
+            raise LabError("本机验收缺少本轮调用，已停止。")
+        return query(prompt, schema, cancel, **options)
+    if options:
+        raise LabError("隔离验收只接受合成文本。")
+    return local.query(prompt, schema, cancel)
+
+
 def _object(**properties):
     return {
         "type": "object",
@@ -130,9 +143,9 @@ def draft(file, transcript, previous, cancel, *, feedback=None, image=None):
         + json.dumps(payload, ensure_ascii=False)
     )
     if image is None:
-        obj, usage = query(prompt, SPEC_SCHEMA, cancel)
+        obj, usage = _query(prompt, SPEC_SCHEMA, cancel)
     else:
-        obj, usage = query(prompt, SPEC_SCHEMA, cancel, image=image)
+        obj, usage = _query(prompt, SPEC_SCHEMA, cancel, image=image)
     if not isinstance(obj, dict) or set(obj) != set(FIELDS):
         raise LabError("模型返回的 Spec 字段不符。")
     spec = dict(obj, scope=file)
@@ -215,7 +228,7 @@ def edit(spec, source, cancel, *, api_entry=""):
         "No commands or explanations. If impossible, return an empty array.\n"
         + json.dumps({"spec": spec, "source": source}, ensure_ascii=False)
     )
-    obj, usage = query(prompt, CHANGES_SCHEMA if multi else EDIT_SCHEMA, cancel)
+    obj, usage = _query(prompt, CHANGES_SCHEMA if multi else EDIT_SCHEMA, cancel)
     if not multi:
         return _apply(source, obj), usage
     changes = obj.get("changes") if isinstance(obj, dict) and set(obj) == {"changes"} else None

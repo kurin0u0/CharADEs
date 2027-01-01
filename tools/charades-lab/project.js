@@ -44,6 +44,7 @@ let replacing = false, lastDiff = "";
 let receipt = null;
 let previewLaunch = null;
 let previewStop = null;
+let executionStop = null;
 const visual = setupVisual({
   onChange(message) {
     warning = message;
@@ -485,7 +486,7 @@ function renderVoiceControls() {
   if (!s) return;
   const allowed = id => s.actions.includes(id);
   const missingSide = s.api_entry && (!s.selected.includes(s.api_entry) || s.selected.length < 2);
-  realtime.sync(s, offline, busy || visual.active, performance.now() < unlock);
+  realtime.sync(s, offline, busy || !!executionStop || visual.active, performance.now() < unlock);
   if (s.recall_trial) {
     $("rtPanel").hidden = offline || !liveAddress(s);
     const mounted = mounts.get($("live"));
@@ -506,7 +507,7 @@ function renderVoiceControls() {
       (id !== "listen" || (!missingSide && !realtime.active)) && (id !== "run" || !$("candidate").hidden) && (id !== "reset" ||
       s.phase !== "IDLE" || !!s.previous);
     $(id).hidden = !show;
-    $(id).disabled = !show || busy || offline || replacing || dialogue.blocked() ||
+    $(id).disabled = !show || busy || !!executionStop || offline || replacing || dialogue.blocked() ||
       (id !== "stop" && realtime.blocked()) || realtime.hasNotes(id) ||
       (protectedActions.has(id) && performance.now() < unlock);
   }
@@ -546,13 +547,106 @@ function matchesPreviewStop(next, {origin, step}) {
   return phase === "FAILED" && delta === 1 && recoverable;
 }
 
-function accept(next) {
+// A task can first appear during _source at R. Pin that binding on the first
+// attributable read or the Stop POST itself, never from a later terminal GET.
+function matchesExecutionStop(next, origin, direct) {
+  const {actions, phase, iteration, events, usage, branch, worktree} = next;
+  const delta = next.revision - origin.revision;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const extendsList = (list, prior) => Array.isArray(list) && Array.isArray(prior) &&
+    list.length >= prior.length && prior.every((value, i) => same(value, list[i]));
+  if ((direct && phase !== "STOPPING") || !Number.isSafeInteger(next.revision) || !Number.isSafeInteger(iteration) ||
+      !Array.isArray(actions) || new Set(actions).size !== actions.length ||
+      actions.includes("discard") !== next.can_discard || next.commit ||
+      !["repo","base","selected","file","files","spec","previous","voice_scope","realtime","stream_notes",
+        "hands_free","vite","stack","api_entry"]
+        .every(key => same(next[key], origin[key])) ||
+      !extendsList(events, state.events) || !extendsList(usage, state.usage) ||
+      !Number.isSafeInteger(next.elapsed_ms) || next.elapsed_ms < state.elapsed_ms ||
+      typeof branch !== "string" || typeof worktree !== "string" || !!branch !== !!worktree) return false;
+  if (state.branch || state.worktree) {
+    if (branch !== state.branch || worktree !== state.worktree) return false;
+  } else if (branch && (origin.iteration || offline ||
+      !(delta === 0 && phase === "EXECUTING" || direct && delta === 1 && phase === "STOPPING"))) return false;
+
+  const has = (...allowed) => actions.length === allowed.length && allowed.every(a => actions.includes(a));
+  const sameVersion = iteration === origin.iteration && next.diff === origin.diff && next.preview === origin.preview;
+  const sameAddress = origin.dev_url ? liveAddress(next) === origin.dev_url : !next.dev_url;
+  const pending = next.dev_pending && origin.dev_url && !next.dev_url && !actions.length;
+  const progress = (...codes) => origin.milestone === undefined ? next.milestone === undefined : codes.includes(next.milestone);
+  const changes = events.slice(origin.events.length).map(e => e.message);
+  const accepting = "正在停止，等待确认进程退出。";
+  const stopIndex = changes.indexOf(accepting);
+  // Only preparation events can intervene before Stop or normal completion.
+  const before = phase === "EXECUTING" ? changes : changes.slice(0, stopIndex < 0 ? -1 : stopIndex);
+  const steps = ["工作区已核对，正在生成修改。"];
+  if (origin.vite && !origin.api_entry) {
+    if (origin.stack && !origin.iteration) steps.push("正在核对依赖并加载已批准的项目配置。");
+    steps.push("正在编译并核对 React 模块。");
+  }
+  const start = steps.indexOf(origin.events.at(-1)?.message) + 1;
+  if (before.some((message, i) => !branch || message !== steps[start+i])) return false;
+  if ((phase !== "AWAITING_RUN" && next.candidate) || (phase !== "FAILED" && next.error)) return false;
+  if (phase === "EXECUTING" || phase === "STOPPING") {
+    if (!sameVersion || !(next.dev_pending ? pending : sameAddress) || usage.length !== origin.usage.length) return false;
+    if (phase === "EXECUTING") return delta === 0 && stopIndex < 0 && progress("preparing","coding") &&
+      (has("stop") || !actions.length);
+    return delta === 1 && !actions.length && progress("stopping") && stopIndex >= 0 && stopIndex === changes.length-1;
+  }
+
+  // A separately rejected candidate can also be CANCELLED at R+2. Check
+  // the accepted Stop and this execution's completion, even if polling
+  // skipped STOPPING. No polling result proves OS-level process exit.
+  if (next.dev_pending || usage.length !== origin.usage.length+1 || usage.at(-1).stage !== "EXECUTING" ||
+      usage.at(-1).elapsed_ms !== next.elapsed_ms || !changes.length) return false;
+  if (delta === 1) {
+    if (state.phase === "STOPPING" || stopIndex !== -1) return false;
+  } else if (delta !== 2 || stopIndex < 0 || stopIndex !== changes.length-2) return false;
+  const last = changes.at(-1);
+  const text = value => typeof value === "string" && value.length > 0;
+  if (phase === "AWAITING_RUN") {
+    return delta === 1 && branch && origin.api_entry && sameVersion && sameAddress &&
+      progress("candidate") && has("run","reject") && text(next.candidate?.source) &&
+      text(next.candidate.diff) && typeof next.candidate.api_changed === "boolean" &&
+      last === "候选尚未写入或运行，请核对本轮差异和完整 API。";
+  }
+  if (phase === "PREVIEW_ALIGN") {
+    const permitted = ["listen","commit","discard"];
+    if (next.realtime && next.vite) {
+      permitted.push("note");
+      if (next.realtime === "local" && next.stream_notes) permitted.push("local_spec","clarify");
+      if (iteration > 1) permitted.push("undo");
+    }
+    return delta === 1 && branch && !origin.api_entry && iteration === origin.iteration+1 &&
+      text(next.diff) && next.diff !== origin.diff && progress("ready") &&
+      last === "第 " + iteration + " 版已准备好，请核对累计改动。" &&
+      (origin.vite ? !!liveAddress(next) && (!origin.iteration || sameAddress) : !next.dev_url) &&
+      actions.includes("listen") && actions.includes("commit") && actions.includes("discard") &&
+      actions.every(a => permitted.includes(a));
+  }
+  if (!sameVersion) return false;
+  if (phase === "FAILED") {
+    if (!progress("failed") || !next.error || last !== next.error) return false;
+    if (!next.dev_url && (!actions.length || (origin.dev_url && has("discard")))) return true;
+    if (delta !== 1) return false;
+  } else if (phase !== "CANCELLED" || delta !== 2 || !progress("cancelled") || last !== "任务已停止。") return false;
+  return sameAddress && (iteration ? has("resume","discard") : branch ? has("discard") : has("reset"));
+}
+
+function accept(next, directStop = false) {
   if ((state && next.revision < state.revision) ||
       (next.phase === "COMMITTED" && !validCommit(next)) ||
       (next.commit && next.phase !== "COMMITTED")) throw new Error("无法核对当前版本。");
   if (previewStop) {
     if (!matchesPreviewStop(next, previewStop)) throw new Conflict("停止结果待核对。任务、版本或预览不符，请点「重新连接」重读状态。");
     if (next.phase !== "STOPPING") previewStop = null;
+  }
+  if (executionStop) {
+    if (!matchesExecutionStop(next, executionStop, directStop)) {
+      throw new Conflict("停止结果待核对。任务、版本或执行记录不符，请点「重新连接」重读状态。");
+    }
+    if (next.phase !== "EXECUTING" && next.phase !== "STOPPING") executionStop = null;
+    warning = next.phase === "EXECUTING" ? "尚未确认停止，正在只读核对当前任务。" : "";
   }
   // Keep the launch through same-revision polls, including a lost launch receipt.
   if (previewLaunch && (next.phase !== "RUNNING_PREVIEW" || next.revision !== previewLaunch.revision ||
@@ -655,7 +749,7 @@ async function refresh(checkLive = false) {
     if (id !== reading) return;
     offline = true;
     releaseTake();
-    warning = previewStop && error instanceof Conflict ? error.message : "无法读取状态，请检查本机服务。";
+    warning = (previewStop || executionStop) && error instanceof Conflict ? error.message : "无法读取状态，请检查本机服务。";
     render();
   }
   if (id === reading) poll();
@@ -710,7 +804,7 @@ $("receiptCheck").onclick = async () => {
 
 async function write(action, extra = {}, voice = null) {
   if (state?.recall_trial) return false;
-  if (busy || offline || receipt || !state || (replacing && action !== "select")) return false;
+  if (busy || offline || receipt || executionStop || !state || (replacing && action !== "select")) return false;
   if (voice && (document.hidden || voice.revision !== state.revision || !state.hands_free)) return false;
   const permission = action === "visual" ? "draft" : action;
   if (action === "visual" && (!state.visual || document.hidden || extra.revision !== state.revision)) return false;
@@ -729,6 +823,7 @@ async function write(action, extra = {}, voice = null) {
   if (action === "stop" && state.phase === "RUNNING_PREVIEW" && state.iteration) {
     previewStop = {origin:state, step:previewLaunch?.step};
   }
+  if (action === "stop" && state.phase === "EXECUTING") executionStop = state;
   render();
   try {
     const revision = state.revision;
@@ -758,7 +853,7 @@ async function write(action, extra = {}, voice = null) {
       value = await request("/action", {method: "POST", body: JSON.stringify({action,revision,...extra}),
         headers: {"Content-Type": "application/json"}});
     }
-    accept(value);
+    accept(value, action === "stop");
     return true;
   } catch (error) {
     warning = error instanceof Conflict ? error.message : "未收到操作回执，已尝试重读状态。请核对后再操作。";
