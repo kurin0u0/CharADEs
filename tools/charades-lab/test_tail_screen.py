@@ -159,7 +159,9 @@ class Scoring(unittest.TestCase):
         original = self.s.TEXTS["F4"].replace("/", "")
         for a, b in [(original, original.replace("周三", "周3﹪")),
                      (original.replace("周三", "周三的").replace("十五", "十六"),
-                      original.replace("周三", "周3.5"))]:
+                      original.replace("周三", "周3.5")),
+                     (original.replace("下午", "上午").replace("十五", "十六"),
+                      original.replace("下午", "上午").replace("周三", "周二"))]:
             with self.subTest(candidate=b):
                 runs = {}
                 for r in (1, 2):
@@ -178,6 +180,16 @@ class Scoring(unittest.TestCase):
                 self.assertIsNone(result["winner"])
                 for r in (1, 2):
                     self.assertIn(f"R{r}:F4-E-245:field0", result["excluded"][2])
+
+    def test_fields_survive_unrelated_word_errors_without_accepting_bad_values(self):
+        for suffix in ("上午", "晚上", "有读书会", "，早上", "的下午"):
+            with self.subTest(suffix=suffix):
+                original = self.s.TEXTS["F4"].replace("/", "").replace("下午", suffix)
+                checks = self.s.score("F4", original)["checks"]
+                self.assertTrue(checks["field0"] and checks["quantity"] and checks["part1"])
+                self.assertFalse(checks["part0"])
+                for changed in ("周四", "周3.5", "周3﹪", "周3到5", "周三十", "周3点5"):
+                    self.assertFalse(self.s.score("F4", original.replace("周三", changed))["checks"]["field0"])
 
     def test_routing_failures_stop_the_entire_screen(self):
         text = self.s.TEXTS["F1"]
@@ -296,6 +308,55 @@ class Observation(unittest.TestCase):
     def setUp(self):
         import tail_measure
         self.m = tail_measure
+
+    def test_cancel_during_accounting_never_delivers(self):
+        now, cancel = [0], threading.Event()
+        listener = self.m.Observed(lambda _: "标题", clock=lambda: now[0])
+        real = self.m.stratum
+        def interrupted(pcm):
+            now[0] = .8
+            cancel.set()
+            return real(pcm)
+        with patch.object(self.m, "stratum", interrupted):
+            self.assertIsNone(listener.read(b"12", "标题", cancel, long=True))
+        info = listener.finish()
+        self.assertEqual(info["status"], "cancelled")
+        self.assertEqual(info["cancel_ms"], 800)
+
+    def test_equal_timestamps_follow_observed_event_order(self):
+        start = threading.Thread.start
+        for first in ("error", "cancelled"):
+            with self.subTest(first=first):
+                cancel = threading.Event()
+                def decode(_):
+                    if first == "cancelled":
+                        cancel.set()
+                    raise RuntimeError
+                def stall(thread):
+                    start(thread)
+                    thread.join(timeout=1)
+                    cancel.set()
+                listener = self.m.Observed(decode, clock=lambda: .5)
+                with patch.object(threading.Thread, "start", stall):
+                    self.assertIsNone(listener.read(b"12", "标题", cancel, long=True))
+                info = listener.finish()
+                self.assertEqual(info["status"], first)
+                self.assertEqual(info["cancel_ms"], info["failure_ms"])
+
+    def test_cleanup_verification_obeys_its_own_limit(self):
+        join = threading.Thread.join
+        for delay in (44.999, 45, 45.001):
+            with self.subTest(delay=delay):
+                now = [0]
+                listener = self.m.Observed(lambda _: "标题", clock=lambda: now[0])
+                self.assertEqual(listener.read(b"12", "标题", threading.Event(), long=True), "标题")
+                def stall(thread, timeout):
+                    join(thread, timeout)
+                    now[0] += delay
+                with patch.object(threading.Thread, "join", stall):
+                    info = listener.finish()
+                self.assertEqual(info["drained"], delay <= 45)
+                self.assertTrue(info["worker_exited"])
 
     def test_untrusted_trace_cannot_enter_selection(self):
         import json
