@@ -190,6 +190,14 @@ class AccountingTests(unittest.TestCase):
             report["tokens"]["input_tokens"] = 42
             self.assertEqual(e.seal(), total)
 
+    def test_done_cannot_hide_a_failed_sse_event(self):
+        e = Execution(local=True)
+        req = request(e, "a", counts(), extra=b"event: response.failed\ndata: [DONE]\n\n")
+        e.observe_cli(receipt(counts()).encode(), natural=True)
+        self.assertIsNone(e.seal())
+        self.assertFalse(req.successful)
+        self.assertEqual(e.report()["request_tokens"], [counts()])
+
     def test_duplicate_terminals_never_make_a_total(self):
         for where in ("cli", "sse"):
             for conflict in (False, True):
@@ -277,7 +285,9 @@ class AccountingTests(unittest.TestCase):
 
     def test_failed_item_cannot_supply_total_even_after_successful_command(self):
         error = {"type": "item.completed", "item": {"type": "error"}}
-        for bad in (error, command(1), command(0, "failed"), command(False), command(0.0)):
+        contradicted = [dict(command(), item=command()["item"] | fields)
+                        for fields in ({"error": {}}, {"incomplete_details": {}})]
+        for bad in (error, command(1), command(0, "failed"), command(False), command(0.0), *contradicted):
             with self.subTest(item=bad):
                 e = Execution(local=True)
                 request(e, "a", counts())

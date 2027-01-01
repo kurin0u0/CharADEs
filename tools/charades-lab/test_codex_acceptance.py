@@ -150,11 +150,18 @@ class BoundaryTests(unittest.TestCase):
 
     def test_truncated_transport_cannot_mark_a_request_complete(self):
         from codex_relay import Handler
-        upstream = io.BytesIO(b'data: [DONE]\n\n')
-        upstream.length = 20
-        with patch("codex_relay.notify") as notify, self.assertRaises(ValueError):
-            Handler.forward(SimpleNamespace(wfile=io.BytesIO()), upstream)
-        self.assertNotIn("end", [c.args[0] for c in notify.call_args_list])
+        for raw, remaining in ((b'data: [DONE]\n\n', 20), (b'data: [DONE]\n \n', 0)):
+            with self.subTest(remaining=remaining), patch("codex_relay.notify") as notify:
+                upstream = io.BytesIO(raw)
+                upstream.length = remaining
+                client = SimpleNamespace(wfile=io.BytesIO())
+                if remaining:
+                    with self.assertRaises(ValueError):
+                        Handler.forward(client, upstream)
+                else:
+                    Handler.forward(client, upstream)
+                    notify.assert_not_called()
+                self.assertNotIn("end", [c.args[0] for c in notify.call_args_list])
 
     def test_relay_to_reader_requires_one_consistent_response_even_without_usage(self):
         from codex_local import LocalCall
@@ -164,13 +171,16 @@ class BoundaryTests(unittest.TestCase):
         part = {"type": "response.output_text.delta", "item_id": "item", "delta": "private"}
         end = {"type": "response.completed", "response_id": "r", "response": {
             "id": "r", "status": "completed", "error": None, "incomplete_details": None}}
+        counts = {"input_tokens": 10, "output_tokens": 5}
+        measured = end | {"response": end["response"] | {"usage": counts}}
         for middle, tail, valid in (
+            (part, [measured], True),
             (part, [end], True), (dict(part, response_id="r"), [end], True),
             (dict(part, response_id="foreign"), [end], False),
             (dict(part, response={"id": "foreign"}), [end], False),
             (part, [end, end], False), (part, [], False),
         ):
-            with self.subTest(middle=middle, count=len(tail)):
+            with self.subTest(middle=middle, tail=tail):
                 data = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n"
                                 for event in [start, middle, *tail])
                 upstream = io.BytesIO(data)
@@ -187,8 +197,15 @@ class BoundaryTests(unittest.TestCase):
                 pipe = io.BytesIO(control.getvalue().encode())
                 call._consume(SimpleNamespace(stdout=pipe, stdin=io.BytesIO()))
                 self.assertEqual(call.ended, valid)
-                self.assertFalse(call.request.complete)
-                self.assertEqual(call.delta.is_set(), middle in (part, dict(part, response_id="r")))
+                if not call.ended:
+                    call.request.close(complete=False)
+                expected = counts if tail == [measured] else None
+                self.assertEqual(call.request.complete, expected is not None)
+                self.assertEqual(turn.report()["request_tokens"], [expected])
+                known = middle in (part, dict(part, response_id="r"))
+                self.assertEqual(call.delta.is_set(), known)
+                if not known:
+                    self.assertEqual(call.request.error, "invalid_stream")
 
 
 class ReceiptTests(unittest.TestCase):
