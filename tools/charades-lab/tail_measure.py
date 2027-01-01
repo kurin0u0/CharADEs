@@ -71,7 +71,7 @@ class Attempt:
     released: float | None = None
     decision: float | None = None
     busy: bool = False
-    failed: str | None = None
+    failure: tuple[str, float] | None = None
     spans: list = field(default_factory=list)
     worker: threading.Thread | None = None
     returned: threading.Event = field(default_factory=threading.Event)
@@ -116,13 +116,10 @@ class Observed(acoustic.Listener):
             trial.worker = threading.current_thread()
             start = clock()
             try:
-                text = decoder(piece)
-                if not text:
-                    trial.failed = "rejected"
-                return text
+                return decoder(piece)
             except Exception:
                 # Even TimeoutError is an early decoder exception, not budget expiry.
-                trial.failed = "error"
+                trial.failure = ("error", clock())
                 raise
             finally:
                 trial.spans.append((len(piece) // 2, start, clock()))
@@ -143,10 +140,19 @@ class Observed(acoustic.Listener):
                 trial.decision = now
             return now
 
+        excluded = acoustic.excluded
+
+        def check(text, **kwargs):
+            unsafe = excluded(text, **kwargs)
+            if unsafe and threading.current_thread() is trial.worker:
+                trial.failure = ("rejected", self.clock())
+            return unsafe
+
         self.slot.attempt = trial
         try:
-            # Only acoustic's clock lookup is wrapped. Do not patch the global time module.
-            with patch.object(acoustic, "time", SimpleNamespace(monotonic=stamp)):
+            # Only this isolated process's acoustic lookups. Keep the product checks.
+            with (patch.object(acoustic, "time", SimpleNamespace(monotonic=stamp)),
+                  patch.object(acoustic, "excluded", check)):
                 result = super().read(pcm, first, cancelled, long=long)
         finally:
             self.slot.attempt = None
@@ -159,10 +165,13 @@ class Observed(acoustic.Listener):
             trial.status = "busy"
         elif trial.started is None:
             trial.status = "not_dispatched"
+        elif trial.failure and trial.failure[1] < trial.started + trial.budget:
+            trial.status = trial.failure[0]
+        elif (trial.worker is None and trial.released is not None
+              and trial.released < trial.started + trial.budget):
+            trial.status = "error"  # Failed to dispatch after acquiring the slot.
         elif trial.decision >= trial.started + trial.budget:
             trial.status = "timeout"
-        elif trial.failed:
-            trial.status = trial.failed
         elif result is None:
             trial.status = "rejected"
         elif [n for n, _, _ in trial.spans] != info["lengths"]:
@@ -187,6 +196,7 @@ class Observed(acoustic.Listener):
 
         return dict(status=t.status, drained=drained, budget_ms=t.budget * 1000,
                     wait_ms=ms(t.end), acquire_ms=ms(t.acquired), start_ms=ms(t.started),
+                    failure_ms=ms(t.failure[1]) if t.failure else None,
                     check_ms=ms(t.decision), release_ms=ms(t.released), drain_ms=1000 * (now - before),
                     occupancy_ms=None if t.acquired is None else 1000 * ((t.released or now) - t.acquired),
                     late=t.released is not None and t.released > t.end,
