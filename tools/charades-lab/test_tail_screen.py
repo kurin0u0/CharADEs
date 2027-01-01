@@ -211,10 +211,12 @@ class Observation(unittest.TestCase):
 
     def test_cancel_late_return_busy_and_actual_release(self):
         release, started, cancel = threading.Event(), threading.Event(), threading.Event()
-        def decode(_):
-            started.set()
-            release.wait(3)
-            return "旧句子"
+        def decode(data):
+            if data == b"12":
+                started.set()
+                release.wait(3)
+                return "旧句子"
+            return "新句子"
         listener = self.m.Observed(decode)
         with patch.object(acoustic, "WAIT", .05):
             self.assertIsNone(listener.read(b"12", "标题", cancel, long=True))
@@ -229,7 +231,7 @@ class Observation(unittest.TestCase):
             release.set()
         self.assertTrue(listener.slot.acquire(timeout=1))
         listener.slot.release()
-        self.assertEqual(listener.read(b"34", "新句", cancel, long=True), "旧句子")
+        self.assertEqual(listener.read(b"34", "新句", cancel, long=True), "新句子")
         self.assertEqual(listener.finish()["status"], "ok")
         def interrupt(_):
             cancel.set()

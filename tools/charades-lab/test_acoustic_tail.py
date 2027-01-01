@@ -36,5 +36,5 @@ class TailTests(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     # The existing offline CI target also exercises the A16–A20 harness.
     if pattern is None:
-        tests.addTests(loader.loadTestsFromName("test_tail_screen"))
+        tests.addTests(loader.loadTestsFromNames(["test_tail_screen", "test_tail_overlap"]))
     return tests
