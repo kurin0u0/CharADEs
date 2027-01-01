@@ -140,6 +140,36 @@ class Observation(unittest.TestCase):
             self.assertGreater(info["wait_ms"], 2000)
             self.assertTrue(info["drained"])
 
+    def test_worker_start_error_and_early_failure_before_delayed_wakeup(self):
+        decoder = Mock()
+        listener = self.m.Observed(decoder)
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError):
+            self.assertIsNone(listener.read(b"12", "标题", threading.Event(), long=True))
+        decoder.assert_not_called()
+        with self.subTest(start=False):
+            self.assertEqual(listener.finish()["status"], "error")
+        start = threading.Thread.start
+        for when, outcome, expected in [(1.999, TimeoutError(), "error"), (1.999, "", "rejected"),
+                                         (1.999, "确认编码", "rejected"), (1.999, "标题", "timeout"),
+                                         (2.001, TimeoutError(), "timeout"), (2, "", "timeout")]:
+            with self.subTest(when=when, outcome=outcome):
+                now = [0]
+                def decode(_):
+                    now[0] = when
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+                def stall(thread):
+                    start(thread)
+                    thread.join(timeout=1)
+                    now[0] = 2.001
+                listener = self.m.Observed(decode, clock=lambda: now[0])
+                with patch.object(threading.Thread, "start", stall):
+                    self.assertIsNone(listener.read(b"12", "标题", threading.Event(), long=True))
+                info = listener.finish()
+                self.assertEqual(info["status"], expected)
+                self.assertTrue(info["drained"])
+
     def test_rejection_early_exception_and_cross_segment_controls(self):
         for parts, expected in [(["", "标题"], "rejected"), (["标题", ""], "rejected"),
                                 (["标题", TimeoutError()], "error"), (["请确认", "编码"], "rejected"),

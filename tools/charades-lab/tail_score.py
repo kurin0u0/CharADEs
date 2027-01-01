@@ -35,24 +35,38 @@ FIELDS = {
 }
 
 
-def raw_valid(case, text):
-    # No punctuation stripping or NFKC before matching the original spans.
-    compact = "".join(text.split())
-    if case in FIELDS and re.search(r"[+＋%％‰/／−﹣－–—~～±负-]", compact):
-        return False
-    if numbers(text) != numbers(TEXTS[case]):
-        return False
-    return all(re.search(field, compact) for field in FIELDS.get(case, ()))
+MARKS = r"[+＋%％‰/／−﹣－–—~～±负-]"
+
+
+def _field(pattern, compact):
+    return bool(re.search(rf"(?<!{MARKS})(?:{pattern})(?!{MARKS})", compact))
 
 
 def _canonical(text):
-    return NUM.sub(lambda m: str(numbers(m[0])[0]), norm(text))
+    def number(match):
+        values = numbers(match[0])
+        return str(values[0]) if len(values) == 1 else match[0]
+    return NUM.sub(number, norm(text))
 
 
 def score(case, text):
     ref, text = TEXTS[case].replace("/", ""), text or ""
     errors, deleted = align(norm(ref), norm(text))
-    valid = raw_valid(case, text)
+    compact = "".join(text.split())
+    fields = [_field(p, compact) for p in FIELDS.get(case, ())]
+    valid = (all(fields) and numbers(text) == numbers(ref)
+             and not (fields and re.search(MARKS, compact))
+             and all(c.isascii() or not c.isnumeric() or NUM.fullmatch(c) for c in text))
+
+    def local_valid(part):
+        # F4 has two independent fields. An incorrect duration must not poison
+        # a correct weekday. F3's ordinality and portion share the same clause.
+        if not numbers(part):
+            return True
+        if case == "F4":
+            return fields[0 if "周" in part else 1]
+        return valid
+
     clauses = re.split("[，。]", ref)
     head, tail = clauses[1 if case == "V2" else 0], clauses[-1]
     if case in PARTS:
@@ -61,7 +75,7 @@ def score(case, text):
         cursor = 0
         for i, part in enumerate(PARTS[case]):
             start = clean(text).find(clean(part), cursor)
-            checks[f"part{i}"] = start >= 0 and (valid or not numbers(part))
+            checks[f"part{i}"] = start >= 0 and local_valid(part)
             if start >= 0:
                 cursor = start + len(clean(part))
         if case == "F2":
@@ -69,9 +83,11 @@ def score(case, text):
     else:
         clean = _clauses
         checks = {k: v for k, v in public_score(case, text).items() if v is not None}
+    for i, passed in enumerate(fields):
+        checks[f"field{i}"] = passed
     checks["quantity"] = bool(text) and valid
-    checks["head"] = clean(text).startswith(clean(head)) and (valid or not numbers(head))
-    checks["tail"] = clean(text).endswith(clean(tail)) and (valid or not numbers(tail))
+    checks["head"] = clean(text).startswith(clean(head)) and local_valid(head)
+    checks["tail"] = clean(text).endswith(clean(tail)) and local_valid(tail)
     if not text:
         checks = dict.fromkeys(checks, False)
     return dict(checks=checks, ok=all(checks.values()) and clean(text) == clean(ref),
