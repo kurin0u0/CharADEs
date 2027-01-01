@@ -107,14 +107,14 @@ class Scoring(unittest.TestCase):
     def test_whole_unit_and_raw_compatibility_marks(self):
         for case in ("V5", "V6", "V8"):
             original = self.s.TEXTS[case].replace("/", "")
-            for wrong in ("字节", "字幅", "字符组", "字元", "字码"):
+            for wrong in ("字节", "字幅", "字符组", "字元", "字码", "字数", "字福", "字服"):
                 with self.subTest(case=case, unit=wrong):
                     checks = self.s.score(case, original.replace("字符", wrong))["checks"]
                     self.assertFalse(checks["field0"] or checks["quantity"] or checks["quantity_ok"])
             for unit in ("个字", "字", "字符", "个字符"):
                 actual = original.replace("个字符", unit).replace("，", "")
                 self.assertTrue(self.s.score(case, actual)["ok"])
-        for mark in ("﹪", "٪", "‱", "％", "%", "⁄", "﹢", "－", "﹣"):
+        for mark in ("﹪", "٪", "‱", "﹨", "％", "%", "⁄", "﹢", "－", "﹣", ".5", "½", "²"):
             with self.subTest(mark=mark):
                 original = self.s.TEXTS["F4"].replace("/", "")
                 score = self.s.score("F4", original.replace("周三", "周3"+mark))
@@ -122,6 +122,17 @@ class Scoring(unittest.TestCase):
                 checks = score["checks"]
                 self.assertFalse(checks["quantity"] or checks["field0"] or checks["part0"] or checks["head"])
                 self.assertTrue(checks["part1"] and checks["field1"])
+        for spaced in ("1 5", "十 五", "1\t5"):
+            with self.subTest(spaced=spaced):
+                item = self.s.score("F4", original.replace("十五", spaced))["checks"]
+                self.assertTrue(item["field0"] and item["part0"])
+                self.assertFalse(item["field1"] or item["part1"] or item["quantity"])
+        self.assertTrue(self.s.score("F4", original.replace("十五", " 15 "))["ok"])
+        a = original.replace("周三", "周三的").replace("十五", "十六")
+        b = original.replace("周三", "周3.5")
+        old, new = [self.s.row("F4-E-245", "天气不好", x, "ok", 100) for x in (a, b)]
+        totals = dict(cpu_s=1, rss_bytes=10, p95_ms=10, errors=2, deletions=0, timeouts=0)
+        self.assertIn("F4-E-245:field0", self.s.regressions(totals, totals, [old], [new]))
 
     def test_routing_failures_stop_the_entire_screen(self):
         text = self.s.TEXTS["F1"]
@@ -153,6 +164,13 @@ class Scoring(unittest.TestCase):
         unsafe[1, 3]["rows"][0]["paths"]["Notes"] = {"choice":"control_or_action", "outcome":"lost"}
         with self.assertRaises(ValueError):
             self.s.choose(unsafe)
+        mismatch = copy.deepcopy(runs)
+        for (r, t), run in mismatch.items():
+            for item in run["rows"]:
+                item["wait_ms"] = 1700 if t == 2 else 1800
+                item["trace"] = dict(status="ok", drained=True, wait_ms=1790 if t == 2 else 1800)
+        with self.assertRaises(ValueError):
+            self.s.choose(mismatch)
         for key, value in (("cpu_s", 105.0001), ("rss_bytes", 100000 + 16 * 2**20 + 1)):
             failed = copy.deepcopy(runs)
             failed[1, 2][key] = value
@@ -178,6 +196,38 @@ class Observation(unittest.TestCase):
     def setUp(self):
         import tail_measure
         self.m = tail_measure
+
+    def test_untrusted_trace_cannot_enter_selection(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tail_screen import read_run
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "R1-2.jsonl"
+            key = "F1-T-190"
+            for wait in (1790, None, float("nan"), True):
+                with self.subTest(wait=wait):
+                    record = dict(id=key, status="ok", wait_ms=1700,
+                                  trace=dict(status="ok", drained=True, wait_ms=wait))
+                    batch = [dict(phase="R1", threads=2, planned=[key]), record,
+                             dict(cpu_s=1, rss_bytes=2)]
+                    path.write_text("\n".join(map(json.dumps, batch)))
+                    with self.assertRaises(ValueError):
+                        read_run(path, "R1", 2)
+
+    def test_late_thread_start_failure_and_invalid_input(self):
+        now = [0]
+        def fail(thread):
+            now[0] = 2.001
+            raise RuntimeError
+        listener = self.m.Observed(Mock(), clock=lambda: now[0])
+        with patch.object(threading.Thread, "start", fail):
+            self.assertIsNone(listener.read(b"12", "标题", threading.Event(), long=True))
+        self.assertEqual(listener.finish()["status"], "timeout")
+        for bad in (b"", b"1", bytes(self.m.MAX_PCM+2)):
+            with self.subTest(length=len(bad)):
+                self.assertIsNone(listener.read(bad, "标题", threading.Event(), long=True))
+                self.assertEqual(listener.finish()["status"], "not_dispatched")
 
     def test_vad_bytes_and_strata(self):
         for n, target, count in [(127999, False, 1), (128000, True, 1),
@@ -269,14 +319,23 @@ class Observation(unittest.TestCase):
                 self.assertTrue(info["drained"])
 
     def test_slot_release_before_first_decode_is_not_worker_exit(self):
+        for reason in ("cancelled", "timeout"):
+            with self.subTest(reason=reason):
+                self._pause_after_release(reason)
+
+    def _pause_after_release(self, reason):
         cancel, released, leave = threading.Event(), threading.Event(), threading.Event()
         decoder = Mock()
-        listener = self.m.Observed(decoder)
+        now = [0]
+        listener = self.m.Observed(decoder, clock=lambda: now[0])
         start = threading.Thread.start
         def hold(thread):
             run = thread.run
             def pause():
-                cancel.set()
+                if reason == "cancelled":
+                    cancel.set()
+                else:
+                    now[0] = 2.001
                 run()
                 released.set()
                 leave.wait(3)
@@ -289,7 +348,7 @@ class Observation(unittest.TestCase):
             decoder.assert_not_called()
             info = listener.finish(limit=.01)
             self.assertFalse(info["drained"])
-            self.assertEqual(info["status"], "cancelled")
+            self.assertEqual(info["status"], reason)
             self.assertTrue(info["released"])
             self.assertFalse(info["worker_exited"])
         finally:
