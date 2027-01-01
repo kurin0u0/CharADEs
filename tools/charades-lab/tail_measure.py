@@ -63,6 +63,7 @@ def vad(source, *, paced, feed, expected=None, submit=None):
 @dataclass
 class Attempt:
     request: float
+    caller: threading.Thread = field(default_factory=threading.current_thread)
     budget: float = 0
     end: float = 0
     status: str = "unknown"
@@ -72,6 +73,7 @@ class Attempt:
     decision: float | None = None
     busy: bool = False
     failure: tuple[str, float] | None = None
+    cancelled: float | None = None
     spans: list = field(default_factory=list)
     worker: threading.Thread | None = None
     returned: threading.Event = field(default_factory=threading.Event)
@@ -96,9 +98,15 @@ class _Slot:
 
     def release(self):
         owner, self.owner = self.owner, None
+        if owner and threading.current_thread() is not owner.caller:
+            # Cancellation or expiry can bypass decode entirely. The worker
+            # releasing the lock is still alive until after it signals ready.
+            owner.worker = threading.current_thread()
         self.lock.release()
         if owner:
             owner.released = self.clock()
+            if threading.current_thread() is owner.caller:
+                owner.failure = ("error", owner.released)  # Dispatch failed.
             owner.returned.set()
 
     def locked(self):
@@ -130,17 +138,22 @@ class Observed(acoustic.Listener):
 
     def read(self, pcm, first, cancelled, *, long=False):
         trial = self.trial = Attempt(self.clock())
-        caller = threading.current_thread()
 
         def stamp():
             now = self.clock()
-            if threading.current_thread() is caller and trial.acquired is not None:
+            if threading.current_thread() is trial.caller and trial.acquired is not None:
                 if trial.started is None:
                     trial.started = now
                 trial.decision = now
             return now
 
         excluded = acoustic.excluded
+        cancel = cancelled.set
+
+        def signal():
+            if trial.cancelled is None:
+                trial.cancelled = self.clock()
+            cancel()
 
         def check(text, **kwargs):
             unsafe = excluded(text, **kwargs)
@@ -152,52 +165,65 @@ class Observed(acoustic.Listener):
         try:
             # Only this isolated process's acoustic lookups. Keep the product checks.
             with (patch.object(acoustic, "time", SimpleNamespace(monotonic=stamp)),
-                  patch.object(acoustic, "excluded", check)):
+                  patch.object(acoustic, "excluded", check),
+                  patch.object(cancelled, "set", signal)):
                 result = super().read(pcm, first, cancelled, long=long)
         finally:
             self.slot.attempt = None
             trial.end = self.clock()
+        if cancelled.is_set() and trial.cancelled is None:
+            trial.cancelled = trial.end
+        if trial.started is None:
+            trial.status = ("busy" if trial.busy else
+                            "cancelled" if trial.cancelled is not None else "not_dispatched")
+            return None
         info = stratum(pcm)
         trial.budget = min(45, acoustic.WAIT * info["segments"])
-        if cancelled.is_set():
-            trial.status = "cancelled"
-        elif trial.busy:
-            trial.status = "busy"
-        elif trial.started is None:
-            trial.status = "not_dispatched"
-        elif trial.failure and trial.failure[1] < trial.started + trial.budget:
-            trial.status = trial.failure[0]
-        elif (trial.worker is None and trial.released is not None
-              and trial.released < trial.started + trial.budget):
-            trial.status = "error"  # Failed to dispatch after acquiring the slot.
-        elif trial.decision >= trial.started + trial.budget:
-            trial.status = "timeout"
+        deadline = trial.started + trial.budget
+        # Preserve the first terminal event. Cancellation always prevents use,
+        # even if the request had already failed or expired. The caller can
+        # short-circuit the final clock check after a late cancellation.
+        causes = []
+        if trial.cancelled is not None:
+            causes.append((trial.cancelled, "cancelled"))
+        if trial.failure:
+            causes.append((trial.failure[1], trial.failure[0]))
+        if trial.decision >= deadline or (result is None and trial.end >= deadline):
+            causes.insert(0, (deadline, "timeout"))
+        if causes:
+            trial.status = min(causes, key=lambda cause: cause[0])[1]
         elif result is None:
             trial.status = "rejected"
         elif [n for n, _, _ in trial.spans] != info["lengths"]:
             trial.status = "missing"
         else:
             trial.status = "ok"
-        return result if trial.status == "ok" else None
+        return result if trial.status == "ok" and trial.cancelled is None else None
 
     def finish(self, limit=45):
         t = self.trial
         before = self.clock()
+        observed_release = False
         if t.acquired is not None:
-            t.returned.wait(limit)
-            if t.worker:
+            observed_release = t.returned.wait(limit)
+            if observed_release and t.worker:
                 t.worker.join(max(0, limit - (self.clock() - before)))
         now = self.clock()
-        drained = (not self.slot.locked() and (not t.worker or not t.worker.is_alive())
-                   and (t.acquired is None or t.returned.is_set()))
+        exited = not t.worker.is_alive() if t.worker else None
+        drained = (not self.slot.locked() and exited is not False
+                   and (t.acquired is None or observed_release))
+        occupied_until = now if t.released is None else t.released
 
         def ms(point):
             return None if point is None else 1000 * (point - t.request)
 
         return dict(status=t.status, drained=drained, budget_ms=t.budget * 1000,
                     wait_ms=ms(t.end), acquire_ms=ms(t.acquired), start_ms=ms(t.started),
+                    released=observed_release, worker_exited=exited,
+                    drain_start_ms=ms(before), drain_end_ms=ms(now), cancel_ms=ms(t.cancelled),
+                    failure=t.failure[0] if t.failure else None,
                     failure_ms=ms(t.failure[1]) if t.failure else None,
                     check_ms=ms(t.decision), release_ms=ms(t.released), drain_ms=1000 * (now - before),
-                    occupancy_ms=None if t.acquired is None else 1000 * ((t.released or now) - t.acquired),
+                    occupancy_ms=None if t.acquired is None else 1000 * (occupied_until - t.acquired),
                     late=t.released is not None and t.released > t.end,
                     spans=[(n, ms(start), ms(end)) for n, start, end in t.spans])

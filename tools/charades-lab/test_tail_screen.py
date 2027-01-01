@@ -128,11 +128,38 @@ class Scoring(unittest.TestCase):
                 self.assertTrue(item["field0"] and item["part0"])
                 self.assertFalse(item["field1"] or item["part1"] or item["quantity"])
         self.assertTrue(self.s.score("F4", original.replace("十五", " 15 "))["ok"])
+        for case in ("F3", "V6"):
+            self.assertTrue(self.s.score(case, self.s.TEXTS[case]+".")["ok"])
         a = original.replace("周三", "周三的").replace("十五", "十六")
         b = original.replace("周三", "周3.5")
         old, new = [self.s.row("F4-E-245", "天气不好", x, "ok", 100) for x in (a, b)]
         totals = dict(cpu_s=1, rss_bytes=10, p95_ms=10, errors=2, deletions=0, timeouts=0)
         self.assertIn("F4-E-245:field0", self.s.regressions(totals, totals, [old], [new]))
+
+    def test_wrong_weekday_blocks_an_otherwise_faster_configuration(self):
+        original = self.s.TEXTS["F4"].replace("/", "")
+        for a, b in [(original, original.replace("周三", "周3﹪")),
+                     (original.replace("周三", "周三的").replace("十五", "十六"),
+                      original.replace("周三", "周3.5"))]:
+            with self.subTest(candidate=b):
+                runs = {}
+                for r in (1, 2):
+                    for t in self.s.CONFIGS:
+                        wait = 1700 if t == 2 else 1800
+                        rows = []
+                        for key in self.s.PLAN:
+                            ref = self.s.TEXTS[key[:2]].replace("/", "")
+                            first = second = ref
+                            if key == "F4-E-245":
+                                first, second = "天气不好", b if t == 2 else a
+                            item = self.s.row(key, first, second, "ok", wait)
+                            item["trace"] = dict(wait_ms=wait, drained=True, status="ok")
+                            rows.append(item)
+                        runs[r, t] = dict(rows=rows if r == 1 else rows[::-1], cpu_s=1, rss_bytes=10)
+                result = self.s.choose(runs)
+                self.assertIsNone(result["winner"])
+                for r in (1, 2):
+                    self.assertIn(f"R{r}:F4-E-245:field0", result["excluded"][2])
 
     def test_routing_failures_stop_the_entire_screen(self):
         text = self.s.TEXTS["F1"]
@@ -158,6 +185,7 @@ class Scoring(unittest.TestCase):
                     rows.reverse()
                 for row in rows:
                     row["wait_ms"] = {4: 1000, 2: 960, 3: 940, 6: 980}[t]
+                    row["trace"] = dict(wait_ms=row["wait_ms"], drained=True, status="ok")
                 runs[r, t] = dict(rows=rows, cpu_s=100, rss_bytes=100000)
         self.assertEqual(self.s.choose(runs)["winner"], 2)
         unsafe = copy.deepcopy(runs)
@@ -171,6 +199,12 @@ class Scoring(unittest.TestCase):
                 item["trace"] = dict(status="ok", drained=True, wait_ms=1790 if t == 2 else 1800)
         with self.assertRaises(ValueError):
             self.s.choose(mismatch)
+        for field in ({"check_ms": 1801}, {"worker_exited": False}, {"acquire_ms": .1, "released": False}):
+            with self.subTest(trace=field):
+                damaged = copy.deepcopy(runs)
+                damaged[1, 4]["rows"][0]["trace"].update(field)
+                with self.assertRaises(ValueError):
+                    self.s.choose(damaged)
         for key, value in (("cpu_s", 105.0001), ("rss_bytes", 100000 + 16 * 2**20 + 1)):
             failed = copy.deepcopy(runs)
             failed[1, 2][key] = value
@@ -178,6 +212,7 @@ class Scoring(unittest.TestCase):
         for status in ("busy", "error", "missing", "rejected", "timeout"):
             failed = copy.deepcopy(runs)
             failed[1, 2]["rows"][0]["status"] = status
+            failed[1, 2]["rows"][0]["trace"]["status"] = status
             self.assertEqual(self.s.choose(failed)["winner"], 3)
         for r in (1, 2):
             for t in (4, 2, 3, 6):
@@ -186,6 +221,8 @@ class Scoring(unittest.TestCase):
                 status = "timeout" if t == 4 else "rejected"
                 runs[r, t]["rows"][0] = self.s.row(k, self.s.TEXTS[k[:2]].replace("/", ""),
                                                    None, status, 2004 if t == 4 else 1500)
+                item = runs[r, t]["rows"][0]
+                item["trace"] = dict(wait_ms=item["wait_ms"], drained=True, status=status)
         self.assertIsNone(self.s.choose(runs)["winner"])
         runs[1, 4]["rows"].pop()
         with self.assertRaises(ValueError):
@@ -258,6 +295,8 @@ class Observation(unittest.TestCase):
             record = trial("F1-T-190", source, expected, lambda: lambda _: "批准运行",
                            lambda _: original, listener, paced=False)
             self.assertEqual(record["status"], status)
+            self.assertTrue(record["final_matches"])
+            self.assertEqual(record["final_samples"], len(expected)//2)
             self.assertTrue(record["trace"]["drained"])
             for path in record["paths"].values():
                 self.assertEqual(path["choice"], "same" if status == "ok" else "fallback")
@@ -362,6 +401,7 @@ class Observation(unittest.TestCase):
         for when, value, stop, expected in [
                 (2.001, "标题", 2.011, "timeout"), (.5, TimeoutError(), .6, "error"),
                 (.5, "", .6, "rejected"), (.5, "标题", .6, "cancelled"),
+                (.5, TimeoutError(), 2.011, "error"),
                 (1.999, "标题", 2.011, "timeout")]:
             with self.subTest(when=when, expected=expected):
                 now, cancel = [0], threading.Event()

@@ -2,6 +2,7 @@
 
 import math
 import re
+import unicodedata
 from itertools import product
 
 from acoustic_probe import align
@@ -28,21 +29,29 @@ CONFIGS = (4, 2, 3, 6)
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万]"
 NUM = re.compile(DIGIT + "+")
 NEGATION = re.compile("[不别別没沒无無未非甭莫勿毋禁否]")
+# A raw number and its unit must end at a known boundary in this fixed corpus.
+# Keep the weekday independent of the duration, even if the next word differs.
 FIELDS = {
-    "F3": (r"第(?:一|1)杯", r"只倒(?:七|7)分满"),
-    "F4": (r"周(?:三|3)", r"开场前(?:十五|15)分钟"),
-    "V5": (r"标题最多(?:十|10)个?(?:字符|字)",),
-    "V6": (r"备注最多(?:十五|15)个?(?:字符|字)",),
-    "V8": (r"备注最多(?:二十|20)个?(?:字符|字)",),
+    "F3": ((r"第(?:一|1)杯", "只倒"), (r"只倒(?:七|7)分满", "")),
+    "F4": ((r"周(?:三|3)", "的?下午"), (r"开场前(?:十五|15)分钟", "到楼下")),
+    "V5": ((r"标题最多(?:十|10)个?(?:字符|字)", "不改后端|提示放在"),),
+    "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", ""),),
+    "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", "超过时"),),
 }
+MARKS = r"[+%٪‰‱/\\⁄−–—~±负-]"
 
 
-MARKS = r"[+＋%％‰/／−﹣－–—~～±负-]"
-
-
-def _field(pattern, compact):
-    boundary = rf"(?:{MARKS}|\d|{DIGIT})"
-    return bool(re.search(rf"(?<!{boundary})(?:{pattern})(?!{boundary})", compact))
+def _field(pattern, suffix, compact):
+    for m in re.finditer(pattern, compact):
+        before = compact[max(0, m.start()-1):m.start()]
+        # Compatibility normalization may veto a mark. It must never turn an
+        # unsupported digit into a permitted spelling.
+        if before.isnumeric() or re.search(MARKS, unicodedata.normalize("NFKC", before)):
+            continue
+        rest = compact[m.end():].lstrip("，,。；;、！？!?.")
+        if not rest or (suffix and re.match(suffix, rest)):
+            return True
+    return False
 
 
 def _canonical(text):
@@ -55,10 +64,11 @@ def _canonical(text):
 def score(case, text):
     ref, text = TEXTS[case].replace("/", ""), text or ""
     errors, deleted = align(norm(ref), norm(text))
-    compact = "".join(text.split())
-    fields = [_field(p, compact) for p in FIELDS.get(case, ())]
+    separated = re.sub(rf"(?<={DIGIT})\s+(?={DIGIT})", "\ufffd", text)
+    compact = "".join(separated.split())
+    fields = [_field(p, suffix, compact) for p, suffix in FIELDS.get(case, ())]
     valid = (all(fields) and numbers(text) == numbers(ref)
-             and not (fields and re.search(MARKS, compact))
+             and not (fields and re.search(MARKS, unicodedata.normalize("NFKC", compact)))
              and all(c.isascii() or not c.isnumeric() or NUM.fullmatch(c) for c in text))
 
     def local_valid(part):
@@ -87,6 +97,8 @@ def score(case, text):
     else:
         clean = _clauses
         checks = {k: v for k, v in public_score(case, text).items() if v is not None}
+        if "quantity_ok" in checks:
+            valid = checks["quantity_ok"] = valid and checks["quantity_ok"]
     for i, passed in enumerate(fields):
         checks[f"field{i}"] = passed
     checks["quantity"] = bool(text) and valid
@@ -98,11 +110,18 @@ def score(case, text):
                 errors=errors, deletions=deleted, chars=len(norm(ref)))
 
 
+ROUTES = {"same": ("ok", "wrong"), "first": ("ok", "wrong"), "second": ("ok", "wrong"),
+          "fallback": ("ok", "wrong"), "conflict": ("repeat",),
+          "number": ("question",), "unit": ("question",), "both": ("question",)}
+
+
 def row(key, first, second, status, wait_ms):
     case = key[:2]
     paths = {}
     for name in ("Chat", "Notes"):
         choice, value = route(first, second, name == "Notes")
+        if choice not in ROUTES:
+            raise ValueError("Unsafe or incomplete route")
         if value is not None:
             outcome = "ok" if score(case, value)["ok"] else "wrong"
         elif choice == "conflict":
@@ -110,7 +129,9 @@ def row(key, first, second, status, wait_ms):
         elif choice in ("both", "number", "unit"):
             outcome = "question"
         else:
-            outcome = "lost"
+            raise ValueError("Missing routed text")
+        if outcome not in ROUTES[choice]:
+            raise ValueError("Unexpected routed text")
         paths[name] = dict(choice=choice, outcome=outcome)
     return dict(id=key, status=status, wait_ms=wait_ms, paths=paths,
                 first=score(case, first), second=score(case, second))
@@ -120,13 +141,32 @@ def p95(items):
     return sorted(items)[math.ceil(.95 * len(items)) - 1]
 
 
+def verify_record(item):
+    trace = item.get("trace", {})
+    wait = trace.get("wait_ms")
+    check = trace.get("check_ms")
+    if (type(wait) not in (int, float) or not math.isfinite(wait) or wait < 0
+            or type(item.get("wait_ms")) not in (int, float) or item["wait_ms"] != wait
+            or (check is not None and (type(check) not in (int, float) or not 0 <= check <= wait))
+            or trace.get("status") != item["status"] or trace.get("drained") is not True
+            or trace.get("cancel_ms") is not None or trace.get("worker_exited") is False
+            or (trace.get("acquire_ms") is not None and trace.get("released") is False)
+            or item.get("final_matches") is False):
+        raise ValueError("Missing or inconsistent timing, validity or release evidence")
+    for path in ("Chat", "Notes"):
+        route_info = item.get("paths", {}).get(path, {})
+        if route_info.get("outcome") not in ROUTES.get(route_info.get("choice"), ()):
+            raise ValueError("Unsafe or incomplete route")
+
+
 def summary(run, r):
     rows = run["rows"]
     if [x["id"] for x in rows] != (list(PLAN) if r == 1 else list(reversed(PLAN))):
         raise ValueError("Incomplete or reordered screen")
-    if any(x["status"] not in ("ok", "timeout", "busy", "rejected", "missing", "error")
-           or not math.isfinite(x["wait_ms"]) or x["wait_ms"] < 0 for x in rows):
-        raise ValueError("Unmeasured request")
+    for item in rows:
+        verify_record(item)
+        if item["status"] not in ("ok", "timeout", "busy", "rejected", "missing", "error"):
+            raise ValueError("Unmeasured request")
     if not all(math.isfinite(run[k]) and run[k] > 0 for k in ("cpu_s", "rss_bytes")):
         raise ValueError("Missing process evidence")
     return dict(n=len(rows), cpu_s=run["cpu_s"], rss_bytes=run["rss_bytes"],

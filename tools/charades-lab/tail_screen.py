@@ -25,7 +25,7 @@ from speech_server import load_decoder
 from streaming_asr import load_captions
 from tail_inputs import digest, load
 from tail_measure import Observed, vad
-from tail_score import CONFIGS, PLAN, choose, row, score
+from tail_score import CONFIGS, PLAN, choose, row, score, verify_record
 
 HERE = Path(__file__).resolve().parent
 NOW = time.monotonic
@@ -92,11 +92,13 @@ def trial(key, source, expected, captions, first, listener, *, paced=True):
 
     def submit(pcm):
         markers["submit"] = NOW()
+        if not expected or pcm != expected:
+            raise ValueError("Unverified final PCM")
         context = room.begin(sid, 1, 1, chat=True)
         room.stream(context, pcm, None, send)
 
     try:
-        _, dispatch = vad(source, paced=paced, feed=feed, expected=expected, submit=submit)
+        final, dispatch = vad(source, paced=paced, feed=feed, expected=expected, submit=submit)
         if (not listener.trial or room.approval or lab.task or lab.revision != 1
                 or "control" in heard or not heard.get("done")):
             raise ValueError("Control, invalid input or missing dispatch")
@@ -116,6 +118,7 @@ def trial(key, source, expected, captions, first, listener, *, paced=True):
     start = markers["submit"]
     end = markers.get("input", markers["done"])
     item.update(trace=trace, vad=dispatch, caption=score(key[:2], caption),
+                final_matches=final == expected, final_samples=len(final)//2,
                 chunks=chunk_count, first_ms=(markers["heard"] - start) * 1000,
                 request_ms=(listener.trial.request - start) * 1000,
                 decision_ms=(end - start) * 1000)
@@ -162,7 +165,8 @@ def worker(root, fingerprint, threads, phase, path):
                 save(dict(id=key, failure=type(exc).__name__, stopped=True))
                 raise
             save(item)
-            if not item["trace"]["drained"] or item["status"] in ("not_dispatched", "cancelled"):
+            verify_record(item)
+            if item["status"] in ("not_dispatched", "cancelled"):
                 raise ValueError("Unconfirmed release or invalid request")
         end, peak = usage()
         helper = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -174,8 +178,8 @@ def read_run(path, phase, threads):
     header, *rows, usage_row = [json.loads(line) for line in path.read_text().splitlines()]
     if (header["phase"], header["threads"]) != (phase, threads) or header["planned"] != [x["id"] for x in rows]:
         raise ValueError("Incomplete run")
-    if not all(x["trace"]["drained"] and x["trace"]["status"] == x["status"] for x in rows):
-        raise ValueError("Missing release evidence")
+    for item in rows:
+        verify_record(item)
     return dict(header=header, rows=rows, **usage_row)
 
 
