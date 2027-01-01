@@ -627,15 +627,15 @@ class Followup(unittest.TestCase):
 
     def test_tail_delivery_across_boundaries_and_rejected_second(self):
         for headers in (CHAT, NOTES):
-            for a, b in [("备注最多二", "十个字符"), ("标题最多十个", "字符"),
-                         ("保留提示，不", "改后端"), ("改搜", "索框"), ("十个字", "十个字"),
-                         ("", "标题"), ("标题", ""), ("请确", "认编码"), ("一二", "三四")]:
+            for a, b, valid in [("备注最多二", "十个字符", True), ("标题最多十个", "字符", True),
+                                ("保留提示，不", "改后端", True), ("改搜索", "框", True),
+                                ("十个字", "十个字", True), ("", "标题", False),
+                                ("标题", "", False), ("请确", "认编码", False), ("一二", "三四", False)]:
                 with self.subTest(path=headers, parts=(a, b)):
                     self.room.close(self.sid)
                     self.lab.selected = [] if headers == CHAT else ["form.tsx"]
                     self.sid = self.grant()
                     self.model.reset_mock()
-                    valid = bool(a and b and not acoustic.excluded(a + b))
                     first = a + b if valid else "把标题改成红色"
                     self.decode.return_value = first
                     self.second.side_effect = [a, b]
