@@ -542,14 +542,27 @@ class WorktreeTests(unittest.TestCase):
         edit = test_project_iterations.change("theme.css", "red", "blue")
         return stream({"type": "agent_message", "text": json.dumps({"changes": [edit]})})
 
-    def test_e7_non_json_cli_terminal_cannot_reach_apply(self):
-        raw = self._edit_receipt().replace('"input_tokens": 19', '"input_tokens": NaN')
+    def _reject_broken_turn(self, raw):
         state, calls = self._approved_receipt(raw)
         self.assertEqual((state["phase"], calls, state["usage"][-1]["tokens"],
                           self.f.lab.cancel.report()["reason"]), ("FAILED", 0, None, "invalid_turn"))
         self.assertFalse(state["diff"] or state["commit"])
         self.assertEqual((self.f.lab.task.path / "theme.css").read_bytes(),
                          (self.f.repo / "theme.css").read_bytes())
+
+    def test_e7_non_json_cli_terminal_cannot_reach_apply(self):
+        self._reject_broken_turn(self._edit_receipt().replace('"input_tokens": 19', '"input_tokens": NaN'))
+
+    def test_e7_infinite_cached_tokens_cannot_reach_apply(self):
+        self._reject_broken_turn(self._edit_receipt().replace(
+            '"input_tokens": 19', '"input_tokens": 19, "cached_input_tokens": Infinity'))
+
+    def test_e7_unfinished_command_cannot_complete_the_turn(self):
+        pending = {"type": "item.started", "item": {
+            "id": "tool", "type": "command_execution", "status": "in_progress"}}
+        lines = self._edit_receipt().splitlines()
+        lines.insert(-1, json.dumps(pending))
+        self._reject_broken_turn("\n".join(lines) + "\n")
 
     def test_e7_valid_cli_terminal_reaches_apply_once(self):
         state, calls = self._approved_receipt(self._edit_receipt())

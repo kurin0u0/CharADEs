@@ -139,6 +139,7 @@ class AccountingTests(unittest.TestCase):
                        {"incomplete": True}, {"response_id": "other"}):
             broken.extend([end | fields, end | {"response": response | fields}])
         frames = [json.dumps(event).encode() for event in broken]
+        frames.append(json.dumps(end).encode().replace(b'"usage": {', b'"usage": {"total_tokens": NaN,'))
         for value in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b'0,"extra":1'):
             frames.append(b'{"extra":' + value + b',' + json.dumps(end).encode()[1:])
         for index, raw in enumerate(frames):
@@ -299,6 +300,37 @@ class AccountingTests(unittest.TestCase):
         e = Execution()
         output(e, stream(START, warning, command(), dict(END, usage=counts())))
         self.assertEqual(e.seal(), counts())
+
+    def test_started_items_must_finish_with_their_own_id_and_kind(self):
+        pending = {"type": "item.started", "item": {
+            "id": "tool", "type": "command_execution", "status": "in_progress"}}
+        update = dict(pending, type="item.updated")
+        finished = command()
+        finished["item"]["id"] = "tool"
+        other = dict(finished, item=finished["item"] | {"id": "other"})
+        message = {"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": "{}"}}
+        wrong = dict(message, item=message["item"] | {"id": "tool"})
+        for items, valid in (
+            ([message, pending], False), ([pending, other], False), ([pending, wrong, other], False),
+            ([pending, pending, finished], False), ([update, finished], False),
+            ([pending, update, finished], True), ([pending, other, finished, message], True),
+        ):
+            with self.subTest(items=items):
+                e = Execution(local=True)
+                request(e, "a", counts())
+                request(e, "b", counts())
+                total = counts(20, 10)
+                raw = stream(START, *items, dict(END, usage=total))
+                e.observe_cli(raw.encode(), natural=True)
+                with self.assertRaises(provider.LabError):
+                    json_receipt(0, raw, "")  # This project never accepts tools.
+                if valid:
+                    self.assertEqual(provider.verify_turn(0, raw), total)
+                else:
+                    with self.assertRaises(provider.LabError):
+                        provider.verify_turn(0, raw)
+                self.assertEqual(e.seal(), total if valid else None)
+                self.assertEqual(e.report()["request_tokens"], [counts(), counts()])
 
     def test_admission_and_seal_are_one_way(self):
         e = Execution(local=True)
