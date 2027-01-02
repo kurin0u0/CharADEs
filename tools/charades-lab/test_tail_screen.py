@@ -358,6 +358,23 @@ class Scoring(unittest.TestCase):
                         self.assert_bad_field(case, amount, mark + separator + amount, 1)
         self.assert_replay_excludes(pairs)
 
+    def test_middle_dots_only_veto_a_bare_amount(self):
+        pairs = []
+        for case, target, value, ascii_value in (
+                ("F3", "第一杯", "七", "7"), ("F4", "周三", "十五", "15")):
+            ref = self.s.TEXTS[case].replace("/", "")
+            for dot in ("·", "・", "‧", "\uff65", "\u0387", "\u2e31"):
+                for gap in ("", "，", " ", " ， "):
+                    with self.subTest(case=case, pause=dot + gap):
+                        self.assertTrue(self.s.score(case, ref.replace(target, dot + gap + target))["ok"])
+                    for number in (value, ascii_value):
+                        base = ref.replace(value, number)
+                        candidate = ref.replace(value, dot + gap + number)
+                        pairs.append((case, "field1", base, candidate))
+                        with self.subTest(case=case, prefix=dot + gap, number=number):
+                            self.assert_bad_field(case, value, dot + gap + number, 1)
+        self.assert_replay_excludes(pairs)
+
     def test_modified_weekday_ordinal_and_decimal_block_fast_replay(self):
         f3, f4 = (self.s.TEXTS[c].replace("/", "") for c in ("F3", "F4"))
         old = f4.replace("下午", "上午").replace("十五", "十六")
