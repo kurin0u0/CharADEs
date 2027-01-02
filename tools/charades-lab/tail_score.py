@@ -10,6 +10,7 @@ from acoustic_probe import align
 from mandarin_probe import RATES, VOICES, norm, numbers
 from natural_speech_bench import route
 from natural_speech_probe import TEXTS as PUBLIC, _clauses, score as public_score
+from tail_measure import is_target
 
 TEXTS = {
     "F1": "今天上午有雾，下午适合散步吗",
@@ -39,7 +40,17 @@ FIELDS = {
     "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", ""),),
     "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", "超过时"),),
 }
-MARKS = r"[+%٪‰‱/\\⁄∕−–—~±负-]"
+
+
+def _mark(c):
+    # After NFKC, dash/connector punctuation and mathematical operators
+    # include range marks, low lines and multiple spellings of +, − and ÷.
+    return bool(c) and (c in "%٪‰‱/\\⁓负" or unicodedata.category(c) in ("Pd", "Pc", "Sm"))
+
+
+def _boundary(text):
+    # Only for vetoes. A pause must not hide a sign or split a fraction.
+    return "".join(c for c in text if not unicodedata.category(c).startswith("P") or _mark(c))
 
 
 def _field(pattern, suffix, compact):
@@ -47,20 +58,24 @@ def _field(pattern, suffix, compact):
         before = compact[:m.start()]
         # Compatibility normalization may veto a mark. It must never turn an
         # unsupported digit into a permitted spelling.
-        left = unicodedata.normalize("NFKC", before)
-        if (left[-1:].isnumeric() or re.search(MARKS + "$", left)
-                or (m[0][0].isnumeric() and left.endswith((".", "点", "٫", "\ufffd")))
-                or re.search(rf"{DIGIT}[.,，。至到点]\Z", left)):
+        # A pause can separate a sign from its number. Check for decimal
+        # points before trimming pauses. Never change the text used for CER.
+        raw_left = unicodedata.normalize("NFKC", before)
+        left = _boundary(raw_left)
+        if (left[-1:].isnumeric() or _mark(left[-1:])
+                or left.endswith(("正", "零下", "分之", "半"))
+                or (m[0][0].isnumeric() and raw_left.endswith((".", "点", "٫", "\ufffd")))
+                or re.search(rf"{DIGIT}[至到点]\Z", left)):
             continue
         rest = compact[m.end():].lstrip("，,。；;、！？!?.．")
         if suffix is not None:
             if not rest or (suffix and re.match(suffix, rest)):
                 return True
             continue
-        right = unicodedata.normalize("NFKC", rest)
-        if not (rest[:1].isnumeric() or right[:1].isnumeric() or re.match(MARKS, right)
-                or right.startswith(("\ufffd", "٫"))
-                or re.match(rf"[至到点]{DIGIT}", right)):
+        right = _boundary(unicodedata.normalize("NFKC", rest))
+        if not (rest[:1].isnumeric() or right[:1].isnumeric() or _mark(right[:1])
+                or right.startswith(("\ufffd", "٫", "半", "分之", "成"))
+                or re.match(rf"[至到点又]{DIGIT}", right)):
             return True
     return False
 
@@ -79,7 +94,7 @@ def score(case, text):
     compact = "".join(separated.split())
     fields = [_field(p, suffix, compact) for p, suffix in FIELDS.get(case, ())]
     valid = (all(fields) and numbers(text) == numbers(ref)
-             and not (fields and re.search(MARKS, unicodedata.normalize("NFKC", compact)))
+             and not (fields and any(map(_mark, unicodedata.normalize("NFKC", compact))))
              and all(c.isascii() or not c.isnumeric() or NUM.fullmatch(c) for c in text))
 
     def local_valid(part):
@@ -338,6 +353,8 @@ def choose(runs):
     reference = {x["id"]: x["segment_samples"] for x in runs[1, 4]["rows"]}
     if any(x["segment_samples"] != reference[x["id"]] for run in runs.values() for x in run["rows"]):
         raise ValueError("Non-comparable final input")
+    if not any(map(is_target, reference.values())):
+        raise ValueError("No target coverage")
     passed, excluded = {}, {}
     for t in CONFIGS[1:]:
         reasons, gains = [], []

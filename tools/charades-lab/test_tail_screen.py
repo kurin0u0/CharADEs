@@ -204,12 +204,14 @@ class Scoring(unittest.TestCase):
                     ("F4", "周三", "周3" + mark + "5", 0)]:
                 with self.subTest(case=case, changed=changed):
                     self.assert_bad_field(case, original, changed, field)
-        for raw in ("周三半", "周3分之一", "周三成", "周三百分之五", "周三又二分之一"):
+        for raw in ("周三半", "周3分之一", "周三成", "周三百分之五", "周三又二分之一",
+                    "周三分，之一", "周三又、二分之一"):
             with self.subTest(raw=raw):
                 self.assert_bad_field("F4", "周三", raw, 0)
         for raw in ("十五分钟半", "15分钟半", "百分之15分钟", "千分之十五分钟",
                     "三分之15分钟", "零下15分钟", "正十五分钟", "半15分钟",
-                    "负，15分钟", "正。15分钟", "∓、15分钟", "百分之，15分钟"):
+                    "负，15分钟", "正。15分钟", "∓、15分钟", "百分之，15分钟",
+                    "负：15分钟", "﹏“15分钟", "百，分，之15分钟"):
             with self.subTest(raw=raw):
                 self.assert_bad_field("F4", "十五分钟", raw, 1)
         self.assert_bad_field("F3", "第一杯", "第一杯半", 0)
@@ -597,6 +599,31 @@ class Observation(unittest.TestCase):
             self.assertEqual(value is not None, expected == "ok")
             self.assertGreater(info["wait_ms"], 2000)
             self.assertTrue(info["drained"])
+
+    def test_read_back_observed_timeout_and_busy_after_cleanup(self):
+        from tail_score import TEXTS, row, verify_record
+
+        first = TEXTS["F1"]
+        now = [0.]
+        def late(_):
+            now[0] = 2.001
+            return first
+
+        for status in ("timeout", "busy"):
+            with self.subTest(status=status):
+                listener = self.m.Observed(late, clock=lambda: now[0])
+                if status == "busy":
+                    listener.slot.acquire()
+                try:
+                    self.assertIsNone(listener.read(bytes(320000), first, threading.Event(), long=True))
+                finally:
+                    if status == "busy":
+                        listener.slot.release()
+                trace = listener.finish()
+                self.assertEqual(trace["status"], status)
+                result = row("F1-T-190", first, None, status, trace["wait_ms"])
+                result.update(trace=trace, final_matches=True, final_samples=160000, segment_samples=[160000])
+                verify_record(result)
 
     def test_worker_start_error_and_early_failure_before_delayed_wakeup(self):
         decoder = Mock()

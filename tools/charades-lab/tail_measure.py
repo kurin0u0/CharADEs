@@ -14,6 +14,11 @@ import acoustic
 from streaming_asr import MAX_PCM
 
 
+def is_target(lengths):
+    """One original segment, 8–12 seconds inclusive, counted after VAD."""
+    return len(lengths) == 1 and 128000 <= lengths[0] <= 192000
+
+
 def stratum(pcm):
     if not 0 < len(pcm) <= MAX_PCM or len(pcm) % 2:
         raise ValueError("Invalid final PCM")
@@ -21,8 +26,8 @@ def stratum(pcm):
     parts = list(acoustic.segments(pcm))
     if b"".join(parts) != pcm or any(not 0 < len(p) <= acoustic.MAX_AUDIO for p in parts):
         raise ValueError("Segment coverage")
-    return dict(samples=count, segments=len(parts), target=128000 <= count <= 192000 and len(parts) == 1,
-                lengths=[len(p) // 2 for p in parts])
+    lengths = [len(p) // 2 for p in parts]
+    return dict(samples=count, segments=len(parts), target=is_target(lengths), lengths=lengths)
 
 
 def vad(source, *, paced, feed, expected=None, submit=None):
