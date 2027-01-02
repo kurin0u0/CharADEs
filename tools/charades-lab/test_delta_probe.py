@@ -36,13 +36,17 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(source, bytes(51200+32)+SIGNAL+bytes(19200)+SIGNAL+bytes(64+48000))
 
     def test_loopback_probe_never_prints_replies_and_stops_on_misdirection(self):
-        def perform(case, hint):
+        def perform(case, hint, speech=BLUE):
             def read(turn, **kwargs):
                 yield hint
 
             row = dict(counts=dict(asr=0, vision=0), durations={})
             try:
-                return trial(case, row, bytes(51200)+SIGNAL+bytes(48000), {}, lambda _: BLUE, read)
+                return trial(case, row, bytes(51200)+SIGNAL+bytes(48000), {}, lambda _: speech, read)
+            except Stop:
+                self.assertNotIn("target", row["counts"])
+                self.assertNotIn("action", row["counts"])
+                raise
             finally:
                 self.assertEqual(row["counts"]["asr"], 1)
                 self.assertEqual(row["counts"]["vision"], 1)
@@ -54,5 +58,9 @@ class ProbeTests(unittest.TestCase):
             self.assertIsNone(perform(case, "看不到"))
         with self.assertRaisesRegex(Stop, "wrong_target"):
             perform(FIXED["P1"], "任务名称已存在")
-        with self.assertRaisesRegex(Stop, "wrong_target"):
+        with self.assertRaisesRegex(Stop, "unexpected_target"):
             perform(FIXED["N8.a"], "任务名称已存在")
+        alternate = BLUE.replace("别动其他提示", "别的提示都别改")
+        self.assertFalse(score_speech(FIXED["P1"], alternate)[1])
+        with self.assertRaisesRegex(Stop, "unverified_intent"):
+            perform(FIXED["P1"], "任务名称过长", alternate)

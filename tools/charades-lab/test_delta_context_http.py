@@ -17,6 +17,7 @@ BASE = CONTEXT.replace("任务名称过长", "名称超限")
 MISSING = form().replace("任务名称过长", "名称超限")
 PCM = bytes(range(160)) * 4
 GATES = ("prepare", "open", "proposing", "returning", "adopting")
+CHECKS = (*GATES[:2], "before_decode", "decoded", "recognized", *GATES[2:])
 
 
 class ContextHttpTests(unittest.TestCase):
@@ -121,7 +122,7 @@ class ContextHttpTests(unittest.TestCase):
                     action.assert_not_called()
                 code, data = reply
                 self.assertEqual((code, set(data)), (409, {"error"}))
-                self.assertEqual(visited, list(GATES[:GATES.index(gate) + 1]))
+                self.assertEqual(visited, list(CHECKS[:CHECKS.index(gate) + 1]))
                 state = client.state()
                 self.assertEqual((state["phase"], state["actions"], state["dev_url"]), ("FAILED", [], ""))
                 self.assertTrue(lab.keep and lab.task.path.is_dir())

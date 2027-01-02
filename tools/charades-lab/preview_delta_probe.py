@@ -142,12 +142,15 @@ class Observe:
             self.row["durations"]["vision"] = ms(time.monotonic()-start)
 
 
-def inspect_card(case, row, c, out, obs, stale):
+def inspect_card(case, row, c, out, obs, stale, meaning):
     lab = c.server.lab
     expected = expected_card(case)
     require(out["heard"] == obs.heard and out["region"] == "middle"
             and out["target"] == case.scene and out["color"] == case.outcome
             and obs.hint == LABELS[case.scene], "wrong_target")
+    # The target matches the controlled image but the whole utterance has not
+    # been verified. Still stop before requesting a draft. Do not call this a misread.
+    require(meaning, "unverified_intent")
     require(not stale.is_set(), "lost_grant")
     before = lab.diff
     row["stage"] = "target"
@@ -177,8 +180,8 @@ def verify(case, row, c, obs, out, stale):
     kind = out["kind"]
     row["stage"] = kind
     if kind == "target":
-        require(case.kind == "target" and meaning, "wrong_target")
-        inspect_card(case, row, c, out, obs, stale)
+        require(case.kind == "target", "unexpected_target")
+        inspect_card(case, row, c, out, obs, stale, meaning)
     else:
         require(set(out) == {"kind", "revision", "iteration"} and c.server.delta.current is None,
                 "echo_or_reference")
