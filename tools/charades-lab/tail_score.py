@@ -56,12 +56,13 @@ def _mark(c):
 
 def _boundary(text, *, before_amount=False):
     # Outside a raw token ignore punctuation for the cue check. Keep signs
-    # and numeric characters. Before a bare amount one decimal dot vetoes
-    # the match, even across another pause. An ellipsis is not one dot.
+    # and numeric characters. Before a bare amount, single dots (including
+    # middle dots) can be decimal marks even across pauses. Keep them as a
+    # veto there, but not before an ordinal/weekday. An ellipsis is not one dot.
     context = []
     for char in text:
         glyph = char if char.isnumeric() else unicodedata.normalize("NFKC", char)
-        if ((before_amount and glyph == ".")
+        if ((before_amount and glyph in (".", "·", "・", "‧", "\u2e31"))
                 or any(_mark(c) or not unicodedata.category(c).startswith("P") for c in glyph)):
             context.append(glyph)
     return "".join(context)
