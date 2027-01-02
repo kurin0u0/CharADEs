@@ -1047,6 +1047,377 @@ class RequestOrder(unittest.TestCase):
                     self.assertEqual(c.state()["spec"], card())
 
 
+class ProbeBatch(unittest.TestCase):
+    """In-memory B control. No actual synthesis, permission, device or model."""
+    @contextmanager
+    def control(self):
+        import os
+        import struct
+        import sys
+        import time
+        from types import SimpleNamespace
+        import preview_delta_probe as probe
+
+        read, write = os.pipe()
+        with os.fdopen(read, "rb", buffering=0) as reader, os.fdopen(write, "wb", buffering=0) as sender:
+            self.rows, self.calls = [], []
+            self.exit_fault = None
+            self.trigger = lambda key: None
+            self.halt = lambda: sender.write(bytes(16))
+            self.send = sender.write
+            self.pulse = lambda: sender.write(struct.pack("!QQ", time.monotonic_ns(), time.time_ns()))
+            self.disconnect = sender.close
+
+            def call(name):
+                self.calls.append(name)
+                self.trigger(name)
+
+            def fake_trial(case, row, *args, **kw):
+                call(case.id)
+                row["counts"].update(state=1, prepare=1, mounted=1, open=1, turn=1, asr=1, close=1)
+
+            def say(*args):
+                call("synthesis")
+                return bytes((0, 1))*640
+
+            @contextmanager
+            def local_model():
+                call("load_vision")
+                model = SimpleNamespace(running=lambda: "exit" not in self.calls or self.exit_fault == "alive")
+                try:
+                    yield model
+                finally:
+                    call("exit")
+                    if self.exit_fault == "exception":
+                        raise RuntimeError("not for output")
+
+            modules = dict(speech_server=SimpleNamespace(load_decoder=lambda: call("load_asr")),
+                           realtime_local=SimpleNamespace(local_model=local_model))
+
+            def lookup():
+                if self.exit_fault != "socket":
+                    raise FileNotFoundError
+
+            with patch.dict(sys.modules, modules), patch.object(sys, "stdin", reader), \
+                    patch.object(probe, "trial", fake_trial), patch.object(probe, "emit", self.rows.append), \
+                    patch.object(probe, "socket_directory", return_value=SimpleNamespace(lstat=lookup)), \
+                    patch.object(probe, "synthesize", say):
+                yield probe
+
+    def test_first_stop_before_synthesis(self):
+        with self.control() as probe:
+            self.halt()
+            rc = probe.run()
+            self.assertEqual(self.calls, [])
+            self.assertEqual(rc, 2)
+            self.assert_stopped()
+
+    def test_stop_after_case_admission(self):
+        with self.control() as probe:
+            self.pulse()
+            self.trigger = lambda name: self.halt() if name == "P1" else None
+            rc = probe.run()
+            self.assertNotIn("P2", self.calls)
+            self.assertEqual(self.calls[-2:], ["P1", "exit"])
+            self.assertEqual(rc, 2)
+            self.assert_stopped()
+
+    def test_full_single_pass(self):
+        from delta_cases import cases
+        from delta_extra import additional
+
+        with self.control() as probe:
+            self.pulse()
+            rc = probe.run()
+            keys = [c.id for c in cases() if not c.injected] + [c.id for c in additional()]
+            self.assertEqual(len(keys), 61)
+            self.assertEqual(self.calls[self.calls.index("load_vision")+1:-1], keys)
+            self.assertEqual([r["id"] for r in self.rows if "id" in r], keys)
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.rows[-1], dict(stage="ready"))
+            self.assertNotIn("released", [r["stage"] for r in self.rows])
+            self.assertEqual(self.calls[-1], "exit")
+
+
+    def test_stop_during_load_work_and_shutdown(self):
+        for at in ("synthesis", "load_asr", "load_vision", "exit"):
+            with self.subTest(at=at), self.control() as probe:
+                self.pulse()
+                self.trigger = lambda name: self.halt() if name == at else None
+                self.assertEqual(probe.run(), 2)
+                self.assertEqual(self.calls[self.calls.index(at)+1:], ["exit"] if at == "load_vision" else [])
+                self.assert_stopped()
+
+    def assert_stopped(self):
+        events = {r["stage"]: r for r in self.rows}
+        self.assertEqual(self.rows[-1]["stage"], "stopped")
+        self.assertNotIn("ready", events)
+        self.assertNotIn("released", events)
+        self.assertEqual(events["stop_confirmed"]["admitted"], events["resources"]["admitted"])
+        self.assertEqual(events["drain"], dict(stage="drain", active={}, new_admissions=0))
+        self.assertEqual(events["resources"]["cleanup"], "confirmed")
+
+    def test_missing_control_and_uncertain_exit(self):
+        import json
+        for fault in ("missing", "eof", "exception", "alive", "socket"):
+            with self.subTest(fault=fault), self.control() as probe:
+                if fault != "missing":
+                    self.pulse()
+                if fault == "eof":
+                    self.disconnect()
+                self.exit_fault = fault
+                rc = probe.run()
+                if fault in ("missing", "eof"):
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(rc, 2)
+                    self.assert_stopped()
+                else:
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(self.rows[-1]["stage"], "abnormal")
+                    self.assertEqual(self.rows[-2]["socket" if fault == "socket" else "model"], "unknown")
+                    self.assertNotIn("not for output", json.dumps(self.rows))
+
+    def test_freshness_in_both_clocks(self):
+        import sys
+        from delta_stop import FRAME, GAP, Monitor
+
+        for channel in (0, 1):
+            for offset in (-1, GAP-1, GAP):
+                for queued in (False, True):
+                    with self.subTest(channel=channel, offset=offset, queued=queued), self.control():
+                        monitor = Monitor(sys.stdin.fileno())
+                        start = (GAP, GAP)
+                        now = [GAP+1, GAP+1]
+                        now[channel] = GAP+offset
+                        with patch("delta_stop.time") as clock:
+                            clock.monotonic_ns.return_value, clock.time_ns.return_value = now
+                            self.send(FRAME.pack(*start))
+                            if queued:
+                                self.send(FRAME.pack(*now))
+                            self.assertEqual(monitor() is None, offset == GAP-1)
+        with self.control() as probe:
+            self.send(b"x")
+            self.assertEqual(probe.run(), 2)
+            self.assertEqual(self.calls, [])
+            self.assert_stopped()
+
+    def test_stop_reaches_callbacks_and_both_delivery_waits(self):
+        for stage in ("normal", "asr", "vision", "asr_error", "vision_error", "target", "draft",
+                      "before_action", "accepted"):
+            with self.subTest(stage=stage):
+                self.loopback(stage)
+
+    def loopback(self, stage):
+        from delta_cases import BLUE, cases
+        from delta_stop import Batch, Halt
+        from preview_delta import Session
+        import preview_delta_probe as probe
+
+        case = next(c for c in cases() if c.id == "P1")
+        stop, confirmed = threading.Event(), threading.Event()
+        log, calls = [], []
+        row = dict(stage="start", counts=dict(asr=0, vision=0), durations={})
+
+        def collect(entry):
+            log.append(entry)
+            if entry["stage"] == "stop_confirmed":
+                confirmed.set()
+
+        batch = Batch(lambda: "requested" if stop.is_set() else None, collect)
+        original, proof, adopt = Session.delivered, probe.delivery_proof, probe.Meter.adopt
+
+        def callback(name):
+            calls.append(name)
+            if name == stage:
+                stop.set()
+                if not confirmed.wait(5):
+                    calls.append("timeout")
+            elif stage == name+"_error":
+                raise probe.Stop("callback")
+
+        def decode(data):
+            callback("asr")
+            return BLUE
+
+        def model(turn, **kwargs):
+            callback("vision")
+            yield "任务名称过长"
+
+        def writer(delta, session, ref):
+            if delta.current and delta.current.stage == stage:
+                return  # Hold this receipt while the probe waits.
+            original(delta, session, ref)
+
+        def delivery(client, phase, ref, stale):
+            changed = client.server.delta.delivery
+            wait = changed.wait
+
+            def waiting(timeout):
+                stop.set()
+                return wait(timeout)
+
+            if phase == stage:
+                with patch.object(changed, "wait", waiting):
+                    return proof(client, phase, ref, stale)
+            return proof(client, phase, ref, stale)
+
+        def adoption(client, draft):
+            if stage == "before_action":
+                stop.set()
+            result = adopt(client, draft)
+            if stage == "accepted":
+                stop.set()
+                self.assertTrue(confirmed.wait(5))
+            return result
+
+        samples = bytes(5760)
+        info = dict(kind="middle", samples=1, origin=1845, candidate=0, t0=320)
+        replay = info, (1, 1, b"\xff\0\0"), samples
+        batch.watcher.start()
+        try:
+            with patch.object(probe, "replay", return_value=replay), patch.object(Session, "delivered", writer), \
+                    patch.object(probe, "delivery_proof", delivery), patch.object(probe.Meter, "adopt", adoption):
+                try:
+                    probe.trial(case, row, samples, {}, decode, model, batch=batch)
+                except (probe.Stop, Halt):
+                    self.assertNotIn(stage, ("normal", "accepted"))
+                self.assertEqual(calls, ["asr"] if stage.startswith("asr") else ["asr", "vision"])
+                sent_target = stage in ("normal", "draft", "before_action", "accepted")
+                self.assertEqual(row["counts"].get("target", 0), int(sent_target))
+                self.assertEqual(row["counts"].get("action", 0), int(stage in ("normal", "accepted")))
+                self.assertEqual(row["counts"]["close"], 1)
+                if stage in ("normal", "accepted"):
+                    self.assertEqual(row["adoption"], "accepted")
+                if stage != "normal":
+                    self.assertTrue(confirmed.wait(5))
+                    for name in ("live", "case", "asr", "vision", "target", "action"):
+                        with self.assertRaises(Halt):
+                            batch.check(name)
+                    self.assertEqual(dict(batch.admitted), batch.frozen)
+                    self.assertEqual(dict(+batch.active), {})
+        finally:
+            batch.done.set()
+            batch.watcher.join(2)
+            self.assertFalse(batch.watcher.is_alive())
+
+
+    def test_stop_between_halves_and_after_first_lease(self):
+        import sys
+        from delta_cases import cases
+        from delta_stop import Batch, Halt, Monitor
+
+        y15 = next(c for c in cases() if c.id == "Y15")
+        for event in ("disconnect", "frame", "signal"):
+            with self.subTest(event=event), self.control() as probe:
+                self.pulse()
+                batch = Batch(Monitor(sys.stdin.fileno()), self.rows.append)
+                stop = {"disconnect": self.disconnect, "frame": self.halt, "signal": batch.signal}[event]
+                self.trigger = lambda name: stop()
+                with self.assertRaises(Halt):
+                    probe.render(y15, batch)
+                self.assertEqual(self.calls, ["synthesis"])
+                self.assertEqual(batch.frozen, {"synthesis": 1})
+                with self.assertRaises(Halt):
+                    batch.check("load_asr")
+
+    def test_guard_reads_only_expected_local_counters(self):
+        import io
+        import delta_supervisor as parent
+
+        data = "Sleep Count:1\nDark Wake Count: 2\nUser Wake Count:3\n"
+        with patch("delta_supervisor.subprocess.check_output", side_effect=[data, "0"]):
+            self.assertEqual(parent.observation(), ([1, 2, 3], 0))
+        with patch("delta_supervisor.subprocess.check_output", return_value="Sleep Count:1"), \
+                patch("delta_supervisor.subprocess.Popen") as launch:
+            window = parent.Window(parent.time.time_ns()+30_000_000_000)
+            log = io.BytesIO()
+            self.assertEqual(parent.launch(window, io.BytesIO(), log), 2)
+            launch.assert_not_called()
+            self.assertIn(b"not_started", log.getvalue())
+
+    def test_guard_checks_local_continuity_before_each_pulse(self):
+        from delta_supervisor import Window, GAP
+
+        base = ([1, 2, 3], 0)
+        for event in ("normal", "start_hot", "sleep", "wake", "thermal", "error", "signal", "gap", "wall"):
+            with self.subTest(event=event), patch("delta_supervisor.observation") as observe, \
+                    patch("delta_supervisor.time") as clock:
+                clock.monotonic_ns.return_value = clock.time_ns.return_value = GAP
+                window = Window(10*GAP)
+                observe.return_value = (base[0], 1) if event == "start_hot" else base
+                self.assertEqual(bool(window.sample()), event != "start_hot")
+                observe.return_value = {"sleep": ([2, 2, 3], 0), "wake": ([1, 2, 4], 0),
+                                        "thermal": (base[0], 2)}.get(event, base)
+                if event == "error":
+                    observe.side_effect = OSError
+                if event == "signal":
+                    window.interrupt()
+                clock.time_ns.return_value = 2*GAP if event == "wall" else GAP+1
+                clock.monotonic_ns.return_value = 2*GAP if event == "gap" else GAP+1
+                self.assertEqual(bool(window.sample()), event == "normal")
+                if event != "normal":
+                    self.assertIsNone(window.sample())
+
+    def test_only_parent_can_seal_after_observed_exit(self):
+        import io
+        import json
+        import os
+        import subprocess
+        from unittest.mock import Mock
+        from delta_supervisor import FRAME, supervise
+
+        def finish(rows, rc, *, late=False, veto=False, leftover=False, hang=False, closed=False):
+            monitor = Mock(stop=False)
+            pulse = FRAME.pack(1, 1)
+            monitor.sample.side_effect = ([None if veto else pulse] if closed or veto else []) + [
+                None if late else pulse]
+            proc, directory = Mock(), Mock()
+            proc.poll.return_value = None if veto or closed else rc
+            timeout = subprocess.TimeoutExpired("stub", 1)
+            proc.wait.side_effect = ([timeout] if veto or closed else []) + [timeout if hang else rc]
+            directory.iterdir.return_value = iter([1] if leftover else [])
+            stats = io.BytesIO(b"".join(json.dumps(r).encode()+b"\n" for r in rows))
+            control = io.BytesIO()
+            reader, writer = os.pipe()
+            with os.fdopen(reader, "rb") as pipe:
+                if closed:
+                    pipe.close()
+                code = supervise(monitor, proc, writer, stats, control, directory)
+                if not closed:
+                    self.assertEqual(pipe.read(), bytes(FRAME.size) if veto else b"")
+            events = [json.loads(line)["stage"] for line in control.getvalue().splitlines()]
+            self.assertEqual(stats.getvalue().count(b'"released"'), int(code == 0))
+            if hang:
+                self.assertEqual(events[-1], "exit_unknown")
+            return code
+
+        with self.control() as probe:
+            self.pulse()
+            self.assertEqual(probe.run(), 0)
+            rows = self.rows
+        self.assertEqual(finish(rows, 0), 0)
+        self.assertEqual(finish(rows, 0, closed=True), 0)
+        self.assertEqual(finish(rows[:-1], 0, closed=True), 1)
+        self.assertEqual(finish(rows, 0, closed=True, late=True), 2)
+        self.assertEqual(finish(rows, 0, closed=True, veto=True), 2)
+        self.assertEqual(finish(rows, 0, closed=True, hang=True), 1)
+        self.assertEqual(finish(rows, 0, late=True), 2)
+        self.assertEqual(finish(rows, 0, veto=True), 2)
+        self.assertEqual(finish(rows, 0, leftover=True), 1)
+        self.assertEqual(finish(rows, 1), 1)
+        self.assertEqual(finish(rows, 0, hang=True, veto=True), 1)
+        for missing in (0, 1, 56, 61, 62, 63):
+            self.assertEqual(finish(rows[:missing]+rows[missing+1:], 0), 1)
+        incomplete = [rows[0], {**rows[1], "counts": {}}, *rows[2:]]
+        self.assertEqual(finish(incomplete, 0), 1)
+        with self.control() as probe:
+            self.halt()
+            self.assertEqual(probe.run(), 2)
+            self.assertEqual(finish(self.rows, 2, veto=True), 2)
+            for phase in ("stop_requested", "stop_confirmed", "drain", "resources", "stopped"):
+                self.assertEqual(finish([r for r in self.rows if r["stage"] != phase], 2, veto=True), 1)
+
+
 class ProbeDelivery(unittest.TestCase):
     """Keep the HTTP adapter intact. Control when the in-process writer publishes its receipt."""
 

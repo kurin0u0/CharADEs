@@ -2,11 +2,16 @@
 
 import argparse
 import json
+import os
+import signal
+import sys
+import tempfile
 import threading
 import time
 from array import array
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from math import inf
+from pathlib import Path
 from subprocess import SubprocessError
 
 from delta_cases import cases
@@ -17,6 +22,7 @@ from delta_fixture import card, published
 from delta_http import experiment
 from delta_media import LABELS, replay
 from delta_score import expected_card, score_speech
+from delta_stop import Batch, Halt, Monitor, work
 from mandarin_probe import synthesize
 from preview_recall import PROMPT, _hint
 from visual import encode_png
@@ -71,11 +77,12 @@ def proof(times):
     return {k: ms(times[k]-values[0]) for k in fields}
 
 
-def render(case):
+def render(case, batch=None):
     # Split only at the frozen Y15 boundary. Remove synthesized silence at
     # that join, preserving the first and last non-silent samples on both sides.
     def say(s):
-        return synthesize(s, "Tingting", 190)
+        with work(batch, "synthesis"):
+            return synthesize(s, "Tingting", 190)
 
     if case.id == "Y15":
         left, right = case.speech.rsplit("，", 1)
@@ -88,32 +95,41 @@ def render(case):
     return bytes(51200) + audio + bytes(48000)
 
 
-def sources(plan):
+def sources(plan, batch):
     # Render once, before any recognition. No retries or input replacement.
     out = {}
     for case in plan:
         if case.speech not in out:
             try:
-                out[case.speech] = render(case)
+                out[case.speech] = render(case, batch)
             except (OSError, SubprocessError, ValueError, StopIteration):
                 out[case.speech] = None
     return out
 
 
 class Meter(Client):
-    def __init__(self, server, row, timer):
+    def __init__(self, server, row, timer, batch=None):
         super().__init__(server)
         self.row, self.timer = row, timer
+        self.batch = batch
 
     def request(self, op, *args, **kwargs):
         counts = self.row["counts"]
-        counts[op] = counts.get(op, 0) + 1
         if op == "close":  # Cleanup never depends on a working timer.
+            counts[op] = counts.get(op, 0) + 1
             return super().request(op, *args, **kwargs)
-        require(not self.server.delta.clock_fault, "clock_mismatch")
-        start = self.timer()
-        result = super().request(op, *args, **kwargs)
-        end = self.timer()
+        with work(self.batch, op):
+            require(not self.server.delta.clock_fault, "clock_mismatch")
+            if op == "action":
+                self.row["adoption"] = "unknown"
+            counts[op] = counts.get(op, 0) + 1
+            start = self.timer()
+            result = super().request(op, *args, **kwargs)
+            try:
+                end = self.timer()
+            finally:
+                if op == "action" and result[0] == 200:
+                    self.row["adoption"] = "accepted"
         require(not self.server.delta.clock_fault, "clock_mismatch")
         if op in ("turn", "target", "action"):
             self.row["durations"][op] = ms(end - start)
@@ -145,6 +161,8 @@ def heartbeat(client):
     finally:
         done.set()
         runner.join(32)
+        if runner.is_alive() and client.batch is not None:
+            client.batch.cleanup_unknown = True
         require(not runner.is_alive(), "unconfirmed_exit")
         client.close()
 
@@ -152,13 +170,23 @@ def heartbeat(client):
 class Observe:
     """Measure actual arguments and responses without feeding expectations back."""
 
-    def __init__(self, decode, model, row, pcm, frame, timer):
+    def __init__(self, decode, model, row, pcm, frame, timer, batch=None):
         self.decode, self.model, self.row = decode, model, row
+        self.batch = batch
         self.pcm, self.frame, self.timer = pcm, frame, timer
         self.heard = self.hint = ""
         self.violation = False
 
     def asr(self, data):
+        with work(self.batch, "asr"):
+            try:
+                return self._decode(data)
+            except Stop:
+                if self.batch:
+                    self.batch.check(fault="callback")
+                raise
+
+    def _decode(self, data):
         self.row["counts"]["asr"] += 1
         if self.row["counts"]["asr"] != 1 or data != self.pcm:
             self.violation = True
@@ -171,6 +199,15 @@ class Observe:
             self.row["durations"]["asr"] = ms(self.timer()-start)
 
     def vision(self, turn, **kwargs):
+        with work(self.batch, "vision"):
+            try:
+                yield from self._vision(turn, **kwargs)
+            except Stop:
+                if self.batch:
+                    self.batch.check(fault="callback")
+                raise
+
+    def _vision(self, turn, **kwargs):
         self.row["counts"]["vision"] += 1
         if (self.row["counts"]["vision"] != 1 or not self.frame or
                 kwargs != dict(image=encode_png(self.frame), audio=b"", text=PROMPT,
@@ -264,13 +301,35 @@ def verify(case, row, c, obs, out, stale):
     return None
 
 
-def trial(case, row, samples, paired, decode, model, timer=None):
+@contextmanager
+def fixture(case, obs, batch):
+    # Register each closer before the next admission. Keep the grant attached
+    # through any outstanding HTTP operation. No product route is changed.
+    stack = ExitStack()
+    try:
+        with work(batch, "project"):
+            lab = stack.enter_context(published(case.limit))
+        with work(batch, "listener"):
+            server = stack.enter_context(experiment(lab, obs.asr, obs.vision))
+        with batch.bind(server.delta) if batch else nullcontext():
+            yield lab, server
+    finally:
+        try:
+            stack.close()
+        except Exception:
+            if batch:
+                batch.cleanup_unknown = True
+            raise
+
+
+def trial(case, row, samples, paired, decode, model, timer=None, batch=None):
     timer = timer or Measurements()
     if samples is None:
         return "synthesis"
     row["stage"] = "replay"
     try:
-        info, frame, pcm = replay(case.scene, samples)
+        with work(batch, "replay"):
+            info, frame, pcm = replay(case.scene, samples)
     except (ValueError, OSError, SubprocessError):
         return "replay"
     start = max(0, info["candidate"] - 63*320)
@@ -284,14 +343,16 @@ def trial(case, row, samples, paired, decode, model, timer=None):
         require(paired.setdefault(case.speech, pcm) == pcm, "pcm_mismatch")
         if frame:
             require(paired.setdefault(case.scene, frame) == frame, "frame_mismatch")
-    obs = Observe(decode, model, row, pcm, frame, timer)
+    obs = Observe(decode, model, row, pcm, frame, timer, batch)
     row["stage"] = "prepare"
-    with published(case.limit) as lab, experiment(lab, obs.asr, obs.vision) as server:
-        c = Meter(server, row, timer)
+    with fixture(case, obs, batch) as (lab, server):
+        c = Meter(server, row, timer, batch)
         c.open()
         with heartbeat(c) as stale:
             row["stage"] = "turn"
             status, out = c.binary(info["kind"], frame, pcm)
+            if batch:
+                batch.check()  # A worker exception may have become an HTTP error.
             # Read-only observations after routing. Never emit text or media.
             if not obs.violation and row["counts"]["asr"] == 1:
                 flags = diagnose(case, obs.heard, samples, start, end)
@@ -316,43 +377,100 @@ def emit(row):
     print(json.dumps(row, ensure_ascii=True, allow_nan=False), flush=True)
 
 
-def run():
+def socket_directory(model):
+    # The fresh local_model partial carries this instance's private Unix socket.
+    # Retain only this path in memory. Never enumerate /tmp or delete anything.
+    path = Path(model.args[0])
+    require(path.name == "vision.sock" and path.parent.parent == Path("/tmp")
+            and path.parent.name.startswith("charades-") and path.is_socket(), "unconfirmed_socket")
+    return path.parent
+
+
+def measure(batch, load_decoder, local_model):
+    plan = [c for c in cases() if not c.injected] + list(additional())
+    require(len(plan) == 61, "denominator")
+    inputs, paired = sources(plan, batch), {}
+    timer = Measurements()
+    with batch.work("load_asr"):
+        start = timer()
+        decode = load_decoder()
+        loaded = timer()
+    stack, model, directory = ExitStack(), None, None
+    try:
+        with batch.work("load_vision"):
+            batch.model_exit = batch.socket_cleanup = "unknown"
+            model = stack.enter_context(local_model())
+            directory = socket_directory(model)
+        batch.record(stage="load", durations=dict(asr=ms(loaded-start), vision=ms(timer()-loaded)))
+        for case in plan:
+            with batch.work("case"):
+                row = dict(id=case.id, layer="B-extra" if case.id.startswith("N13.pixel.") else "B",
+                           durations={}, tokens=None, counts=dict(asr=0, vision=0), lexical="not_scored",
+                           task=False, stage="start", failure="unconfirmed")
+                try:
+                    row["failure"] = trial(case, row, inputs[case.speech], paired, decode, model, timer, batch)
+                    require(model.running(), "model_exit")
+                    row["task"] = row["failure"] is None
+                    batch.completed += 1
+                except Halt:
+                    row["failure"] = "interrupted"
+                    raise
+                except Stop as error:
+                    row["failure"] = str(error)
+                    raise
+                finally:
+                    batch.record(**row)
+    finally:
+        stack.close()
+        if model is not None and not model.running():
+            batch.model_exit = "exited"
+        if directory is not None:
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                batch.socket_cleanup = "removed"
+
+
+def run(control_fd=None):
     from realtime_local import local_model
     from speech_server import load_decoder
 
-    plan = [c for c in cases() if not c.injected] + list(additional())
-    require(len(plan) == 61, "denominator")
-    inputs, paired = sources(plan), {}
-    timer = Measurements()
-    start = timer()
-    decode = load_decoder()
-    loaded = timer()
-    with local_model() as model:
-        emit(dict(stage="load", durations=dict(asr=ms(loaded-start), vision=ms(timer()-loaded))))
-        for case in plan:
-            row = dict(id=case.id, layer="B-extra" if case.id.startswith("N13.pixel.") else "B",
-                       durations={}, tokens=None, counts=dict(asr=0, vision=0), lexical="not_scored",
-                       task=False, stage="start", failure="unconfirmed")
-            try:
-                row["failure"] = trial(case, row, inputs[case.speech], paired, decode, model, timer)
-                require(model.running(), "model_exit")
-                row["task"] = row["failure"] is None
-            except Stop as error:
-                row["failure"] = str(error)
-                raise
-            finally:
-                emit(row)
-    require(not model.running(), "unconfirmed_exit")
-    emit(dict(stage="released", counts={"B": 56, "B-extra": 5}))
+    try:
+        monitor = Monitor(sys.stdin.fileno() if control_fd is None else control_fd)
+    except (OSError, ValueError):
+        def monitor():
+            return "monitor_lost"
+    batch = Batch(monitor, emit)
+    if control_fd is not None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, batch.signal)
+    failed = False
+    batch.watcher.start()
+    try:
+        measure(batch, load_decoder, local_model)
+    except Halt:
+        pass
+    except (Stop, AssertionError) as exc:
+        # Cancellation can also surface as HTTP 409 or an interrupted wait.
+        failed = not (batch.reason and exc.args in (("lost_grant",), ("unproven_return",), (("HTTP", 409),)))
+    except Exception:
+        failed = True
+    return batch.finish(failed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--monitored", action="store_true", help=argparse.SUPPRESS)
+    if not parser.parse_args().monitored:
+        parser.error("use delta_supervisor.py in an approved local window")
     try:
-        run()
-    except Exception as exc:
-        # No model output, process path, media or credentials in the evidence.
-        emit(dict(stage="stopped", failure=type(exc).__name__))
+        # Don't pass the control channel to unrelated child commands.
+        fd = os.dup(0)
+        with open(os.devnull, "rb") as empty:
+            os.dup2(empty.fileno(), 0)
+        require(Path(tempfile.gettempdir()).samefile(os.environ["TMPDIR"]), "workspace")
+        raise SystemExit(run(fd))
+    except Exception:
+        emit(dict(stage="abnormal"))
         raise SystemExit(1) from None
