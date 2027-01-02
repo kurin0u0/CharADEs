@@ -2,7 +2,7 @@
 
 2027-01-01 起草，2027-01-02 送审 · [#97](https://github.com/kurin0u0/CharADEs/issues/97) · [#73](https://github.com/kurin0u0/CharADEs/issues/73) · [项目 Spec](../01-requirements/project-spec-opus.md) AC-2.1 至 AC-2.3、AC-5.2 · [语音和画面规划第 4 项](../02-design/backend/voice-video-plan-astra.md#计划顺序与交付边界)
 
-**本单只定契约。** 新入口默认关闭，尚未实现。没有改变任何现行授权、协议或启动方式。原[只读回看](../preview-recall/spec-astra.md)和本人验收继续独立。
+**#97 契约已合入，#111 仅在隔离进程验证。** 见[验证记录](isolated-results-astra.md)。日常入口保持关闭。没有改变任何现行授权、协议或启动方式。原[只读回看](../preview-recall/spec-astra.md)和本人验收继续独立。
 
 ## 用户能核对什么
 
