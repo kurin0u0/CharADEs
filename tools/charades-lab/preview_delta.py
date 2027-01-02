@@ -1,0 +1,339 @@
+"""One isolated, expiring preview suggestion. No routes in the ordinary ProjectServer."""
+
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from math import inf
+
+import delta_project
+import preview_recall
+from delta_intent import parse_request
+from realtime import Turn
+
+
+class Expired(Exception):
+    pass
+
+
+class Unavailable(Exception):
+    pass
+
+
+@dataclass
+class Grant:
+    context: object
+    session: str
+    mount: str
+    started: float
+    stage: str = "prepared"
+    loaded: bool = False
+    live_until: float = inf
+    until: float = inf
+    ref: str = ""
+    target: str = ""
+    color: str = ""
+    draft: dict | None = None
+    turn: Turn | None = None
+
+    def identity(self):
+        return dict(revision=self.context.revision, iteration=self.context.iteration)
+
+    def deadline(self):
+        return min(self.started + 300, self.until, self.live_until)
+
+
+class Session:
+    """Lock order: project, then gate. No Git/model/wait inside gate."""
+
+    def __init__(self, lab, decode, model, clock=time.monotonic):
+        self.lab, self.decode, self.model = lab, decode, model
+        self.clock = clock
+        self.gate = threading.Lock()
+        self.current = self.worker = None
+        self.retired = []
+        self.last = -inf
+        self.observe = lambda stage: None  # Controlled fault barrier, outside gate.
+        self.times = {}
+
+    def _forget(self, g):
+        if g is not None and g is self.current:
+            self.current = None
+            g.ref, g.draft = "", None
+            if g.turn:
+                g.turn.cancelled.set()
+                self.retired.append(g.turn)
+
+    def invalidate(self, session=None):
+        with self.gate:
+            g = self.current
+            if not g or (session is not None and session != g.session):
+                return
+            self._forget(g)
+        self.expire()
+
+    def _now(self):
+        now = self.clock()
+        if not self.last <= now < inf:
+            self._forget(self.current)
+            raise Expired
+        self.last = now
+        return now
+
+    def _fresh(self):
+        g = self.current
+        now = self._now()
+        if g and now >= g.deadline():
+            self._forget(g)
+        return now
+
+    def expire(self):
+        # Any request can discover expiry. Drain callbacks outside the gate even if
+        # that request has already unbound the grant, or the clock stepped back.
+        with self.gate:
+            try:
+                self._fresh()
+            except Expired:
+                pass
+            retired, self.retired = self.retired, []
+        for turn in retired:
+            turn.cancel()
+
+    def _check(self, g, stage=None):
+        now = self._fresh()
+        if not g or g is not self.current or (stage and g.stage != stage):
+            raise Expired
+        return now
+
+    def _find(self, session, revision):
+        g = self.current
+        self._check(g)
+        if g.session != session or g.context.revision != revision:
+            raise Expired
+        return g
+
+    def _bound(self, g):
+        # Called inside both locks. Full Git checks run separately.
+        self._check(g)
+        lab, ctx = self.lab, g.context
+        if (lab.phase != "PREVIEW_ALIGN" or lab.keep or lab.revision != ctx.revision
+                or lab.iteration != ctx.iteration or lab.task is not ctx.task
+                or lab.runtime is not ctx.runtime or not lab.runtime.running
+                or lab.runtime.generation != ctx.generation or lab.runtime.url != ctx.address
+                or lab.runtime.exit_unconfirmed):
+            self._forget(g)
+            raise Expired
+
+    def state(self):
+        with self.lab.lock:
+            state = self.lab.state()
+            state["preview_delta"] = True
+            with self.gate:
+                self._fresh()
+                g = self.current
+                if g and g.stage == "draft":
+                    self._bound(g)
+                    state["actions"] = [*state["actions"], "adopt_delta"]
+            return state
+
+    def _vacant(self):
+        self._fresh()
+        if self.current or (self.worker and self.worker.is_alive()):
+            raise Expired
+
+    def prepare(self, revision):
+        with self.lab.lock:
+            with self.gate:
+                self._vacant()
+            if self.lab.revision != revision:
+                raise Expired
+            self.observe("prepare")
+            ctx = delta_project.snapshot(self.lab)
+            with self.gate:
+                self._vacant()
+                g = Grant(ctx, secrets.token_hex(24), secrets.token_hex(16), self._now())
+                g.until = g.started + 5
+                self.current = g
+                return dict(session=g.session, mount=g.mount, **g.identity())
+
+    def loaded(self, mount, runtime, fault):
+        # Trusted publication double. The listener exposes no route to this method.
+        with self.gate:
+            g = self.current
+            if not g or mount != g.mount:
+                return
+            if (fault or g.loaded or g.stage != "prepared" or runtime is not g.context.runtime
+                    or runtime.generation != g.context.generation):
+                self._forget(g)
+            else:
+                g.loaded = True
+
+    def mounted(self, session, revision, mount):
+        with self.lab.lock, self.gate:
+            g = self._find(session, revision)
+            self._bound(g)
+            self._check(g, "prepared")
+            if g.mount != mount or not g.loaded:
+                self._forget(g)
+                raise Expired
+            g.stage, g.until = "bound", g.started + 60
+            return {"bound": True}
+
+    def _verify(self, g, stage):
+        self.observe(stage)
+        with self.gate:
+            self._check(g)
+        try:
+            delta_project.snapshot(self.lab, g.context)
+        except Exception:
+            self.invalidate(g.session)
+            raise
+
+    def open(self, session, revision, mount):
+        with self.lab.lock:
+            with self.gate:
+                g = self._find(session, revision)
+                self._check(g, "bound")
+                if mount != g.mount:
+                    self._forget(g)
+                    raise Expired
+            self._verify(g, "open")
+            with self.gate:
+                self._bound(g)
+                g.live_until = self._check(g, "bound") + 3
+                g.stage, g.until = "open", inf
+                return dict(session=g.session, **g.identity())
+
+    def live(self, session, revision):
+        with self.gate:
+            g = self._find(session, revision)
+            if g.stage in ("prepared", "bound"):
+                raise Expired
+            g.live_until = self._check(g) + 3
+            return {"active": True}
+
+    def close(self, session):
+        self.invalidate(session)
+        return {"closed": True}
+
+    def _recognize(self, g, pcm, region, frame):
+        def check():
+            with self.lab.lock, self.gate:
+                self._bound(g)
+
+        with self.lab.lock:
+            self._verify(g, "before_decode")
+        check()
+        heard = self.decode(pcm)
+        with self.lab.lock:
+            self._verify(g, "decoded")
+        check()
+        choice = parse_request(heard)
+        if choice in ("deep_green", "deep_blue", "red"):
+            if frame is None:
+                choice = "ambiguous" if region == "multiple" else "unseen"
+            else:
+                text = preview_recall.read_hint(self.model, g.turn, frame, g.context.iteration, check)
+                target = {"任务名称过长": "length", "任务名称已存在": "duplicate"}.get(text)
+                if not target:
+                    choice = "unseen"
+                elif choice == "red":
+                    choice = "unchanged"
+                else:
+                    return dict(kind="target", target=target, color=choice, heard=heard, region=region)
+        return {"kind": choice}
+
+    def turn(self, session, revision, pcm, region, frame, received):
+        result = []
+
+        def run():
+            try:
+                result.append(self._recognize(g, pcm, region, frame))
+            except Exception:
+                # Never include decoder output or native errors in a response.
+                pass
+
+        with self.gate:
+            g = self._find(session, revision)
+            self._check(g, "open")
+            g.stage, g.until = "recognizing", received + 25
+            self._check(g)
+            g.turn = Turn(1)
+            self.worker = worker = threading.Thread(target=run)
+            try:
+                worker.start()
+            except RuntimeError:
+                self.worker = None
+                self._forget(g)
+                raise Unavailable from None
+        # Closing a session never releases a decoder still in native code.
+        while worker.is_alive():
+            worker.join(.02)
+            self.expire()
+            with self.gate:
+                self._check(g)
+        with self.lab.lock:
+            self._verify(g, "recognized")
+            return self._issue_target(g, result)
+
+    def _issue_target(self, g, result):
+        with self.gate:
+            self._bound(g)
+            if not result:
+                self._forget(g)
+                raise Unavailable
+            out = result[0] | g.identity()
+            if out["kind"] == "target":
+                g.target, g.color = out["target"], out["color"]
+                g.ref = out["target_ref"] = secrets.token_hex(24)
+                g.until = self._check(g, "recognizing") + 30
+                g.stage = "target"
+            else:
+                self._forget(g)
+            return out
+
+    def _consume(self, session, revision, stage, ref):
+        g = self._find(session, revision)
+        self._check(g, stage)
+        if not secrets.compare_digest(g.ref, ref):
+            raise Expired
+        g.ref = ""
+        return g
+
+    def target(self, session, revision, target_ref, received):
+        with self.gate:
+            g = self._consume(session, revision, "target", target_ref)
+            g.stage, g.until = "proposing", received + 5
+            self.times = dict(received=received, queued=self._now())
+            self._check(g)
+        with self.lab.lock:
+            self.times["started"] = self.clock()
+            try:
+                self._verify(g, "proposing")
+                draft = delta_project.propose(g.context, g.target, g.color)
+                self._verify(g, "returning")
+                with self.gate:
+                    self._bound(g)
+                    ref = secrets.token_hex(24)
+                    g.until = self._check(g, "proposing") + 30
+                    g.stage, g.ref, g.draft = "draft", ref, draft.copy()
+                    return dict(kind="draft", target=g.target, color=g.color, spec=draft,
+                                draft_ref=ref, **g.identity())
+            except Exception:
+                self.invalidate(session)
+                raise
+
+    def adopt(self, session, revision, draft_ref):
+        with self.lab.lock:
+            with self.gate:
+                g = self._consume(session, revision, "draft", draft_ref)
+                g.stage = "adopting"
+            self._verify(g, "adopting")
+            with self.gate:
+                self._bound(g)
+                self._check(g, "adopting")
+                try:
+                    delta_project.adopt(self.lab, g.context, g.draft)
+                finally:
+                    self._forget(g)
+            return self.lab.state()

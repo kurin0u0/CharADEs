@@ -67,8 +67,11 @@ class ProjectDeltaTests(unittest.TestCase):
         # Same final JSX, same number of changed files, only the provenance differs.
         for original in ("任务名称过长", "任务名称已存在", "const maxLength = 10;"):
             with self.subTest(original=original):
-                baseline = form().replace("任务名称过长", "名称超限") if original != "任务名称过长" else (
-                    form().replace("任务名称已存在", "名称重复"))
+                baseline = form(20 if original != "const maxLength = 10;" else 10)
+                if original != "任务名称过长":
+                    baseline = baseline.replace("任务名称过长", "名称超限")
+                if original != "任务名称已存在":
+                    baseline = baseline.replace("任务名称已存在", "名称重复")
                 self.unsupported(baseline=baseline)
 
     def test_j2_deleted_comment_or_duplicate_is_not_an_added_alert(self):
@@ -81,6 +84,8 @@ class ProjectDeltaTests(unittest.TestCase):
             form() + f'const label = "{text}";\n',
             form().replace(text, '{"' + text + '"}'),
             form().replace('role="alert"', 'role="note"', 1),
+            form().replace("<form ", "<aside ").replace("</form>", "</aside>"),
+            form().replace("notice ===", "other ==="),
             form().replace("function Form()", "function Form(maxLength)"),
             form().replace("notice.length > maxLength", "notice.length > 20"),
             form().replace("const maxLength = 10;", "const maxLength = Number(10);"),
@@ -169,6 +174,14 @@ class ProjectDeltaTests(unittest.TestCase):
                 self.assert_frozen(lab)
                 self.assertLessEqual(close.call_count, 1)
                 self.assertIs(lab.runtime, runtime)
+
+    def test_nonlocal_or_busy_project_never_enters_verification(self):
+        with published() as lab, lab.lock, patch.object(lab, "_current") as current:
+            for field, value in (("realtime", "openai"), ("decoding", True), ("_publishing", True)):
+                with self.subTest(field=field), patch.object(lab, field, value), self.assertRaises(DeltaConflict):
+                    snapshot(lab)
+            current.assert_not_called()
+            self.assertFalse(lab.keep)
 
     def test_old_publication_cannot_follow_same_url_or_new_task(self):
         with published() as lab, lab.lock:

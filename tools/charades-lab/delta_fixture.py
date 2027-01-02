@@ -118,10 +118,10 @@ class PriorVersion:
     """Bound to this lab only. No third turn, provider fallback, or approval proof."""
 
     def __init__(self, spec, edits):
-        self.replies = [(key, obj) for key, obj in (
+        self.replies = [
             ("SPEC_DRAFTING", {k: v for k, v in spec.items() if k != "scope"}),
             ("EXECUTING", {"changes": edits}),
-        )]
+        ]
         self.calls = []
 
     def query(self, prompt, schema, cancel):

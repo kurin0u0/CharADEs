@@ -1,13 +1,11 @@
 """A: real loopback, temporary Git, independent doubles for the prior publication and models."""
 
 import json
-import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from unittest.mock import patch
 
-from delta_cases import BLUE, GREEN, GIT_FAULTS, GIT_STAGES, LIFE, POSITIONS, cases
+from delta_cases import BLUE, GREEN, GIT_FAULTS, GIT_STAGES, cases
 from delta_fixture import JSX, card, published
 from preview_recall import PROMPT
 from provider import LabError
@@ -44,7 +42,7 @@ def setup(**options):
         yield Client(server), fake, clock
 
 
-class PreviewTests(unittest.TestCase):
+class MacFrames(unittest.TestCase):
     def test_p_y_n_matrix(self):
         for limit in (10, 20):
             with setup(limit=limit) as (c, fake, _):
@@ -99,6 +97,8 @@ class PreviewTests(unittest.TestCase):
                         self.assertEqual(lab.spec, card(limit))
                         self.assertEqual(lab.diff, before)
 
+
+class PreviewTests(unittest.TestCase):
     def test_j4_n_z5_reject_without_vision(self):
         with setup() as (c, fake, _):
             for word in ("深绿色", "十五", "重名提示", BLUE.replace("别动", "也改"), BLUE+"，确认提交"):
@@ -211,19 +211,19 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(c.post("live")[0], 200 if delay < 3 else 409)
                 c.close()
             for at in (299.999, 300, 300.2):
-                clock.now = 0
+                origin = clock.now
                 c.prepare()
                 c.mounted()
-                clock.now = 20
+                clock.now = origin + 20
                 c.activate()
                 for sec in range(21, 291):
-                    clock.now = sec
+                    clock.now = origin + sec
                     c.server.delta.live(c.session, c.revision)
                 draft = c.target(c.turn())
                 for sec in range(291, 300):
-                    clock.now = sec
+                    clock.now = origin + sec
                     c.server.delta.live(c.session, c.revision)
-                clock.now = at
+                clock.now = origin + at
                 self.assertEqual(c.publish(draft)[0], 200 if at < 300 else 409)
                 if at < 300:
                     lab = c.server.lab

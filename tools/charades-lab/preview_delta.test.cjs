@@ -27,7 +27,7 @@ function live(lease, until) {
 test("G1: prepare latency is charged to mounting, opening and total time", () => {
   for (const delay of [0, 400]) {
     const lease = mounted(4999, delay);
-    lease.accept(lease.send("open", 20000), 59999 - 39000);
+    lease.accept(lease.send("open", 20000), 20999);
     live(lease, 299000);
     lease.accept(lease.send("live", 299400), 299401);
     lease.check(299999);
@@ -67,7 +67,7 @@ test("G1/Z5: independent turn and draft timeouts, both 30 s references start ear
       const lease = open();
       if (kind === "target") lease.accept(lease.send("turn", 0), 0);
       const ticket = lease.send(kind, 0), end = duration + delta;
-      live(lease, end - 1);
+      live(lease, Math.min(end, duration) - 1);
       if (delta >= 0) {
         assert.throws(() => lease.accept(ticket, end), new RegExp(kind));
       } else {
@@ -110,7 +110,7 @@ const concat = (...parts) => Float32Array.from(parts.flatMap(p => Array.from(p))
 // Synthetic case only. Anchor samples bound each rendered quantum independently
 // from message arrival. The processor never receives the host clock.
 function rig() {
-  const lease = open(), audio = new HostAudio(lease, "a", 10), proc = new Speech("a");
+  const lease = open(), audio = new HostAudio(lease, "a", 10), proc = new Speech("a", lease);
   let cursor = 0;
   function advance() {
     const t = cursor / 16;
@@ -190,7 +190,21 @@ test("G2: actual message interval, payload continuity, source and sample sequenc
     assert.throws(() => order.forEach(i => audio.receive(packets[i], 24)));
   }
   for (const chunk of [new Float32Array(0), Float32Array.of(NaN)]) assert.throws(() => rig().push(chunk));
-  assert.throws(() => rig().proc.push(1, new Float32Array(128)));
+});
+
+test("G2: both ends enforce the first sample declared by the initial grant", () => {
+  const data = new Float32Array(128);
+  assert.throws(() => rig().proc.push(1, data), /packet/);
+  const shifted = rig(), m = shifted.push(data, false);
+  shifted.audio.observe("a", 256, 256, 16, 16);
+  assert.throws(() => shifted.audio.receive({...m, start:1, end:129}, 16), /continuity/);
+
+  const lease = open(), audio = new HostAudio(lease,"a",10), proc = new Speech("a", lease);
+  proc.grant(audio.observe("a", 16000, 16000, 0, 0));
+  const packet = proc.push(16000, data);
+  audio.observe("a", 16128, 16128, 8, 8);
+  audio.receive(packet, 8);
+  assert.equal(audio.next, 16128);
 });
 
 test("G2: adaptive onset, exact pre-roll, variable quantum, false starts and no partial PCM", () => {
@@ -352,4 +366,104 @@ test("G2: age, sample gap, and D5 latency use outward bounds", () => {
   assert.deepEqual(elapsed([2000,2002],7000), [4998,5000]);
   assert.deepEqual(elapsed([2000,2002],3501), [1499,1501]);
   assert.throws(() => elapsed(null, 7000));
+});
+
+test("G1: old pre-roll is erased, cancellation clears audio and stops the source", () => {
+  const {proc,lease,feed} = rig();
+  feed(windows(68, 0.0001));
+  assert.ok(proc.pcm.subarray(0,8*640).every(x => x === 0));
+  assert.ok(proc.pcm.subarray(8*640).some(x => x !== 0));
+  lease.cancel("stop");
+  assert.ok(proc.pcm.every(x => x === 0));
+  assert.throws(() => proc.push(68*320, voiced(1)));
+});
+
+test("G2: resolving an observation inside a capture must not rewind the selector", () => {
+  const f = new Frames();
+  for (let t = 0; t <= 1375; t += 125) {
+    f.advance(t);
+    f.sample(t,t+2,() => pixel(t));
+    f.advance(t+1);
+  }
+  assert.equal(f.take([1400,1400]).kind, "middle");
+  assert.equal(f.take([1400,1400]).kind, "none");
+});
+
+test("G1: a stale grant or an in-flight heartbeat cannot admit old metadata", () => {
+  const r = rig();
+  const packets = Array.from({length:3}, () => r.push(new Float32Array(128),false));
+  for (const packet of packets.slice(0,2)) r.audio.receive(packet,24);
+  assert.throws(() => r.audio.receive({...packets[2],grant:0},24), /continuity/);
+
+  const stale = rig(), m = stale.push(new Float32Array(128),false);
+  assert.throws(() => stale.audio.receive(m,8,258), /continuity/);
+
+  const lease = open();
+  lease.check(2980);
+  const host = new HostAudio(lease,"a",10), proc = new Speech("a",lease);
+  proc.grant(host.observe("a",0,0,2980,2980));
+  const packet = proc.push(0,new Float32Array(160));
+  lease.accept(lease.send("live",2985),2986);
+  host.observe("a",160,160,3000,3000);
+  assert.throws(() => host.receive(packet,3000), /calibration/);
+  assert.ok(proc.stopped);
+});
+
+test("G1: total and heartbeat deadlines bound both sides of a pixel read", () => {
+  assert.throws(() => new Frames(mounted()));
+  for (const delay of [0,400]) {
+    for (const [start,end,count] of [[299999,300000,1],[300000,300000,0],[300200,300200,0]]) {
+      const lease = open(20000,delay), frames = new Frames(lease);
+      live(lease,299000);
+      lease.accept(lease.send("live",299400),299401);
+      let reads = 0;
+      frames.sample(299800,299801,() => pixel(299800));
+      assert.throws(() => frames.sample(start,end,() => { reads++; return pixel(start); }));
+      assert.equal(reads,count);
+      assert.equal(lease.closed,"expired");
+      assert.equal(frames.pending,0);
+      assert.equal(frames.take([start,end]).kind,"none");
+    }
+  }
+  const lease = open(), frames = new Frames(lease);
+  let reads = 0;
+  assert.throws(() => frames.sample(3000,3000,() => { reads++; return pixel(3000); }));
+  assert.equal(reads,0);
+});
+
+test("G2: uncertainty spanning 250 ms or 3000 ms cannot turn into unique evidence", () => {
+  for (const [lo,hi,kind] of [[1624,1625,"middle"],[1625,1626,"none"],
+                               [3624,3625,"middle"],[3625,3626,"none"]]) {
+    const frames = new Frames();
+    const last = lo < 2000 ? 1375 : 3500;
+    for (let t = 0; t <= last; t += 125) {
+      frames.advance(t);
+      frames.sample(t,t,() => pixel(t));
+    }
+    assert.equal(frames.take([lo,hi]).kind,kind);
+  }
+});
+
+test("G2: delaying candidate and last-voice notices does not move their source bounds", () => {
+  for (const delay of [0,100]) {
+    for (const [time,kind] of [[1320,"none"],[1420,"middle"],[1845,"middle"]]) {
+      const lease = open(), start = time - 60;
+      lease.check(start);
+      const host = new HostAudio(lease,"a",10), proc = new Speech("a",lease);
+      proc.grant(host.observe("a",0,0,start,start));
+      const backlog = [];
+      for (let n = 1; n <= 7 + delay/20; n++) {
+        const at = start + 20*n, end = n*320;
+        const packet = proc.push(end-320, n <= 7 ? voiced(1) : windows(1));
+        proc.grant(host.observe("a",end,end,at,at));
+        backlog.push(packet);
+        if (n > delay/20) host.receive(backlog.shift(),at);
+      }
+      assert.equal(host.candidate,3*320);
+      assert.equal(host.t0,7*320);
+      assert.deepEqual(host.cutoff,[time-20,time]);
+      assert.equal(sequence(time,delay,host.cutoff).kind,kind);
+      assert.deepEqual(elapsed(host.lastVoice,time+5080),[5000,5020]);
+    }
+  }
 });

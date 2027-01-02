@@ -1,0 +1,314 @@
+"""Adversarial event ordering at the real isolated listener. No real media or user project."""
+
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from delta_cases import LIFE, POSITIONS
+from delta_fixture import JSX, card
+from test_preview_delta import setup
+
+
+@contextmanager
+def blocked(obj, method, when=None):
+    arrived, release = threading.Event(), threading.Event()
+    original = getattr(obj, method)
+
+    def barrier(*args):
+        result = original(*args)
+        if when is None or args[0] == when:
+            arrived.set()
+            if not release.wait(12):
+                raise TimeoutError
+        return result
+
+    with patch.object(obj, method, barrier):
+        try:
+            yield arrived, release
+        finally:
+            release.set()
+
+
+class Lifetimes(unittest.TestCase):
+    def test_lifecycle(self):
+        for reasons in LIFE:
+            for reason in reasons:
+                for stage in POSITIONS:
+                    with self.subTest(reason=reason, stage=stage):
+                        self.check_fault(reason, stage)
+
+    def check_fault(self, reason, stage):
+        with setup() as (c, fake, clock), ThreadPoolExecutor(1) as pool:
+            lab, service = c.server.lab, c.server.delta
+            c.open()
+            old = c.session
+            if stage != "recognizing":
+                answer = c.turn()
+                if stage == "draft":
+                    draft = c.target(answer)
+            method = "decode" if stage == "recognizing" else "observe"
+            with blocked(service, method, "proposing" if stage == "proposing" else None) as (wait, release):
+                if stage == "recognizing":
+                    pending = pool.submit(c.binary)
+                if stage == "proposing":
+                    pending = pool.submit(c.post, "target", target_ref=answer["target_ref"])
+                if stage != "draft":
+                    self.assertTrue(wait.wait(4))
+                # At this layer these are independent, trusted event injections. No UI.
+                if reason == "heartbeat":
+                    clock.now += 3
+                    self.assertEqual(c.post("live")[0], 409)
+                elif reason in ("hmr", "rollback", "restart"):
+                    lab.runtime.generation += 1
+                    if reason == "rollback":
+                        lab.runtime.generation += 1  # same iteration and URL
+                elif reason == "unknown_exit":
+                    lab.runtime.exit_unconfirmed = True
+                elif reason == "task":
+                    lab.revision += 1
+                elif reason in ("selection", "applied", "base", "diff"):
+                    if reason == "selection":
+                        lab.selected.reverse()
+                    elif reason == "applied":
+                        lab.applied["goal"] += "!"
+                    elif reason == "base":
+                        lab.project.base = "0"*40
+                    else:
+                        (lab.task.path / JSX).write_text("drift")
+                    # Do not simulate a correct response by closing the grant here.
+                    # The server must detect drift while the original snapshot still exists.
+                elif reason == "remount":
+                    c.prove("second_load")
+                else:
+                    # Stop, track, focus and restriction signals all close the same grant.
+                    c.close()
+                if stage == "recognizing" and service.current is None:
+                    self.assertEqual(c.request("prepare", dict(revision=lab.revision))[0], 409)
+                release.set()
+                code = c.publish(draft)[0] if stage == "draft" else pending.result(5)[0]
+                self.assertEqual(code, 409)
+            if service.worker:
+                service.worker.join(2)
+                self.assertFalse(service.worker.is_alive())
+            self.assertIsNone(service.current)
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(len(fake.seen), int(stage != "recognizing"))
+            self.assertEqual(lab.phase == "AWAITING_APPROVAL", False)
+            self.assertEqual(lab.provider.calls, ["SPEC_DRAFTING", "EXECUTING"])
+            if reason in ("unknown_exit", "selection", "applied", "base", "diff"):
+                if reason != "unknown_exit":
+                    self.assertTrue(lab.keep)
+                    self.assertEqual(lab.phase, "FAILED")
+                self.assertEqual(c.request("prepare", dict(revision=lab.revision))[0], 409)
+                if reason != "unknown_exit":
+                    self.assertTrue(lab.keep)
+                else:
+                    self.assertTrue(lab.runtime.exit_unconfirmed)
+                    lab.runtime.exit_unconfirmed = False  # fixture teardown only
+            else:
+                self.assertEqual(lab.spec, card())
+                c.open()
+                self.assertNotEqual(old, c.session)
+                self.assertEqual(c.post("live", session=old)[0], 409)
+                self.assertEqual(c.post("live")[0], 200)
+                c.close()
+
+    def test_close_and_live_are_not_queued_behind_git(self):
+        for stage in ("proposing", "adopting"):
+            with self.subTest(stage=stage), setup() as (c, _, clock), ThreadPoolExecutor(1) as pool:
+                c.open()
+                out = c.turn()
+                if stage == "adopting":
+                    draft = c.target(out)
+                with blocked(c.server.delta, "observe", stage) as (wait, release):
+                    job = (pool.submit(c.publish, draft) if stage == "adopting" else
+                           pool.submit(c.post, "target", target_ref=out["target_ref"]))
+                    self.assertTrue(wait.wait(4))
+                    self.assertEqual(c.post("live")[0], 200)
+                    c.close()
+                    self.assertFalse(job.done())
+                    release.set()
+                    self.assertEqual(job.result(4)[0], 409)
+                self.assertEqual(c.state()["phase"], "PREVIEW_ALIGN")
+
+    def test_elapsed_includes_target_queue(self):
+        for elapsed in (4.999, 5, 5.001):
+            with self.subTest(elapsed=elapsed), setup() as (c, fake, clock):
+                service = c.server.delta
+                c.open()
+                out = c.turn()
+                original = service.target
+
+                def delayed(**kwargs):
+                    for tick in (2, 4):
+                        clock.now = tick
+                        service.live(c.session, c.revision)
+                    return original(**kwargs)
+
+                def finish(stage):
+                    if stage == "returning":
+                        clock.now = elapsed
+
+                service.observe = finish
+                with patch.object(service, "target", delayed):
+                    status, _ = c.post("target", target_ref=out["target_ref"])
+                self.assertEqual(status, 200 if elapsed < 5 else 409)
+                self.assertEqual((service.times["received"], service.times["started"]), (0, 4))
+                if status == 200:
+                    self.assertEqual(service.times["returned"], elapsed)
+                else:
+                    self.assertIsNone(service.current)
+
+    def test_late_decoder_keeps_slot_until_exit(self):
+        with setup() as (c, fake, clock), ThreadPoolExecutor(1) as pool:
+            service = c.server.delta
+            c.open()
+            with blocked(service, "decode") as (wait, release):
+                pending = pool.submit(c.binary)
+                self.assertTrue(wait.wait(4))
+                for t in range(2, 25, 2):
+                    clock.now = t
+                    service.live(c.session, c.revision)
+                clock.now = 25
+                self.assertEqual(pending.result(2)[0], 409)
+                self.assertTrue(service.worker.is_alive())
+                self.assertEqual(c.request("prepare", dict(revision=c.revision))[0], 409)
+                release.set()
+                service.worker.join(2)
+                self.assertFalse(service.worker.is_alive())
+            self.assertFalse(fake.seen)
+            c.open()
+            c.close()
+
+    def test_rollback_and_expiry_cancel_an_active_model(self):
+        for event in ("rollback", "expiry", "close"):
+            with self.subTest(event=event), setup() as (c, _, clock), ThreadPoolExecutor(1) as pool:
+                service = c.server.delta
+                entered, cancelled = threading.Event(), threading.Event()
+
+                def holding(turn, **kwargs):
+                    turn.interrupt(cancelled.set)
+                    entered.set()
+                    cancelled.wait(4)
+                    yield "任务名称过长"
+
+                service.model = holding
+                clock.now = 1
+                c.open()
+                pending = pool.submit(c.binary)
+                self.assertTrue(entered.wait(3))
+                if event == "close":
+                    c.close()
+                else:
+                    clock.now = 0 if event == "rollback" else 4
+                    self.assertEqual(c.post("live")[0], 409)
+                self.assertTrue(cancelled.wait(2))
+                self.assertEqual(pending.result(3)[0], 409)
+                clock.now = 5
+                service.worker.join(2)
+                self.assertFalse(service.worker.is_alive())
+                c.open()
+                c.close()
+
+    def test_k5_dropped_reply_never_triggers_replay(self):
+        from http.client import RemoteDisconnected
+        from delta_http import DeltaHandler
+
+        for endpoint in ("/preview-delta/target", "/action"):
+            with self.subTest(endpoint=endpoint), setup() as (c, fake, _):
+                c.open()
+                out = c.turn()
+                if endpoint == "/action":
+                    draft = c.target(out)
+                original, sent = DeltaHandler.reply, []
+
+                def no_response(handler, code, result):
+                    if handler.path != endpoint or code != 200:
+                        return original(handler, code, result)
+                    sent.append(endpoint)
+                    handler.close_connection = True
+                    raise ConnectionAbortedError
+
+                with patch.object(DeltaHandler, "reply", no_response):
+                    with self.assertRaises(RemoteDisconnected):
+                        if endpoint == "/action":
+                            c.adopt(draft)
+                        else:
+                            c.target(out)
+                    state = c.state()  # only recovery allowed
+                    self.assertEqual(sent, [endpoint])
+                changed = endpoint == "/action"
+                self.assertEqual(state["revision"], c.revision + changed)
+                self.assertEqual(state["iteration"], 1)
+                self.assertEqual(state["spec"], draft["spec"] if changed else card())
+                self.assertEqual(state["phase"], "AWAITING_APPROVAL" if changed else "PREVIEW_ALIGN")
+                self.assertNotIn("adopt_delta", state["actions"])
+                self.assertEqual(len(fake.seen), 1)
+                self.assertEqual(c.server.lab.provider.calls, ["SPEC_DRAFTING", "EXECUTING"])
+
+    def test_target_double_click_and_adoption_before_close(self):
+        from delta_http import DeltaHandler
+
+        with setup() as (c, _, _), ThreadPoolExecutor(2) as pool:
+            c.open()
+            out = c.turn()
+            self.assertEqual(c.publish({"draft_ref": out["target_ref"]})[0], 409)
+            replies = list(pool.map(lambda _: c.post("target", target_ref=out["target_ref"]), range(2)))
+            self.assertEqual(sorted(code for code, _ in replies), [200, 409])
+            draft, = (payload for code, payload in replies if code == 200)
+            started, resume = threading.Event(), threading.Event()
+            original = DeltaHandler.reply
+
+            def wait_for_close(handler, code, result):
+                if handler.path == "/action":
+                    started.set()
+                    resume.wait(5)
+                return original(handler, code, result)
+
+            with patch.object(DeltaHandler, "reply", wait_for_close):
+                job = pool.submit(c.adopt, draft)
+                try:
+                    self.assertTrue(started.wait(4))
+                    c.close()
+                    self.assertEqual(c.state()["spec"], draft["spec"])
+                finally:
+                    resume.set()
+                self.assertEqual(job.result(4)["revision"], c.revision+1)
+            self.assertEqual(c.publish(draft)[0], 409)
+
+    def test_g1_expire_during_the_final_check(self):
+        with setup() as (c, _, clock):
+            c.prepare()
+            c.mounted()
+            clock.now = 20
+            c.activate()
+            for sec in range(21, 291):
+                clock.now = sec
+                c.server.delta.live(c.session, c.revision)
+            draft = c.target(c.turn())
+            for sec in range(291, 300):
+                clock.now = sec
+                c.server.delta.live(c.session, c.revision)
+
+            def delayed(stage):
+                if stage == "adopting":
+                    clock.now = 300.2
+
+            c.server.delta.observe = delayed
+            clock.now = 299.9
+            self.assertEqual(c.publish(draft)[0], 409)
+            self.assertEqual(c.state()["spec"], card())
+
+    def test_model_failure_is_safe_and_supplies_no_answer(self):
+        for stage in ("decode", "model"):
+            with self.subTest(stage=stage), setup() as (c, fake, _):
+                c.open()
+                with patch.object(c.server.delta, stage, side_effect=RuntimeError("sensitive")):
+                    status, out = c.binary()
+                self.assertEqual((status, out), (503, {"error": "本机识别不可用。"}))
+                self.assertIsNone(c.server.delta.current)
+                self.assertEqual(c.state()["revision"], c.revision)
+                self.assertEqual(c.state()["spec"], card())
+                self.assertFalse(fake.seen)
