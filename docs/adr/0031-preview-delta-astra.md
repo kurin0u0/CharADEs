@@ -1,6 +1,6 @@
 # ADR 0031 · 将短暂提示的识别和采纳分开
 
-2027-01-01 · [#97](https://github.com/kurin0u0/CharADEs/issues/97) · 拟议，待契约审阅 · [Spec](../preview-delta/spec-astra.md)
+2027-01-01 起草，2027-01-02 送审 · [#97](https://github.com/kurin0u0/CharADEs/issues/97) · 拟议，待契约审阅 · [Spec](../preview-delta/spec-astra.md)
 
 ## 背景
 
