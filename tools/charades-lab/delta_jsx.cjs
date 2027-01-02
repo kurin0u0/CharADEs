@@ -1,70 +1,79 @@
-// Parse the isolated, direct JSX branches only. No module resolution or evaluation.
+// Parse only. Never load the project's modules, configuration or runtime.
 const ts = require("./vite/node_modules/typescript");
 const [source, limit] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-const file = ts.createSourceFile("form.jsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-const labels = ["任务名称过长", "任务名称已存在"];
 
 function check(condition) {
   if (!condition) process.exit(1);
 }
 
-function line(node) {
-  // Count LF as Git does. Don't accept declarations split over several diff lines.
-  check(!node.getText(file).includes("\n"));
-  return source.slice(0, node.getStart(file)).split("\n").length;
+function parse(text) {
+  const file = ts.createSourceFile("form.jsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
+  check(!file.parseDiagnostics.length && !file.pragmas.size);
+  return file;
 }
 
-function alert(node, label) {
-  check(ts.isJsxElement(node) && node.children.length === 1);
-  const tag = node.openingElement;
-  const attrs = tag.attributes.properties;
-  check(tag.tagName.getText(file) === "span" && attrs.length === 1);
-  const role = attrs[0];
-  check(ts.isJsxAttribute(role) && role.name.getText(file) === "role" &&
-    role.initializer && ts.isStringLiteral(role.initializer) && role.initializer.text === "alert");
-  const text = node.children[0];
-  check(ts.isJsxText(text) && text.text === label);
-  return line(text);
-}
-
-check(!file.parseDiagnostics.length && !/[\r\u2028\u2029]/.test(source));
+check((limit === 10 || limit === 20) && !/[\r\u2028\u2029]/.test(source));
+const labels = ["任务名称过长", "任务名称已存在"];
 for (const label of labels) check(source.split(label).length === 2);
+const file = parse(source);
 
-const names = [];
-function visit(node) {
-  if (ts.isIdentifier(node) && node.text === "maxLength") names.push(node);
-  ts.forEachChild(node, visit);
+// Explicit allowlist for #111. The whole tree binds the only Form to the only
+// render call, including state, submit, return and both alerts. Extra statements,
+// shadowing, dead branches or alternate roots must not pass a subtree search.
+const direct = parse(`
+import React, {useState} from "react";
+import {createRoot} from "react-dom/client";
+const maxLength = ${limit};
+function Form() {
+  const [notice, setNotice] = useState("");
+  function submit(event) {
+    event.preventDefault();
+    const field = event.currentTarget.elements.task;
+    setNotice(field.value);
+    field.value = "";
+    field.focus();
+    setTimeout(() => setNotice(""), 720);
+  }
+  return <form onSubmit={submit}>
+    <input name="task"/><button>新增</button>
+    <div style={{color: "red", fontSize: 16, height: 24}}>
+      {notice.length > maxLength ?
+        <span role="alert">任务名称过长</span> :
+        notice === "已有任务" ?
+        <span role="alert">任务名称已存在</span> : null}
+    </div>
+  </form>;
 }
-visit(file);
-check(names.length === 2);
-const [binding, use] = names;
-const decl = binding.parent;
-check(ts.isVariableDeclaration(decl) && decl.name === binding && !decl.type && !decl.exclamationToken &&
-  ts.isVariableDeclarationList(decl.parent) && decl.parent.declarations.length === 1 &&
-  (decl.parent.flags & ts.NodeFlags.Const) && ts.isVariableStatement(decl.parent.parent) &&
-  decl.parent.parent.parent === file && decl.initializer && ts.isNumericLiteral(decl.initializer) &&
-  decl.initializer.getText(file) === String(limit));
+createRoot(document.getElementById("root")).render(<Form/>);
+`);
 
-const guard = use.parent;
-const branch = guard.parent;
-check(ts.isBinaryExpression(guard) && guard.operatorToken.kind === ts.SyntaxKind.GreaterThanToken &&
-  guard.right === use && ts.isPropertyAccessExpression(guard.left) && !guard.left.questionDotToken &&
-  guard.left.name.text === "length" && ts.isIdentifier(guard.left.expression));
-check(ts.isConditionalExpression(branch) && branch.condition === guard &&
-  ts.isJsxExpression(branch.parent) && ts.isJsxElement(branch.parent.parent));
-// A detached example or string containing JSX is not evidence for the form.
-const container = branch.parent.parent;
-const form = container.parent;
-check(ts.isJsxElement(form) && form.openingElement.tagName.getText(file) === "form" &&
-  ts.isReturnStatement(form.parent) && ts.isBlock(form.parent.parent) &&
-  ts.isFunctionDeclaration(form.parent.parent.parent) && form.parent.parent.parent.parent === file);
-const other = branch.whenFalse;
-check(ts.isConditionalExpression(other) && other.whenFalse.kind === ts.SyntaxKind.NullKeyword);
-const match = other.condition;
-check(ts.isBinaryExpression(match) && match.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
-  ts.isIdentifier(match.left) && match.left.text === guard.left.expression.text &&
-  ts.isStringLiteral(match.right) && match.right.text.length > 0 && match.right.text.length <= limit);
+function children(node) {
+  return node.getChildren().filter(n =>
+    n.kind !== ts.SyntaxKind.SemicolonToken && !(ts.isJsxText(n) && n.containsOnlyTriviaWhiteSpaces));
+}
 
-process.stdout.write(JSON.stringify([
-  line(decl.parent.parent), alert(branch.whenTrue, labels[0]), alert(other.whenTrue, labels[1]),
-]));
+const lines = [];
+function compare(actual, expected) {
+  check(actual.kind === expected.kind);
+  if (actual === file.statements[2] || (ts.isJsxText(actual) && labels.includes(actual.text))) {
+    // Report line numbers from the submitted JSX, counting LF as Git does.
+    check(!actual.getText(file).includes("\n"));
+    lines.push(source.slice(0, actual.getStart(file)).split("\n").length);
+  }
+  if (ts.isStringLiteral(actual)) {
+    // Allow either quote style, not escapes or an expression in place of a literal.
+    check(actual.getText(file).slice(1, -1) === expected.text);
+  } else if (ts.isJsxText(actual)) {
+    check(actual.text === expected.text);
+  } else if (ts.isToken(actual)) {
+    check(actual.getText(file) === expected.getText(direct));
+  } else {
+    const a = children(actual), b = children(expected);
+    check(a.length === b.length);
+    a.forEach((node, i) => compare(node, b[i]));
+  }
+}
+
+compare(file, direct);
+check(lines.length === 3);
+process.stdout.write(JSON.stringify(lines));

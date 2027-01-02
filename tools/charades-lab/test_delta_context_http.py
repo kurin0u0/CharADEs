@@ -1,6 +1,7 @@
 """A only. Real loopback and temporary Git. No device, browser grant or real model."""
 
 import unittest
+from functools import cached_property
 from unittest.mock import patch
 
 from delta_cases import BLUE
@@ -19,20 +20,21 @@ GATES = ("prepare", "open", "proposing", "returning", "adopting")
 
 
 class ContextHttpTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.region, cls.frame = evidence("length")
+    @cached_property
+    def image(self):
+        # Prepare-only controls stay independent of macOS fonts and Pillow.
+        return evidence("length")
 
     def calls(self, lab, fake, count):
         self.assertEqual(lab.provider.calls, ["SPEC_DRAFTING", "EXECUTING"])
         self.assertEqual(fake.calls, [len(PCM)] * count)
         self.assertEqual(len(fake.seen), count)
         if count:
-            self.assertEqual(fake.seen[0]["image"], encode_png(self.frame))
+            self.assertEqual(fake.seen[0]["image"], encode_png(self.image[1]))
 
     def identify(self, client, fake):
         with patch.object(client.server.delta, "decode", wraps=fake.decode) as decode:
-            out = client.turn(self.region, self.frame, PCM)
+            out = client.turn(*self.image, PCM)
             decode.assert_called_once_with(PCM)
         self.assertEqual((out["heard"], out["target"], out["color"]), (BLUE, "length", "deep_blue"))
         self.calls(client.server.lab, fake, 1)
@@ -68,7 +70,8 @@ class ContextHttpTests(unittest.TestCase):
                 self.assertIn(f"diff --git a/{API} b/{API}", lab.diff)
             with patch.object(lab, "action", wraps=lab.action) as action:
                 reply = client.request("prepare", {"revision": before["revision"]})
-                self.assertEqual(reply, (409, {"error": "当前项目不符合预览反馈范围"}))
+                self.assertEqual(reply[0], 409)
+                self.assertEqual(reply[1], {"error": "当前项目不符合预览反馈范围"})
                 action.assert_not_called()
             self.assertIsNone(client.server.delta.current)
             self.assertEqual(client.state(), before)
@@ -156,3 +159,37 @@ class ContextHttpTests(unittest.TestCase):
 
     def test_prior_api_change_is_unsupported_not_frozen(self):
         self.unsupported(dict(baseline=BASE, api_change=True))
+
+    def test_prepare_requires_a_directly_mounted_form(self):
+        src = form()
+        prefix, mount = src.rstrip().rsplit("\n", 1)
+        alias = src.replace("{createRoot}", "{createRoot as root}").replace("createRoot(", "root(")
+        for reason, altered in {
+            "no root": prefix,
+            "welcome": src.replace("<Form/>", "<p>欢迎</p>"),
+            "unused alerts": prefix.replace("function Form(", "function Unused(")
+                             + "\nfunction Form() { return null; }\n" + mount,
+            "early return": src.replace("return <form", "return null; return <form"),
+            "second root": src + mount,
+            "alias": alias,
+            "dynamic": src.replace("<Form/>", "false ? <Form/> : null"),
+            "wrong root": src.replace('"root"', '"another"'),
+            "wrong import": src.replace('"react-dom/client"', '"other/client"'),
+            "missing state": src.replace('useState("")', '["", () => {}]'),
+            "unbound submit": src.replace("onSubmit={submit}", "onSubmit={() => {}}"),
+            "dead handler": src.replace("event.preventDefault();", "return; event.preventDefault();"),
+            "hidden": src.replace("<form ", "<form hidden "),
+        }.items():
+            with self.subTest(reason=reason):
+                self.assertNotEqual(src, altered)
+                self.unsupported(dict(source=altered))
+
+    def test_prepare_direct_form_control(self):
+        for limit in (10, 20):
+            source = form(limit).replace("<Form/>", "<Form />").replace('"root"', "'root'")
+            with self.subTest(limit=limit), setup(limit=limit, source=source) as (client, fake, _):
+                before = client.state()
+                client.prepare()
+                client.close()
+                self.assertEqual(client.state(), before)
+                self.calls(client.server.lab, fake, 0)

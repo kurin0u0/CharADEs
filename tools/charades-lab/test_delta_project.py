@@ -1,6 +1,7 @@
 """Project-side red cases for #111. HTTP race coverage is separate."""
 
 import unittest
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from delta_fixture import API, JSX, card, form, published
@@ -28,10 +29,10 @@ class ProjectDeltaTests(unittest.TestCase):
             for tamper in (dict(draft, scope=JSX), dict(draft, goal="确认运行"), card(),
                            dict(draft, behavior=card()["behavior"])):
                 with self.assertRaises(DeltaConflict):
-                    adopt(lab, context, tamper)
+                    adopt(lab, context, tamper, "length", "deep_blue", nullcontext)
                 self.assertEqual(lab.revision, before["revision"])
             snapshot(lab, context)
-            adopt(lab, context, draft)
+            adopt(lab, context, draft, "length", "deep_blue", nullcontext)
             draft.clear()
             state = lab.state()
             self.assertEqual(state["spec"], expected)

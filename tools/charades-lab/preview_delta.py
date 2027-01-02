@@ -3,7 +3,8 @@
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from math import inf
 
 import delta_project
@@ -20,9 +21,20 @@ class Unavailable(Exception):
     pass
 
 
-@dataclass
+@dataclass(frozen=True, repr=False)
+class Receipt:
+    """Bind a one-time reference to the exact original choice and displayed strings."""
+    session: str
+    context: delta_project.Context
+    ref: str
+    target: str
+    color: str
+    fields: tuple = ()
+
+
+@dataclass(repr=False)
 class Grant:
-    context: object
+    context: delta_project.Context
     session: str
     mount: str
     started: float
@@ -30,9 +42,7 @@ class Grant:
     loaded: bool = False
     live_until: float = inf
     until: float = inf
-    ref: str = ""
-    target: str = ""
-    color: str = ""
+    receipt: Receipt | None = None
     draft: dict | None = None
     turn: Turn | None = None
 
@@ -59,7 +69,7 @@ class Session:
     def _forget(self, g):
         if g is not None and g is self.current:
             self.current = None
-            g.ref, g.draft = "", None
+            g.receipt = g.draft = None
             if g.turn:
                 g.turn.cancelled.set()
                 self.retired.append(g.turn)
@@ -284,8 +294,8 @@ class Session:
                 raise Unavailable
             out = result[0] | g.identity()
             if out["kind"] == "target":
-                g.target, g.color = out["target"], out["color"]
-                g.ref = out["target_ref"] = secrets.token_hex(24)
+                out["target_ref"] = secrets.token_hex(24)
+                g.receipt = Receipt(g.session, g.context, out["target_ref"], out["target"], out["color"])
                 g.until = self._check(g, "recognizing") + 30
                 g.stage = "target"
             else:
@@ -295,14 +305,16 @@ class Session:
     def _consume(self, session, revision, stage, ref):
         g = self._find(session, revision)
         self._check(g, stage)
-        if not secrets.compare_digest(g.ref, ref):
+        receipt = g.receipt
+        if (not receipt or receipt.session != session or receipt.context is not g.context
+                or not secrets.compare_digest(receipt.ref, ref)):
             raise Expired
-        g.ref = ""
-        return g
+        g.receipt = None
+        return g, receipt
 
     def target(self, session, revision, target_ref, received):
         with self.gate:
-            g = self._consume(session, revision, "target", target_ref)
+            g, choice = self._consume(session, revision, "target", target_ref)
             g.stage, g.until = "proposing", received + 5
             self.times = dict(received=received, queued=self._now())
             self._check(g)
@@ -310,14 +322,15 @@ class Session:
             self.times["started"] = self.clock()
             try:
                 self._verify(g, "proposing")
-                draft = delta_project.propose(g.context, g.target, g.color)
+                draft = delta_project.propose(choice.context, choice.target, choice.color)
                 self._verify(g, "returning")
                 with self.gate:
                     self._bound(g)
                     ref = secrets.token_hex(24)
                     g.until = self._check(g, "proposing") + 30
-                    g.stage, g.ref, g.draft = "draft", ref, draft.copy()
-                    return dict(kind="draft", target=g.target, color=g.color, spec=draft,
+                    g.receipt = replace(choice, ref=ref, fields=tuple(draft.items()))
+                    g.stage, g.draft = "draft", draft.copy()
+                    return dict(kind="draft", target=choice.target, color=choice.color, spec=draft,
                                 draft_ref=ref, **g.identity())
             except Exception:
                 self.invalidate(session)
@@ -326,14 +339,26 @@ class Session:
     def adopt(self, session, revision, draft_ref):
         with self.lab.lock:
             with self.gate:
-                g = self._consume(session, revision, "draft", draft_ref)
+                g, shown = self._consume(session, revision, "draft", draft_ref)
                 g.stage = "adopting"
-            self._verify(g, "adopting")
-            with self.gate:
-                self._bound(g)
-                self._check(g, "adopting")
-                try:
-                    delta_project.adopt(self.lab, g.context, g.draft)
-                finally:
+            expected = dict(shown.fields)
+
+            @contextmanager
+            def admit():
+                # Last decision after all validation. Close/live remain free to
+                # proceed until this short, project-then-session critical section.
+                with self.gate:
+                    self._bound(g)
+                    if (g.context is not shown.context or g.session != shown.session
+                            or g.draft != expected):
+                        raise Expired
+                    self._check(g, "adopting")
+                    yield
+
+            try:
+                self._verify(g, "adopting")
+                delta_project.adopt(self.lab, shown.context, expected, shown.target, shown.color, admit)
+            finally:
+                with self.gate:
                     self._forget(g)
             return self.lab.state()

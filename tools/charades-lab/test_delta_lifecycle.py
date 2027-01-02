@@ -312,3 +312,40 @@ class Lifetimes(unittest.TestCase):
                 self.assertEqual(c.state()["revision"], c.revision)
                 self.assertEqual(c.state()["spec"], card())
                 self.assertFalse(fake.seen)
+
+    def test_exact_card_and_last_instant_before_publication(self):
+        import delta_project
+        for target, color, at in (
+            ("duplicate", "deep_blue", 0), ("length", "deep_green", 0),
+            ("length", "deep_blue", 0), ("length", "deep_blue", 2.999),
+            ("length", "deep_blue", 3), ("length", "deep_blue", 3.001),
+        ):
+            with self.subTest(target=target, color=color, at=at), setup() as (c, _, clock):
+                service, lab = c.server.delta, c.server.lab
+                c.open()
+                shown = c.target(c.turn())
+                with lab.lock, service.gate:
+                    g = service.current
+                    g.draft = delta_project.propose(g.context, target, color)
+                    same = g.draft == shown["spec"]
+
+                validate = delta_project.validate_spec
+
+                def set_clock(*args):
+                    value = validate(*args)
+                    clock.now = at
+                    return value
+
+                with patch.object(delta_project, "validate_spec", set_clock):
+                    status, _ = c.publish(shown)
+                accepted = same and at < 3
+                self.assertEqual(status, 200 if accepted else 409)
+                self.assertEqual(lab.spec, shown["spec"] if accepted else card())
+                self.assertEqual(lab.revision, c.revision + accepted)
+                self.assertFalse(lab.keep)
+                self.assertIsNone(service.current)
+                self.assertEqual(c.publish(shown)[0], 409)
+                if not accepted:
+                    c.open()
+                    self.assertEqual(c.publish(shown)[0], 409)
+                    self.assertEqual(c.post("live")[0], 200)

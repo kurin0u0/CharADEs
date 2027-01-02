@@ -1,6 +1,6 @@
 # 测试设计 · 同一句话为什么改的是这一条
 
-[AC 和计分](ac-astra.md) · [输入约束](lld-astra.md) · [交付顺序](../05-delivery/preview-delta-astra.md)。全部是计划。先让应支持的用例在旧版因无入口失败，保留旧保护的通过记录。新路由存在后，再证明畸形输入真正到达对应校验，不能用端点未实现导致的统一拒绝充数。
+[AC 和计分](ac-astra.md) · [输入约束](lld-astra.md) · [交付顺序](../05-delivery/preview-delta-astra.md)。[隔离检查的命令、环境与结果](isolated-results-astra.md)另列。下文是冻结的判据。先让应支持的用例在旧版因无入口失败，保留旧保护的通过记录。新路由存在后，再证明畸形输入真正到达对应校验，不能用端点未实现导致的统一拒绝充数。
 
 ## 可核对的项目
 
@@ -18,6 +18,8 @@
 | question | 空串 |
 
 两条文案须是新增 JSX 中可核对的独立字面量，分别放在 `role="alert"` 的文本分支。上限由同一有效 JSX 模块唯一的 `const maxLength = N` 整数声明提供，超长判断引用该值。要求该声明和两条文案在当前文件与累计 Diff 的新增行相符。`api/index.mjs` 保留在选区且相对 base 无变更，另验已有后端改动的合法项目在 prepare 返回 409，不冻结。第一轮只支持上述直接结构，无法解析、遮蔽、注释伪装、重复绑定、动态映射或规则无法核实时拒绝。不得用执行源码、额外加载项目或模型猜测完成校验。此检查不能证明任意 JSX 的实际行为，另从真实预览验两种触发。
+
+**#111 隔离模板限定。** 静态支持范围再限于 [form](../../tools/charades-lab/delta_fixture.py) 的直接结构。仅接收 `src/main.jsx` 中 React 和 react-dom/client 的直接导入、唯一上限常量、唯一顶层表单函数和一次顶层 `createRoot(document.getElementById("root")).render(<Form/>)`。通过 AST 核对所渲染的就是包含提示的同一个函数，函数体直接声明状态和提交处理函数，最后一条且唯一可达的顶层 return 是所核对的表单。无挂载、另挂欢迎页、提示留在未使用的函数、提前返回、重复根、别名或动态挂载等均在 prepare 返回 409，不冻结健康项目，零媒体。只辨认这一直连模板，实际渲染和交互可达性仍由 C 另验。
 
 建立前版须保留从选择、旧卡生成、独立批准、候选核对、运行到发布的可归属证据，核对 base、真实 Git Diff、预览服务和实际可交互页面。自动化可在隔离项目经原动作和明确标记的替身生成前版，逐次记录替身在哪一层。禁止直接赋 `phase/applied/diff`、注入假批准凭据或只截一张固定图冒充项目验收。真实项目需本人另行准备和授权，本功能不启动、批准或重放前置动作。
 
@@ -158,4 +160,4 @@ K1 在核对前改口，K2 在出稿后改口。各验「重新指认」按钮�
 
 R1 保留[原只读基线](https://github.com/kurin0u0/CharADEs/issues/97#issuecomment-8250104163)的 25 + 2 个函数对照，再走原 HTTP 和隔离 Chrome，检查默认关闭、只读回答、零写卡、零项目动作和样例 403。R2 复核原单帧、框选、普通对话、Chat 与 Notes + Prefer 对象冲突、手动订正、控制与各次批准的独立性。R3 核对旧版停止、只读重连、回退和保留现场。不得复用旧成绩。
 
-拟在 `tools/charades-lab/` 分开实现 `test_preview_delta.py` 的领域与 HTTP 反例、`preview_delta.test.cjs` 的时钟和挂载检查、`preview_delta_check.cjs` 的临时 Git 项目与隔离 Chrome、`preview_delta_probe.py` 的本机模型配对。沿用已有 `test_preview_recall.py`、`recall.test.cjs` 和 `recall_trial_check.cjs` 等回归。实现单逐项记录对应命令、版本、独立分母和未测项。本单没有添加或运行上述程序。
+拟在 `tools/charades-lab/` 分开实现 `test_preview_delta.py` 的领域与 HTTP 反例、`preview_delta.test.cjs` 的时钟和挂载检查、`preview_delta_check.cjs` 的临时 Git 项目与隔离 Chrome、`preview_delta_probe.py` 的本机模型配对。沿用已有 `test_preview_recall.py`、`recall.test.cjs` 和 `recall_trial_check.cjs` 等回归。实现单逐项记录对应命令、版本、独立分母和未测项。[#111](isolated-results-astra.md) 已实现隔离验证与本机探针。Chrome 联调脚本、浏览器旧入口复查和本人试用留给后续单。

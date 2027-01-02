@@ -124,7 +124,7 @@ def _supported(lab, source):
     api = lab.api_entry
     require(api in source and len(source) == 2 and lab.task.original[api] == lab.task.expected[api])
     jsx, = source.keys() - {api}
-    require(jsx.endswith(".jsx"))
+    require(jsx == "src/main.jsx")
     validate_spec(lab.applied, lab.scope)
     limits = [n for n in (10, 20) if lab.applied == _template(lab.scope, n)]
     require(len(limits) == 1)
@@ -177,16 +177,18 @@ def propose(context, target, color):
     return draft
 
 
-def adopt(lab, context, draft):
-    """Only after snapshot(lab, context) and session/ref guards, both locks held. No IO."""
+def adopt(lab, context, shown, target, color, admit):
+    """Caller holds project lock. Rebuild just the confirmed change before admission."""
     _ready(lab, context)
     _publication(lab, context)
-    if (lab.applied != dict(context.applied) or lab.spec != lab.applied or lab.diff != context.diff
-            or not any(propose(context, target, color) == draft for target in TARGETS for color in COLORS)):
+    previous = dict(context.applied)
+    change = propose(context, target, color)
+    if (lab.applied != previous or lab.spec != lab.applied or lab.diff != context.diff
+            or change != shown):
         raise DeltaConflict(STALE)
-    lab.previous = dict(context.applied)
-    lab.spec = draft.copy()
-    lab.error = lab.transcript = ""
-    lab.clear_clarification()
-    lab.phase = "AWAITING_APPROVAL"
-    lab.revision += 1
+    with admit():
+        lab.previous, lab.spec = previous, change
+        lab.error = lab.transcript = ""
+        lab.clear_clarification()
+        lab.phase = "AWAITING_APPROVAL"
+        lab.revision += 1
