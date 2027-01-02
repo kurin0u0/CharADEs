@@ -266,11 +266,71 @@ class Scoring(unittest.TestCase):
                     with patch.object(self.s, "route", side_effect=outcomes), self.assertRaises(ValueError):
                         self.s.row("F1-T-190", text, text, "ok", 100)
 
-    def fast_candidate(self):
+    def test_adjacent_qualifiers_and_unicode_values(self):
+        for extra in ("负数", "正数", "负", "負", "至少", "小于", "约", "将近", "不超过",
+                      "至多", "最多", "大于", "高于", "上限为", "拾至", "Ⅳ至", "٣到"):
+            with self.subTest(prefix=extra):
+                self.assert_bad_field("F4", "十五", extra + "十五", 1)
+                self.assert_bad_field("F3", "七", extra + "7", 1)
+        for extra in ("以内", "以上", "左右", "起", "又半", "到廿", "到٣", "至Ⅳ", "到半"):
+            with self.subTest(suffix=extra):
+                self.assert_bad_field("F4", "十五分钟", "15分钟" + extra, 1)
+                self.assert_bad_field("F3", "七分满", "七分满" + extra, 1)
+        for raw in ("周三个", "周三倍", "周三点半", "Ⅳ周三", "周三…Ⅳ", "周三至拾", "周三又半"):
+            with self.subTest(weekday=raw):
+                self.assert_bad_field("F4", "周三", raw, 0)
+
+    def test_unrelated_word_errors_and_dashes_are_local(self):
+        for case in ("F3", "F4"):
+            ref = self.s.TEXTS[case].replace("/", "")
+            for dash in ("—", "‐", "–"):
+                with self.subTest(case=case, dash=dash):
+                    result = self.s.score(case, ref.replace("，", dash, 1))
+                    self.assertEqual(result["errors"], 0)
+                    self.assertTrue(result["ok"] and result["checks"]["quantity"])
+            for a, b in (("开场前", "开课前"), ("楼下", "楼上"), ("图书馆", "读书馆"),
+                         ("放凉", "放量"), ("茶壶", "水壶")):
+                if a in ref:
+                    checks = self.s.score(case, ref.replace(a, b))["checks"]
+                    self.assertTrue(checks["field0"] and checks["field1"] and checks["quantity"])
+
+    def test_field_and_operator_losses_survive_jsonl_replay(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tail_screen import read_run
+
+        f3, f4 = (self.s.TEXTS[c].replace("/", "") for c in ("F3", "F4"))
+        a = f4.replace("周三", "周二").replace("开场前", "开课前")
+        pairs = [("F4", "field1", a, f4.replace("十五", prefix + "十五"))
+                 for prefix in ("负数", "正数", "至少", "小于", "约")]
+        pairs += [("F3", "negation", f3.replace("把茶叶", "然后把茶叶"), f3.replace("把茶叶", op + "把茶叶"))
+                  for op in ("避免", "拒绝", "跳过", "取消", "停止")]
+        template = self.fast_candidate(1700)
+        for case, field, old, new in pairs:
+            key = case + "-E-245"
+            with self.subTest(candidate=new), TemporaryDirectory() as tmp:
+                runs = copy.deepcopy(template)
+                for (r, t), run in runs.items():
+                    rows = run["rows"]
+                    idx = next(i for i, x in enumerate(rows) if x["id"] == key)
+                    item = self.s.row(key, "天气不好", new if t == 2 else old, "ok", rows[idx]["wait_ms"])
+                    self.assertEqual({p["choice"] for p in item["paths"].values()}, {"conflict"})
+                    rows[idx] = measured(item)
+                    path = Path(tmp) / f"R{r}-{t}.jsonl"
+                    header = dict(phase=f"R{r}", threads=t, planned=[x["id"] for x in rows])
+                    path.write_text("\n".join(map(json.dumps, [header, *rows, dict(cpu_s=1, rss_bytes=10)])))
+                    runs[r, t] = read_run(path, header["phase"], t)
+                outcome = self.s.choose(runs)
+                self.assertIsNone(outcome["winner"])
+                for r in (1, 2):
+                    self.assertIn(f"R{r}:{key}:{field}", outcome["excluded"][2])
+
+    def fast_candidate(self, fast=1570):
         runs = {}
         for r in (1, 2):
             for t in self.s.CONFIGS:
-                wait = 1570 if t == 2 else 1800
+                wait = fast if t == 2 else 1800
                 rows = []
                 for k in self.s.PLAN:
                     text = self.s.TEXTS[k[:2]].replace("/", "")
