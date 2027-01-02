@@ -112,3 +112,17 @@ jobs:
           NODE_PATH="$PWD/vite/node_modules" node hands_free_check.cjs --discover
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --stack
           NODE_PATH="$PWD/vite/node_modules" node vite_flow_check.cjs --joint
+
+      - name: Check isolated preview feedback with synthetic events and model doubles
+        working-directory: tools/charades-lab
+        run: |
+          node --test preview_delta.test.cjs
+          # Only this test interpreter trusts setup-node's installation directory.
+          # The pixel cases use a macOS system font. No speech or vision service in CI.
+          python -B -c '
+          import os, shutil, unittest
+          os.defpath = os.path.dirname(shutil.which("node")) + os.pathsep + os.defpath
+          unittest.main(module=None)
+          ' -v test_delta_project test_delta_regressions test_delta_lifecycle test_preview_delta.PreviewTests \
+            test_delta_probe.ProbeTests.test_no_scoring_credit_for_losing_constraints \
+            test_delta_probe.ProbeTests.test_y15_fixed_pause
