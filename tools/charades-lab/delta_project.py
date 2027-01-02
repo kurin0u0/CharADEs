@@ -53,6 +53,7 @@ def _freeze(lab):
 
 def _ready(lab, prior):
     if (lab.phase != "PREVIEW_ALIGN" or type(lab.iteration) is not int or lab.iteration <= 0
+            or type(lab.revision) is not int or lab.revision <= 0
             or not lab.task or lab.keep or lab.lost or lab.realtime != "local"
             or lab.closing.is_set() or lab._publishing or lab.decoding
             or lab.proposal is not None or lab._approval is not None
@@ -70,6 +71,12 @@ def _publication(lab, prior):
             or (prior and (runtime is not prior.runtime or runtime.url != prior.address
                            or generation != prior.generation))):
         raise DeltaConflict(STALE)
+
+
+def check_binding(lab, prior):
+    """Project lock held. Identity and availability only, never Git or retirement."""
+    _ready(lab, prior)
+    _publication(lab, prior)
 
 
 def _verify(lab, prior):
@@ -170,7 +177,7 @@ def snapshot(lab, prior=None, *, revoke=None, final=False):
             revoke()
         _freeze(lab)
         raise DeltaConflict(lab.error) from exc
-    _publication(lab, prior)
+    check_binding(lab, prior)
     if prior:
         # All source bytes, the applied card and the cumulative patch match the parsed copy.
         return prior
@@ -178,7 +185,7 @@ def snapshot(lab, prior=None, *, revoke=None, final=False):
         _supported(lab, source)
     except (LabError, OSError, ValueError, subprocess.SubprocessError) as exc:
         raise DeltaConflict(UNSUPPORTED) from exc
-    _publication(lab, None)
+    check_binding(lab, None)
     return Context(lab.revision, lab.iteration, lab.task, lab.runtime, lab.runtime.generation,
                    lab.runtime.url, project, tuple(lab.applied.items()), lab.diff, tuple(source.items()))
 
@@ -199,8 +206,7 @@ def propose(context, target, color):
 
 def adopt(lab, context, shown, target, color, admit, *, verify=None):
     """Caller holds project lock. Rebuild just the confirmed change before admission."""
-    _ready(lab, context)
-    _publication(lab, context)
+    check_binding(lab, context)
     previous = dict(context.applied)
     change = propose(context, target, color)
     if verify is None:

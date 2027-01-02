@@ -121,24 +121,29 @@ class DeltaHandler(Handler):
                     raise Expired
                 if op == "target":
                     timings["returning"] = delta.clock()
-            self.reply(200, result)
-            if op == "target":
-                timings["returned"] = delta.clock()
-                delta.delivered(data["session"], result["draft_ref"])
-            elif op == "turn" and "target_ref" in result:
-                delta.delivered(data["session"], result["target_ref"])
         except Expired:
-            self.reply(409, REJECT)
+            return self.reply(409, REJECT)
         except DeltaConflict as exc:
             if str(exc) == "当前项目不符合预览反馈范围":
                 return self.reply(409, {"error": str(exc)})
-            self.reply(409, REJECT)
+            return self.reply(409, REJECT)
         except Unavailable:
-            self.reply(503, {"error": "本机识别不可用。"})
-        except (ConnectionError, TimeoutError):
-            if "session" in data:
-                delta.invalidate(data["session"])
+            return self.reply(503, {"error": "本机识别不可用。"})
+
+        # A successful prepare is the only request without an incoming session.
+        # Bind cleanup to this writer, even if another grant starts mid-write.
+        issued = result["session"] if op == "prepare" else data["session"]
+        try:
+            self.reply(200, result)
+        except OSError:
             self.close_connection = True
+            delta.invalidate(issued)
+            return  # Some bytes may already have left the socket.
+        if op == "target":
+            timings["returned"] = delta.clock()
+            delta.delivered(issued, result["draft_ref"])
+        elif op == "turn" and "target_ref" in result:
+            delta.delivered(issued, result["target_ref"])
 
 
 class _Server(LocalServer):

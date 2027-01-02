@@ -534,3 +534,235 @@ class Lifetimes(unittest.TestCase):
                         self.assertEqual(job.result(6)[0], 409)
                 self.assertEqual(c.server.lab.spec, card())
                 self.assertEqual(c.server.lab.revision, c.revision)
+
+    def test_poll_retires_every_observed_stable_mismatch(self):
+        with setup() as (c, _, _):
+            d, lab = c.server.delta, c.server.lab
+            runtime = lab.runtime
+            closed = threading.Event()
+            closed.set()
+            for obj, attr, value in (
+                (runtime, "task", object()), (runtime, "generation", True),
+                (runtime, "generation", 1.0), (runtime, "exit_unconfirmed", True),
+                (lab, "iteration", True), (lab, "revision", float(lab.revision)),
+                (lab, "lost", True), (lab, "closing", closed), (lab, "_publishing", True),
+                (lab, "decoding", True), (lab, "realtime", None), (lab, "proposal", object()),
+                (lab, "_approval", object()), (lab, "worker", threading.current_thread()),
+            ):
+                with self.subTest(attr=attr, kind=type(value).__name__):
+                    c.open()
+                    try:
+                        shown = c.target(c.turn())
+                        with patch.object(obj, attr, value), patch.object(lab, "_current") as git:
+                            status, state = c.request("state", None)
+                            git.assert_not_called()
+                        self.assertEqual(status, 200)
+                        self.assertNotIn("adopt_delta", state["actions"])
+                        self.assertIsNone(d.current)
+                        self.assertEqual(c.post("live")[0], 409)
+                        self.assertEqual(c.publish(shown)[0], 409)
+                        self.assertEqual((lab.revision, lab.spec, lab.keep), (c.revision, card(), False))
+                    finally:
+                        c.close()
+            c.open()
+            draft = c.target(c.turn())
+            # A transient inside the project lock need not be visible to readers.
+            with lab.lock, patch.object(runtime, "task", object()):
+                pass
+            self.assertIn("adopt_delta", c.state()["actions"])
+            self.assertEqual(c.adopt(draft)["revision"], c.revision + 1)
+
+    def test_runtime_task_at_load_delivery_and_final_consumption(self):
+        import delta_project
+        for case in ("load", "turn", "target", "turn.bool", "target.bool", "turn.exit",
+                     "target.exit", "confirm", "admit"):
+            point, _, fault = case.partition(".")
+            with self.subTest(point=case), setup() as (c, _, _):
+                service, lab = c.server.delta, c.server.lab
+                runtime = lab.runtime
+                if point == "load":
+                    c.prepare()
+                    with patch.object(runtime, "task", object()):
+                        c.prove()
+                    self.assertEqual(c.post("mounted", mount=c.mount)[0], 409)
+                else:
+                    c.open()
+                    if point != "turn":
+                        answer = c.turn()
+                    if point in ("turn", "target"):
+                        sent = threading.Event()
+                        original = service.delivered
+
+                        def mismatched(*args):
+                            field, value = {"": ("task", object()), "bool": ("generation", True),
+                                            "exit": ("exit_unconfirmed", True)}[fault]
+                            with patch.object(runtime, field, value):
+                                original(*args)
+                            sent.set()
+
+                        with patch.object(service, "delivered", mismatched):
+                            out = c.turn() if point == "turn" else c.target(answer)
+                            self.assertTrue(sent.wait(3))
+                        code = (c.post("target", target_ref=out["target_ref"])[0]
+                                if point == "turn" else c.publish(out)[0])
+                        self.assertEqual(code, 409)
+                    elif point == "confirm":
+                        with patch.object(runtime, "task", object()):
+                            self.assertEqual(c.post("target", target_ref=answer["target_ref"])[0], 409)
+                    else:
+                        draft = c.target(answer)
+                        original = delta_project.snapshot
+
+                        def after_verify(*args, **kwargs):
+                            result = original(*args, **kwargs)
+                            if kwargs.get("final"):
+                                runtime.task = object()
+                            return result
+
+                        with patch.object(runtime, "task", lab.task), patch.object(delta_project, "snapshot", after_verify):
+                            self.assertEqual(c.publish(draft)[0], 409)
+                self.assertIsNone(service.current)
+                self.assertEqual(c.post("live")[0], 409)
+                self.assertEqual((lab.revision, lab.spec, lab.keep), (c.revision, card(), False))
+
+    def test_prepare_disconnect_only_releases_its_own_session(self):
+        from http.client import RemoteDisconnected
+        from delta_http import DeltaHandler
+
+        for error, replaced in ((BrokenPipeError, False), (ConnectionResetError, False),
+                                (TimeoutError, False), (BrokenPipeError, True)):
+            with self.subTest(error=error, replaced=replaced), setup() as (c, fake, clock), ThreadPoolExecutor(1) as pool:
+                held, fail = threading.Event(), threading.Event()
+                original = DeltaHandler.reply
+
+                def disconnect(handler, code, payload):
+                    if handler.path != "/preview-delta/prepare" or code != 200 or held.is_set():
+                        return original(handler, code, payload)
+                    held.set()
+                    fail.wait(10)
+                    handler.close_connection = True
+                    raise error
+
+                with patch.object(DeltaHandler, "reply", disconnect):
+                    job = pool.submit(c.request, "prepare", {"revision": c.server.lab.revision})
+                    try:
+                        self.assertTrue(held.wait(4))
+                        if replaced:
+                            clock.now = 5
+                            c.open()
+                    finally:
+                        fail.set()
+                    with self.assertRaises(RemoteDisconnected):
+                        job.result(3)
+                if not replaced:
+                    self.assertIsNone(c.server.delta.current)
+                    c.open()
+                self.assertEqual(c.post("live")[0], 200)
+                self.assertFalse(fake.calls or fake.seen)
+
+    def test_expire_drains_once_outside_gate_even_after_discovery(self):
+        from delta_fixture import published
+        from preview_delta import Session
+        from realtime import Turn
+        from test_preview_delta import Clock
+
+        with published() as lab:
+            for reason in ("deadline", "rollback", "state", "load"):
+                with self.subTest(reason=reason):
+                    clock = Clock()
+                    clock.now = 10
+                    service = Session(lab, None, None, clock=clock)
+                    service.prepare(lab.revision)
+                    g = service.current
+                    g.turn = Turn(1)
+                    calls = []
+                    g.turn.interrupt(lambda: calls.append(service.gate.locked()))
+                    clock.now = 14.999
+                    service.expire()
+                    self.assertIs(service.current, g)
+                    self.assertFalse(calls)
+                    if reason == "state":
+                        with patch.object(lab.runtime, "generation", 2):
+                            service.state()
+                    elif reason == "load":
+                        service.loaded(g.mount, lab.runtime, "failed")
+                    else:
+                        clock.now = 15 if reason == "deadline" else 10
+                    service.expire()
+                    self.assertIsNone(service.current)
+                    self.assertTrue(g.turn.cancelled.is_set())
+                    self.assertFalse(service.retired)
+                    service.expire()
+                    self.assertEqual(calls, [False])
+
+    def test_oserror_releases_only_the_writer_without_second_reply(self):
+        from delta_http import DeltaHandler
+        from http.client import RemoteDisconnected
+
+        for op in ("prepare", "mounted", "open", "live", "turn", "target", "action", "close", "late"):
+            with self.subTest(op=op), setup() as (c, _, _), ThreadPoolExecutor(1) as pool:
+                server, held, release = c.server, threading.Event(), threading.Event()
+                lab, service = server.lab, server.delta
+                revision = lab.revision
+                if op != "prepare":
+                    c.prepare()
+                if op not in ("prepare", "mounted"):
+                    c.mounted()
+                if op not in ("prepare", "mounted", "open"):
+                    c.activate()
+                if op in ("target", "action", "late"):
+                    choice = c.turn()
+                if op == "action":
+                    draft = c.target(choice)
+                send = {
+                    "prepare": c.prepare, "mounted": c.mounted, "open": c.activate,
+                    "turn": c.turn, "live": lambda: c.post("live"), "close": c.close,
+                    "target": lambda: c.target(choice), "late": lambda: c.target(choice),
+                    "action": lambda: c.adopt(draft),
+                }[op]
+                original = DeltaHandler.reply
+                sender, codes = [], []
+
+                def failed(handler, code, payload):
+                    if handler.command != "POST" or (sender and sender[0] is not handler):
+                        return original(handler, code, payload)
+                    sender.append(handler)
+                    codes.append(code)
+                    held.set()
+                    if op == "late":
+                        release.wait(12)
+                    raise OSError("synthetic write failure")
+
+                with patch.object(DeltaHandler, "reply", failed), patch.object(server, "handle_error") as uncaught:
+                    pending = pool.submit(send)
+                    try:
+                        self.assertTrue(held.wait(6))
+                        if op == "late":
+                            c.close()
+                            c.open()
+                    finally:
+                        release.set()
+                    with self.assertRaises(RemoteDisconnected):
+                        pending.result(4)
+                self.assertEqual(codes, [200])
+                if op == "late":
+                    self.assertEqual(c.post("live")[0], 200)
+                else:
+                    if op != "prepare":
+                        self.assertEqual(c.post("live")[0], 409)
+                    self.assertIsNone(service.current)
+                self.assertEqual(lab.revision, revision + (op == "action"))
+                self.assertEqual(lab.spec, draft["spec"] if op == "action" else card())
+                uncaught.assert_not_called()
+
+    def test_business_oserror_is_not_a_failed_write(self):
+        from http.client import RemoteDisconnected
+
+        with setup() as (c, _, _):
+            c.open()
+            with patch.object(c.server.delta, "live", side_effect=OSError("not a socket")), \
+                    patch.object(c.server, "handle_error") as uncaught:
+                with self.assertRaises(RemoteDisconnected):
+                    c.post("live")
+            uncaught.assert_called_once()
+            self.assertEqual(c.post("live")[0], 200)

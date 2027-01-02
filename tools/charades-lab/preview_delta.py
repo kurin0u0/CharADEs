@@ -126,14 +126,11 @@ class Session:
     def _bound(self, g):
         # Called inside both locks. Full Git checks run separately.
         self._check(g)
-        lab, ctx = self.lab, g.context
-        if (lab.phase != "PREVIEW_ALIGN" or lab.keep or lab.revision != ctx.revision
-                or lab.iteration != ctx.iteration or lab.task is not ctx.task
-                or lab.runtime is not ctx.runtime or not lab.runtime.running
-                or lab.runtime.generation != ctx.generation or lab.runtime.url != ctx.address
-                or lab.runtime.exit_unconfirmed):
+        try:
+            delta_project.check_binding(self.lab, g.context)
+        except delta_project.DeltaConflict:
             self._forget(g)
-            raise Expired
+            raise Expired from None
 
     def state(self):
         with self.lab.lock:
@@ -180,11 +177,22 @@ class Session:
             # event unrelated by both publication and mount is safely stale.
             if not g or (runtime is not g.context.runtime and mount != g.mount):
                 return
-            if (mount != g.mount or fault or g.loaded or g.stage != "prepared" or runtime is not g.context.runtime
-                    or runtime.generation != g.context.generation):
+            if mount != g.mount or fault or runtime is not g.context.runtime or g.stage != "prepared" or g.loaded:
                 self._forget(g)
-            else:
-                g.loaded = True
+                return
+        # An invalidation above cannot queue behind Git. Only a possible first
+        # load needs the project lock. Recheck after releasing the gate.
+        with self.lab.lock, self.gate:
+            if g is not self.current:
+                return
+            try:
+                self._bound(g)
+            except Expired:
+                return
+            if g.loaded or g.stage != "prepared":
+                self._forget(g)
+                return
+            g.loaded = True
 
     def mounted(self, session, revision, mount):
         with self.lab.lock, self.gate:
