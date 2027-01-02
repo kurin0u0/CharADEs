@@ -766,3 +766,174 @@ class Lifetimes(unittest.TestCase):
                     c.post("live")
             uncaught.assert_called_once()
             self.assertEqual(c.post("live")[0], 200)
+
+
+class ServiceClocks(unittest.TestCase):
+    """Faults affect exactly one local reading, never the HTTP payload or other threads."""
+
+    def exercise(self, c, clock, op, point, value=None, delay=None):
+        from delta_http import DeltaHandler
+        from preview_delta import Expired
+
+        service = c.server.delta
+        clock.now += 40
+        start = clock.now
+        c.open()
+        choice = c.turn() if op == "target" else None
+        flags = threading.local()
+        done = threading.Event()
+        start_post, body = DeltaHandler.do_POST, DeltaHandler.body
+        reply, finish, action = DeltaHandler.reply, DeltaHandler.finish, getattr(service, op)
+        hits, codes, renewals = [], [], []
+
+        def stamp():
+            if getattr(flags, "armed", False):
+                flags.armed = False
+                hits.append(service.gate.locked())
+                if isinstance(value, Exception):
+                    raise value
+                return start + value
+            return clock()
+
+        def slow():
+            limit = 25 if op == "turn" else 5
+            for t in range(2, limit, 2):
+                clock.now = start + t
+                try:
+                    service.live(c.session, c.revision)
+                except Expired:
+                    return
+                renewals.append(t)
+            clock.now = start + limit + delay
+
+        def entering(h):
+            flags.armed = point == "received"
+            return start_post(h)
+
+        def reading(h, *args):
+            data = body(h, *args)
+            if point == "body":
+                slow()
+            return data
+
+        def business(**kw):
+            result = action(**kw)
+            flags.armed = point == "returning"
+            return result
+
+        def writing(h, status, payload):
+            codes.append(status)
+            if status == 200 and delay is not None and point != "body":
+                slow()
+            reply(h, status, payload)
+            flags.armed = point == "returned"
+
+        def complete(h):
+            finish(h)
+            done.set()
+
+        with patch.object(service, "clock", stamp), patch.object(service, op, business), \
+                patch.object(DeltaHandler, "do_POST", entering), patch.object(DeltaHandler, "body", reading), \
+                patch.object(DeltaHandler, "reply", writing), patch.object(DeltaHandler, "finish", complete):
+            code, out = c.post("target", target_ref=choice["target_ref"]) if choice else c.binary()
+            self.assertTrue(done.wait(4))
+        self.assertEqual(codes, [code])
+        if point == "body":
+            self.assertEqual(len(renewals), 12 if op == "turn" else 2)
+        good = (value is None or value == 0) and (delay is None or delay < 0)
+        self.assertEqual(bool(service.ready_ref()), good)
+        self.assertEqual(c.post("live")[0], 200 if good else 409)
+        if point in ("received", "returning", "returned"):
+            self.assertEqual(hits, [True])
+        if point == "returned" or good:
+            self.assertEqual(code, 200)
+        else:
+            self.assertEqual(code, 409)
+        if not good:
+            self.assertIsNone(service.current)
+            self.assertNotIn("adopt_delta", c.state()["actions"])
+            if "draft_ref" in out:
+                self.assertEqual(c.publish(out)[0], 409)
+        self.assertEqual(c.server.lab.revision, c.revision)
+        self.assertFalse(c.server.lab.keep)
+
+    def test_received_spikes_and_concurrent_healthy_reads(self):
+        with setup() as (c, _, clock):
+            for op in ("turn", "target"):
+                for value, delay in ((0, None), (-1, None), (float("nan"), None),
+                                     (1, 0), (float("inf"), 0), (float("nan"), 0.001)):
+                    with self.subTest(op=op, value=value, delay=delay):
+                        try:
+                            self.exercise(c, clock, op, "received", value, delay)
+                        finally:
+                            c.close()
+                for delay in (-.001, 0, .001):
+                    with self.subTest(op=op, delay=delay):
+                        try:
+                            self.exercise(c, clock, op, "body", delay=delay)
+                        finally:
+                            c.close()
+
+    def test_single_fault_at_write_boundaries(self):
+        with setup() as (c, _, clock):
+            for op in ("turn", "target"):
+                for point in ("returning", "returned"):
+                    for fault in (-1, float("nan"), OSError("clock")):
+                        with self.subTest(op=op, point=point, fault=fault):
+                            try:
+                                self.exercise(c, clock, op, point, fault)
+                            finally:
+                                c.close()
+
+    def test_queue_start_and_live_have_the_same_clock_guard(self):
+        from preview_delta import Expired
+        from unittest.mock import MagicMock
+
+        with setup() as (c, _, clock):
+            service, lab = c.server.delta, c.server.lab
+            for point in ("queue", "started", "live", "poll"):
+                with self.subTest(point=point):
+                    clock.now += 40
+                    c.open()
+                    if point == "poll":
+                        with patch.object(service, "clock", return_value=float("-inf")):
+                            self.assertNotIn("adopt_delta", c.state()["actions"])
+                            self.assertIsNone(service.current)
+                            c.close()
+                        self.assertIsNone(service.current)
+                        continue
+                    if point == "live":
+                        with patch.object(service, "clock", return_value=None):
+                            self.assertEqual(c.post("live")[0], 409)
+                    else:
+                        choice = c.turn()
+                        original, lock = service._consume, lab.lock
+                        proxy, armed, hits = MagicMock(), threading.local(), []
+
+                        def consume(*args):
+                            out = original(*args)
+                            armed.bad = point == "queue"
+                            return out
+
+                        def enter():
+                            lock.acquire()
+                            armed.bad = point == "started"
+
+                        def read():
+                            if getattr(armed, "bad", False):
+                                armed.bad = False
+                                hits.append(service.gate.locked())
+                                return clock.now - 1
+                            return clock.now
+
+                        proxy.__enter__.side_effect = enter
+                        proxy.__exit__.side_effect = lambda *_: lock.release()
+                        with patch.object(service, "clock", read), patch.object(service, "_consume", consume), \
+                                patch.object(lab, "lock", proxy):
+                            with self.assertRaises(Expired):
+                                service.target(c.session, c.revision, choice["target_ref"], clock.now, {})
+                        self.assertEqual(hits, [True])
+                    self.assertIsNone(service.current)
+                    self.assertEqual(c.post("live")[0], 409)
+                    self.assertEqual(lab.revision, c.revision)
+                    c.close()

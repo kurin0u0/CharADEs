@@ -84,8 +84,12 @@ class DeltaHandler(Handler):
 
     def do_POST(self):
         delta = self.server.delta
-        received = delta.clock()
         op = ROUTES.get(self.path)
+        if op in ("turn", "target", "adopt"):
+            try:
+                received, ready = delta.receiving()
+            except Expired:
+                return self.reply(409, REJECT)
         mime = "application/octet-stream" if op == "turn" else "application/json"
         if not op or not self.valid_write(mime) or self.headers["Content-Type"] != mime:
             return self.reply(403, REJECT)
@@ -95,8 +99,6 @@ class DeltaHandler(Handler):
             if (len(set(names)) != len(names) or "content-encoding" in names or "transfer-encoding" in names
                     or modes != (TURN_HEADERS if op == "turn" else set())):
                 raise ValueError
-            if op in ("target", "adopt"):
-                ready = delta.ready_ref()
             if op == "turn":
                 data = self.media()
             else:
@@ -113,14 +115,11 @@ class DeltaHandler(Handler):
             if op in ("turn", "target"):
                 data["received"] = received
             if op == "target":
-                timings = data["timings"] = {}
+                data["timings"] = {}
             result = getattr(delta, op)(**data)
             if op in ("target", "turn"):
-                if delta.clock() >= received + (5 if op == "target" else 25):
-                    delta.invalidate(data["session"])
-                    raise Expired
-                if op == "target":
-                    timings["returning"] = delta.clock()
+                ref = result["draft_ref"] if op == "target" else result.get("target_ref")
+                delta.returning(data["session"], ref, received)
         except Expired:
             return self.reply(409, REJECT)
         except DeltaConflict as exc:
@@ -139,11 +138,8 @@ class DeltaHandler(Handler):
             self.close_connection = True
             delta.invalidate(issued)
             return  # Some bytes may already have left the socket.
-        if op == "target":
-            timings["returned"] = delta.clock()
-            delta.delivered(issued, result["draft_ref"])
-        elif op == "turn" and "target_ref" in result:
-            delta.delivered(issued, result["target_ref"])
+        if op in ("turn", "target") and ref is not None:
+            delta.delivered(issued, ref)
 
 
 class _Server(LocalServer):

@@ -15,6 +15,64 @@ SIGNAL = array("h", (10000, -10000)*6400).tobytes()
 
 
 class ProbeTests(unittest.TestCase):
+    def test_measurements_stop_on_invalid_time_or_incomplete_delivery(self):
+        from preview_delta_probe import Measurements, proof
+
+        for fault in (9, True, None, float("nan"), float("inf"), float("-inf"), OSError("read")):
+            with self.subTest(fault=fault):
+                with patch("preview_delta_probe.time.monotonic", side_effect=[10, 10, fault, 11]):
+                    timer = Measurements()
+                    self.assertEqual(timer(), timer())
+                    with self.assertRaisesRegex(Stop, "clock_mismatch"):
+                        timer()
+                    with self.assertRaisesRegex(Stop, "clock_mismatch"):
+                        timer()
+        fields = ("received", "queued", "started", "returning", "returned")
+        times = dict(zip(fields, (0, 1, 2, 3, 4.999)))
+        self.assertEqual(proof(times)["returned"], 4999)
+        for key in fields:
+            for bad in (None, True, float("nan"), float("inf"), float("-inf")):
+                with self.subTest(key=key, bad=bad), self.assertRaisesRegex(Stop, "unproven_return"):
+                    proof({**times, key:bad})
+        for bad in (dict(list(times.items())[:-1]), {**times, "received":2}, {**times, "returned":5}):
+            with self.assertRaisesRegex(Stop, "unproven_return"):
+                proof(bad)
+
+    def test_worker_clock_fault_is_sticky_but_does_not_block_close(self):
+        from types import SimpleNamespace
+        from preview_delta_probe import Meter, Measurements, Observe
+
+        row = dict(counts={"asr": 0}, durations={})
+        timer = Measurements()
+        client = Meter(SimpleNamespace(delta=SimpleNamespace(clock_fault=False)), row, timer)
+        worker = Observe(lambda _: "unused", None, row, b"test", None, timer)
+        with patch("preview_delta_probe.time.monotonic", side_effect=[1, 0]):
+            with self.assertRaisesRegex(Stop, "clock_mismatch"):
+                worker.asr(b"test")
+        with patch("delta_client.Client.request", return_value=(200, {})) as send:
+            with self.assertRaisesRegex(Stop, "clock_mismatch"):
+                client.request("action", {})
+            self.assertEqual(client.request("close", {})[0], 200)
+            send.assert_called_once_with("close", {})
+        self.assertEqual(row["durations"], {})
+
+    def test_proposal_proof_must_precede_adoption(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from preview_delta_probe import inspect_card, expected_card, card, LABELS
+
+        case = FIXED["P1"]
+        lab = SimpleNamespace(diff="frozen", revision=3, spec=card(case.limit))
+        c = Mock(revision=3, server=SimpleNamespace(lab=lab, delta=SimpleNamespace(times={})))
+        observed = SimpleNamespace(heard=BLUE, hint=LABELS[case.scene])
+        out = dict(heard=BLUE, region="middle", target=case.scene, color=case.outcome)
+        c.target.return_value = dict(spec=expected_card(case), target=case.scene, color=case.outcome)
+        stale = Mock()
+        stale.is_set.return_value = False
+        with self.assertRaisesRegex(Stop, "unproven_return"):
+            inspect_card(case, dict(durations={}), c, out, observed, stale, True)
+        c.adopt.assert_not_called()
+
     def test_no_scoring_credit_for_losing_constraints(self):
         self.assertEqual(score_speech(FIXED["Y1"], "嗯刚才那个提示换成深蓝色其他提示别动。"), ("pause", True))
         for key, before, after in (

@@ -259,7 +259,8 @@ class HostAudio extends Boundaries {
     l.check(hi);
     const prev = this.anchors.at(-1);
     if (source !== this.source || !position(from) || !position(to) || from > to ||
-        !finite(lo) || lo > hi || (prev && (prev.from > from || prev.to > to || prev.hi > lo)))
+        !finite(lo) || lo > hi || lo < (prev?.hi ?? this.last) ||
+        (prev && (prev.from > from || prev.to > to)))
       l.fail("clock");
     const end = limit(from, hi, l.deadline, this.margin);
     if (end <= from || hi - this.last >= gapMs) l.fail("stalled");
@@ -428,18 +429,18 @@ class Frames {
     }
     // A pending capture can straddle the watermark. Never advance the
     // selector past its timestamp before its ordering has been resolved.
-    this.selector.expire(this.pending ? Math.min(bound, this.queue[0].lo) : bound);
-    while (this.history.length && bound - this.history[0].hi > 3000) this.history.shift();
+    // Retain age evidence for every frame the selector may still own.
+    const tick = this.pending ? Math.min(bound, this.queue[0].lo) : bound;
+    this.selector.expire(tick);
+    while (this.history.length && tick - this.history[0].hi > 3000) this.history.shift();
   }
   expire(now) {
-    if (!finite(now) || this.closed) this.fail();
-    // Wall-clock cleanup is independent of a stalled VAD watermark. If it
-    // would erase unresolved evidence, abandon the whole capture.
-    if (this.pending && now - this.queue[0].lo > 3000) this.fail();
-    if (this.history.length && now - this.history[0].lo > 3000) {
-      if (this.watermark < now) this.fail();
-      this.advance(now);
-    }
+    this.check(now);
+    if (!finite(now) || this.closed || now < this.watermark || now < this.last) this.fail();
+    // advance() has retired all definitely expired frames at its safe tick.
+    // Any remaining possible overrun means uncertainty or a stalled clock.
+    if ((this.pending && now - this.queue[0].lo > 3000) ||
+        (this.history.length && now - this.history[0].lo > 3000)) this.fail();
   }
   take([lo, hi]) {
     if (this.closed) return empty();

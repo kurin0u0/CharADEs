@@ -6,6 +6,7 @@ import threading
 import time
 from array import array
 from contextlib import contextmanager
+from math import inf
 from subprocess import SubprocessError
 
 from delta_cases import cases
@@ -32,6 +33,42 @@ def require(ok, reason):
 
 def ms(seconds):
     return round(seconds * 1000, 3)
+
+
+def valid_time(value):
+    return type(value) in (float, int) and -inf < value < inf
+
+
+class Measurements:
+    """One local timeline for evidence only. A worker fault also stops the driver."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last = -inf
+        self.failed = False
+
+    def __call__(self):
+        with self.lock:
+            require(not self.failed, "clock_mismatch")
+            try:
+                now = time.monotonic()
+                valid = valid_time(now) and now >= self.last
+            except Exception:
+                valid = False
+            if not valid:
+                self.failed = True
+                raise Stop("clock_mismatch")
+            self.last = now
+            return now
+
+
+def proof(times):
+    fields = ("received", "queued", "started", "returning", "returned")
+    require(times.keys() == set(fields), "unproven_return")
+    values = [times[k] for k in fields]
+    require(all(valid_time(t) for t in values) and values == sorted(values)
+            and values[-1] - values[0] < 5, "unproven_return")
+    return {k: ms(times[k]-values[0]) for k in fields}
 
 
 def render(case):
@@ -64,17 +101,22 @@ def sources(plan):
 
 
 class Meter(Client):
-    def __init__(self, server, row):
+    def __init__(self, server, row, timer):
         super().__init__(server)
-        self.row = row
+        self.row, self.timer = row, timer
 
     def request(self, op, *args, **kwargs):
         counts = self.row["counts"]
         counts[op] = counts.get(op, 0) + 1
-        start = time.monotonic()
+        if op == "close":  # Cleanup never depends on a working timer.
+            return super().request(op, *args, **kwargs)
+        require(not self.server.delta.clock_fault, "clock_mismatch")
+        start = self.timer()
         result = super().request(op, *args, **kwargs)
+        end = self.timer()
+        require(not self.server.delta.clock_fault, "clock_mismatch")
         if op in ("turn", "target", "action"):
-            self.row["durations"][op] = ms(time.monotonic() - start)
+            self.row["durations"][op] = ms(end - start)
         return result
 
 
@@ -105,9 +147,9 @@ def heartbeat(client):
 class Observe:
     """Measure actual arguments and responses without feeding expectations back."""
 
-    def __init__(self, decode, model, row, pcm, frame):
+    def __init__(self, decode, model, row, pcm, frame, timer):
         self.decode, self.model, self.row = decode, model, row
-        self.pcm, self.frame = pcm, frame
+        self.pcm, self.frame, self.timer = pcm, frame, timer
         self.heard = self.hint = ""
         self.violation = False
 
@@ -116,12 +158,12 @@ class Observe:
         if self.row["counts"]["asr"] != 1 or data != self.pcm:
             self.violation = True
             raise Stop
-        start = time.monotonic()
+        start = self.timer()
         try:
             self.heard = self.decode(data)
             return self.heard
         finally:
-            self.row["durations"]["asr"] = ms(time.monotonic()-start)
+            self.row["durations"]["asr"] = ms(self.timer()-start)
 
     def vision(self, turn, **kwargs):
         self.row["counts"]["vision"] += 1
@@ -130,7 +172,7 @@ class Observe:
                                history=[], phase="PREVIEW_ALIGN", iteration=1)):
             self.violation = True
             raise Stop
-        start = time.monotonic()
+        start = self.timer()
         raw = ""
         try:
             for token in self.model(turn, **kwargs):
@@ -140,7 +182,7 @@ class Observe:
             self.hint = _hint(raw)
         finally:
             self.row["tokens"] = turn.usage
-            self.row["durations"]["vision"] = ms(time.monotonic()-start)
+            self.row["durations"]["vision"] = ms(self.timer()-start)
 
 
 def inspect_card(case, row, c, out, obs, stale, meaning):
@@ -160,16 +202,15 @@ def inspect_card(case, row, c, out, obs, stale, meaning):
             and draft["spec"] == expected and draft["target"] == case.scene
             and draft["color"] == case.outcome, "wrong_change")
     require(not stale.is_set(), "lost_grant")
+    # Even if the client has all the bytes, require server-side delivery
+    # evidence for this exact reference before attempting adoption.
+    row["durations"]["proposal"] = proof(c.server.delta.times.copy())
+    require(c.server.delta.ready_ref() == draft["draft_ref"], "unproven_return")
     row["stage"] = "action"
     state = c.adopt(draft)
     require(state["revision"] == c.revision+1 and state["iteration"] == 1
             and state["spec"] == expected and state["phase"] == "AWAITING_APPROVAL"
             and lab.applied == card(case.limit) and lab.diff == before, "wrong_change")
-    times = c.server.delta.times
-    require(times.keys() == {"received", "queued", "started", "returning", "returned"}
-            and list(times.values()) == sorted(times.values())
-            and times["returned"] < times["received"]+5, "unproven_return")
-    row["durations"]["proposal"] = {k: ms(t-times["received"]) for k,t in times.items()}
 
 
 def verify(case, row, c, obs, out, stale):
@@ -197,7 +238,8 @@ def verify(case, row, c, obs, out, stale):
     return None
 
 
-def trial(case, row, samples, paired, decode, model):
+def trial(case, row, samples, paired, decode, model, timer=None):
+    timer = timer or Measurements()
     if samples is None:
         return "synthesis"
     row["stage"] = "replay"
@@ -216,10 +258,10 @@ def trial(case, row, samples, paired, decode, model):
         require(paired.setdefault(case.speech, pcm) == pcm, "pcm_mismatch")
         if frame:
             require(paired.setdefault(case.scene, frame) == frame, "frame_mismatch")
-    obs = Observe(decode, model, row, pcm, frame)
+    obs = Observe(decode, model, row, pcm, frame, timer)
     row["stage"] = "prepare"
     with published(case.limit) as lab, experiment(lab, obs.asr, obs.vision) as server:
-        c = Meter(server, row)
+        c = Meter(server, row, timer)
         c.open()
         with heartbeat(c) as stale:
             row["stage"] = "turn"
@@ -240,6 +282,7 @@ def trial(case, row, samples, paired, decode, model):
                 failure = "HTTP_" + str(status)
             require(lab.provider.calls == ["SPEC_DRAFTING", "EXECUTING"], "unauthorized")
         require(server.delta.current is None, "lost_grant")
+    require(not server.delta.clock_fault and not timer.failed, "clock_mismatch")
     return failure
 
 
@@ -254,17 +297,18 @@ def run():
     plan = [c for c in cases() if not c.injected] + list(additional())
     require(len(plan) == 61, "denominator")
     inputs, paired = sources(plan), {}
-    start = time.monotonic()
+    timer = Measurements()
+    start = timer()
     decode = load_decoder()
-    loaded = time.monotonic()
+    loaded = timer()
     with local_model() as model:
-        emit(dict(stage="load", durations=dict(asr=ms(loaded-start), vision=ms(time.monotonic()-loaded))))
+        emit(dict(stage="load", durations=dict(asr=ms(loaded-start), vision=ms(timer()-loaded))))
         for case in plan:
             row = dict(id=case.id, layer="B-extra" if case.id.startswith("N13.pixel.") else "B",
                        durations={}, tokens=None, counts=dict(asr=0, vision=0), lexical="not_scored",
                        task=False, stage="start", failure="unconfirmed")
             try:
-                row["failure"] = trial(case, row, inputs[case.speech], paired, decode, model)
+                row["failure"] = trial(case, row, inputs[case.speech], paired, decode, model, timer)
                 require(model.running(), "model_exit")
                 row["task"] = row["failure"] is None
             except Stop as error:

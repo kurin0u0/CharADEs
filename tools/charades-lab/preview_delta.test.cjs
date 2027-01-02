@@ -549,3 +549,79 @@ test("G2: a click spanning two windows needs quiet through its upper bound", () 
     assert.equal(audio.allowed(ticket, now()), scenario === "quiet");
   }
 });
+
+test("G2: the first audio anchor starts at or after activation, including its lower bound", () => {
+  const early = open(100), host = new HostAudio(early,"a",10);
+  assert.throws(() => host.observe("a",0,0,99.9,101), /clock/);
+  assert.equal(early.closed,"clock");
+  for (const start of [100,101]) {
+    const lease = open(100), audio = new HostAudio(lease,"a",10), proc = new Speech("a",lease);
+    proc.grant(audio.observe("a",0,0,start,start));
+    const m = proc.push(0,new Float32Array(128));
+    audio.observe("a",128,128,start+8,start+8);
+    audio.receive(m,start+14);
+    // A later observation can straddle receipt of a delayed earlier packet.
+    audio.observe("a",256,256,start+12,start+16);
+    assert.deepEqual(audio.map(256),[start+8,start+16]);
+  }
+});
+
+function restored(span = 0) {
+  const f = new Frames();
+  for (let t = 0; t <= 3500; t += 125) {
+    f.advance(t);
+    f.sample(t,t === 625 ? t+span : t,() => pixel(t));
+  }
+  f.advance(3625);
+  return f;
+}
+
+function expectCleared(f, now) {
+  assert.throws(() => f.expire(now), /unverifiable frames/);
+  assert.equal(f.closed,true);
+  assert.equal(f.pending,0);
+  assert.equal(f.history.length,0);
+  assert.equal(f.selector.take(now).kind,"none");
+  assert.throws(() => f.sample(now+125,now+125,() => pixel(now+125)));
+}
+
+test("G2: the 625 ms representative survives exactly 3000 ms without a new frame", () => {
+  const exact = restored();
+  exact.expire(3625);
+  assert.equal(exact.take([3625,3625]).frame.at,625);
+  const gone = restored();
+  gone.advance(3625.1);
+  gone.expire(3625.1);
+  assert.equal(gone.take([3625.1,3625.1]).kind,"none");
+  const stalled = restored();
+  stalled.expire(3625);
+  expectCleared(stalled,3625.1);
+  const pending = new Frames();
+  pending.sample(625,625,() => pixel(625));
+  pending.expire(3625);
+  assert.equal(pending.pending,1);
+  expectCleared(pending,3625.1);
+});
+
+test("G2: a pending capture can pin the selector behind the VAD watermark", () => {
+  const outcomes = [3627,3628,3749,3750,3751].map(now => {
+    const f = restored();
+    f.sample(3625,3627,() => pixel(3625));
+    f.advance(3626);
+    let stopped = false;
+    try { f.expire(now); }
+    catch (error) {
+      assert.match(error.message,/unverifiable frames/);
+      stopped = f.closed && !f.pending && !f.history.length;
+    }
+    // Probe at the selector's own last tick. Using now would mask a leak.
+    return [stopped, f.selector.take(3625).kind];
+  });
+  assert.deepEqual(outcomes,Array(5).fill([true,"none"]));
+});
+
+test("G2: independent cleanup rejects a capture whose age may straddle the limit", () => {
+  const f = restored(2);
+  f.advance(3626);
+  expectCleared(f,3626);
+});

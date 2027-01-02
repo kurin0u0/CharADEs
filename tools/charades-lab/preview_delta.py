@@ -5,7 +5,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from math import inf
+from math import inf, isfinite
 
 import delta_project
 import preview_recall
@@ -64,6 +64,7 @@ class Session:
         self.current = self.worker = None
         self.retired = []
         self.last = -inf
+        self.clock_fault = False  # Sticky observation for the offline probe.
         self.observe = lambda stage: None  # Controlled fault barrier, outside gate.
         self.times = {}
 
@@ -84,8 +85,15 @@ class Session:
         self.expire()
 
     def _now(self):
-        now = self.clock()
-        if not self.last <= now < inf:
+        # Called only under gate. Do not compare a timestamp taken outside
+        # this lock with a later reading from a concurrent heartbeat.
+        try:
+            now = self.clock()
+            valid = type(now) in (int, float) and isfinite(now) and now >= self.last
+        except Exception:
+            valid = False
+        if not valid:
+            self.clock_fault = True
             self._forget(self.current)
             raise Expired
         self.last = now
@@ -326,26 +334,54 @@ class Session:
                 self._forget(g)
             return out
 
+    def _writer(self, session, ref):
+        g = self.current
+        if not g or g.session != session or not g.receipt or g.receipt.ref != ref:
+            raise Expired
+        return g
+
+    def returning(self, session, ref, received):
+        """Final clock check before writing, including results without a grant."""
+        with self.gate:
+            if ref is None:  # Terminal turn. It already relinquished the grant.
+                if self.current or self._now() >= received + 25:
+                    raise Expired
+                return
+            g = self._writer(session, ref)
+            now = self._check(g)
+            if g.stage == "draft":
+                self.times["returning"] = now
+
     def delivered(self, session, ref):
         """Only the writer of this exact response may release its reference."""
-        with self.lab.lock, self.gate:
-            g = self.current
-            if not g or g.session != session or not g.receipt or g.receipt.ref != ref:
-                return
-            try:
+        try:
+            with self.gate:
+                g = self._writer(session, ref)
+                now = self._check(g)
+                if g.stage == "draft":
+                    self.times["returned"] = now
+            with self.lab.lock, self.gate:
+                self._writer(session, ref)  # A stale callback must not sample a new grant.
                 self._bound(g)
-            except Expired:
-                return  # Already sent. Never write another HTTP response.
-            g.deliver_by = inf
+                g.deliver_by = inf
+        except Expired:
+            return  # Already sent. Never write another HTTP response.
+
+    def _ready_ref(self):
+        g = self.current
+        if g and g.deliver_by == inf and g.receipt:
+            return g.receipt.ref
+        return None
 
     def ready_ref(self):
-        # Snapshot only the random value. Never pin a retired project or draft
-        # while a client is still sending the request body.
         with self.gate:
-            g = self.current
-            if g and g.deliver_by == inf and g.receipt:
-                return g.receipt.ref
-            return None
+            return self._ready_ref()
+
+    def receiving(self):
+        # Capture time and eligibility together, before reading the body.
+        # A slow sender holds neither the project lock nor the grant.
+        with self.gate:
+            return self._fresh(), self._ready_ref()
 
     def _consume(self, session, revision, stage, ref):
         g = self._find(session, revision)
@@ -362,12 +398,12 @@ class Session:
         with self.gate:
             g, choice = self._consume(session, revision, "target", target_ref)
             g.stage, g.until = "proposing", received + 5
-            timings.update(received=received, queued=self._now())
+            timings.update(received=received, queued=self._check(g))
             self.times = timings
-            self._check(g)
         with self.lab.lock:
-            timings["started"] = self.clock()
             try:
+                with self.gate:
+                    timings["started"] = self._check(g, "proposing")
                 self._verify(g, "proposing")
                 draft = delta_project.propose(choice.context, choice.target, choice.color)
                 self._verify(g, "returning")

@@ -129,4 +129,7 @@ jobs:
             test_delta_context_http.ContextHttpTests.test_prepare_direct_form_control \
             test_delta_probe.ProbeTests.test_no_scoring_credit_for_losing_constraints \
             test_delta_probe.ProbeTests.test_anonymous_diagnostics_never_credit_or_echo \
+            test_delta_probe.ProbeTests.test_measurements_stop_on_invalid_time_or_incomplete_delivery \
+            test_delta_probe.ProbeTests.test_worker_clock_fault_is_sticky_but_does_not_block_close \
+            test_delta_probe.ProbeTests.test_proposal_proof_must_precede_adoption \
             test_delta_probe.ProbeTests.test_y15_fixed_pause
