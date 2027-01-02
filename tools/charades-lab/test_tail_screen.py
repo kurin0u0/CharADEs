@@ -296,23 +296,78 @@ class Scoring(unittest.TestCase):
                     checks = self.s.score(case, ref.replace(a, b))["checks"]
                     self.assertTrue(checks["field0"] and checks["field1"] and checks["quantity"])
 
-    def test_field_and_operator_losses_survive_jsonl_replay(self):
-        import json
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        from tail_screen import read_run
+    def test_raw_decimal_marks_and_bounded_weekday_and_ordinal(self):
+        import unicodedata
 
+        for dot in (".", "․", "﹒", "．"):
+            self.assertEqual(unicodedata.normalize("NFKC", dot), ".")
+            for case, token, number in (("F3", "七", "7"), ("F4", "十五", "15")):
+                with self.subTest(case=case, code=hex(ord(dot))):
+                    self.assert_bad_field(case, token, dot + number, 1)
+                    ref = self.s.TEXTS[case].replace("/", "")
+                    plain, marked = (self.s.score(case, ref.replace(token, n)) for n in (number, dot + number))
+                    self.assertEqual(plain["errors"], marked["errors"])
+                    self.assertTrue(plain["ok"])
+        for case, token, end in (("F3", "第一杯", "第二杯"), ("F4", "周三", "周五")):
+            for suffix in ("点五", "點五", "点半", "點半", "点钟", "點鐘", "分半", "分钟", "分鐘",
+                           "秒", "刻鐘", "小时", "小時", "毫秒", "天半", "左右", "以前", "前后",
+                           "以后", "起", "以上", "上下", "到" + end, "至" + end, "，到、" + end):
+                with self.subTest(case=case, suffix=suffix):
+                    self.assert_bad_field(case, token, token + suffix, 0)
+            for amount in ("约", "大约", "大概", "至少", "不超过", "差不多", "正數", "負数", end + "至"):
+                with self.subTest(case=case, prefix=amount):
+                    self.assert_bad_field(case, token, amount + token, 0)
+        for suffix in ("", "的", "又有事", "上午", "下午", "早上", "晚上", "有读书会"):
+            with self.subTest(suffix=suffix):
+                self.assertTrue(self.s.score("F4", "周三" + suffix)["checks"]["field0"])
+        for case, token, other in (("F3", "第一杯", "第1杯"), ("F4", "周三", "周3")):
+            ref = self.s.TEXTS[case].replace("/", "")
+            for pause in ("，", "。", "、", " "):
+                with self.subTest(case=case, pause=pause):
+                    self.assertTrue(self.s.score(case, ref.replace(token, pause + other + pause))["ok"])
+
+    def test_modified_weekday_ordinal_and_decimal_block_fast_replay(self):
+        f3, f4 = (self.s.TEXTS[c].replace("/", "") for c in ("F3", "F4"))
+        old = f4.replace("下午", "上午").replace("十五", "十六")
+        pairs = [("F4", "field0", old, f4.replace("周三", "周三" + unit))
+                 for unit in ("點五", "點半", "分半", "小时", "分鐘")]
+        pairs += [("F4", "field0", f4.replace("下午", "晚上"), f4.replace("下午", modifier))
+                  for modifier in ("左右", "以前")]
+        pairs += [
+            ("F4", "field0", old.replace("上午", "上午吗"), f4.replace("下午", "到周五")),
+            ("F4", "field0", f4.replace("下午", "上午"), f4.replace("周三", "约周三")),
+            ("F3", "field0", f3.replace("只倒七", "只慢慢地倒八"), f3.replace("第一杯", "第一杯到第二杯")),
+            ("F3", "field0", f3.replace("只倒", "只慢慢倒"), f3.replace("第一杯", "第一杯左右")),
+        ]
+        for ref, case, token, number in ((f3, "F3", "七", "7"), (f4, "F4", "十五", "15")):
+            pairs += [(case, "field1", ref.replace(token, number), ref.replace(token, dot + number))
+                      for dot in ("․", "﹒")]
+        self.assert_replay_excludes(pairs)
+
+    def test_field_and_operator_losses_survive_jsonl_replay(self):
         f3, f4 = (self.s.TEXTS[c].replace("/", "") for c in ("F3", "F4"))
         a = f4.replace("周三", "周二").replace("开场前", "开课前")
         pairs = [("F4", "field1", a, f4.replace("十五", prefix + "十五"))
                  for prefix in ("负数", "正数", "至少", "小于", "约")]
         pairs += [("F3", "negation", f3.replace("把茶叶", "然后把茶叶"), f3.replace("把茶叶", op + "把茶叶"))
                   for op in ("避免", "拒绝", "跳过", "取消", "停止")]
+        self.assert_replay_excludes(pairs)
+
+    def assert_replay_excludes(self, pairs):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tail_screen import read_run
+
         template = self.fast_candidate(1700)
         for case, field, old, new in pairs:
             key = case + "-E-245"
             with self.subTest(candidate=new), TemporaryDirectory() as tmp:
+                scores = [self.s.score(case, text) for text in (old, new)]
+                self.assertGreaterEqual(scores[0]["errors"], scores[1]["errors"])
+                self.assertTrue(all(s["deletions"] == 0 for s in scores))
                 runs = copy.deepcopy(template)
+                replay = {}
                 for (r, t), run in runs.items():
                     rows = run["rows"]
                     idx = next(i for i, x in enumerate(rows) if x["id"] == key)
@@ -322,8 +377,9 @@ class Scoring(unittest.TestCase):
                     path = Path(tmp) / f"R{r}-{t}.jsonl"
                     header = dict(phase=f"R{r}", threads=t, planned=[x["id"] for x in rows])
                     path.write_text("\n".join(map(json.dumps, [header, *rows, dict(cpu_s=1, rss_bytes=10)])))
-                    runs[r, t] = read_run(path, header["phase"], t)
+                    replay[r, t] = read_run(path, header["phase"], t)
                 outcome = self.s.choose(runs)
+                self.assertEqual(outcome, self.s.choose(replay))
                 self.assertIsNone(outcome["winner"])
                 for r in (1, 2):
                     self.assertIn(f"R{r}:{key}:{field}", outcome["excluded"][2])
