@@ -11,6 +11,16 @@ from provider import LabError
 
 
 class ProjectDeltaTests(unittest.TestCase):
+    def test_propose_requires_the_whole_original_template(self):
+        from dataclasses import replace
+
+        with published() as lab, lab.lock:
+            ctx = snapshot(lab)
+            for change in (dict(question="要运行吗？"), dict(acceptance="额外动作。" + card()["acceptance"])):
+                with self.subTest(key=tuple(change)), self.assertRaises(DeltaConflict):
+                    other = replace(ctx, applied=tuple((card() | change).items()))
+                    propose(other, "length", "deep_blue")
+
     def test_j1_two_edits_ignore_history_and_adoption_is_not_approval(self):
         with published() as lab, lab.lock:
             before = lab.state()

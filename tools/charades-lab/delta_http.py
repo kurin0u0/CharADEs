@@ -2,7 +2,6 @@
 
 import json
 import re
-import secrets
 import threading
 from contextlib import contextmanager
 
@@ -54,7 +53,8 @@ class DeltaHandler(Handler):
             raise ValueError
         return int(value)
 
-    def media(self):
+    def media(self, arrival):
+        delta = self.server.delta
         info = dict(session=self.headers["X-Lab-Session"], revision=self.number("X-Lab-Revision"))
         check_fields("live", info)
         region = self.headers["X-Lab-Delta-Region"]
@@ -64,11 +64,13 @@ class DeltaHandler(Handler):
                 raise ValueError
         elif region not in ("none", "multiple") or w or h:
             raise ValueError
+        if len(self.headers.get("Content-Length", "")) > 10:
+            raise ValueError
         size = self.number("Content-Length") - w*h*3
         if size > 384000:
             # Let a bounded loopback sender finish writing before we close.
             # Drop at most one extra second, in chunks, never decode or echo.
-            if size <= 384000 + 32000:
+            if size <= 384000 + 32000 and delta.may_discard(arrival, info):
                 remaining = size + w*h*3
                 while remaining:
                     chunk = self.rfile.read(min(16384, remaining))
@@ -78,18 +80,19 @@ class DeltaHandler(Handler):
             raise ValueError(TOO_LONG)
         if size <= 0 or size % 2:
             raise ValueError
-        body = self.body(384000 + 480*480*3)
+        delta.admit(delta.after_headers(arrival), "turn", info)
+        try:
+            body = self.body(384000 + 480*480*3)
+        except (ValueError, OSError):
+            delta.invalidate(info["session"])
+            raise
         info.update(region=region, pcm=body[:size], frame=(w, h, body[size:]) if w else None)
         return info
 
     def do_POST(self):
         delta = self.server.delta
         op = ROUTES.get(self.path)
-        if op in ("turn", "target", "adopt"):
-            try:
-                received, ready = delta.receiving()
-            except Expired:
-                return self.reply(409, REJECT)
+        arrival = delta.receiving() if op else None
         mime = "application/octet-stream" if op == "turn" else "application/json"
         if not op or not self.valid_write(mime) or self.headers["Content-Type"] != mime:
             return self.reply(403, REJECT)
@@ -100,26 +103,33 @@ class DeltaHandler(Handler):
                     or modes != (TURN_HEADERS if op == "turn" else set())):
                 raise ValueError
             if op == "turn":
-                data = self.media()
+                data = self.media(arrival)
             else:
+                if op != "close":
+                    arrival = delta.after_headers(arrival)
                 data = json.loads(self.body(512).decode("utf-8"), object_pairs_hook=unique_fields)
                 check_fields(op, data)
-        except (ValueError, TimeoutError, RecursionError) as error:
+        except Expired:
+            return self.reply(409, REJECT)
+        except (ValueError, OSError, RecursionError) as error:
             message = TOO_LONG if str(error) == TOO_LONG else "无效的预览反馈请求。"
             return self.reply(400, {"error": message})
         try:
-            if op in ("target", "adopt"):
-                ref = data["target_ref" if op == "target" else "draft_ref"]
-                if ready is None or not secrets.compare_digest(ref, ready):
-                    raise Expired
+            if op == "prepare":
+                data["arrival"] = arrival
+            elif op not in ("turn", "close"):
+                delta.admit(arrival, op, data)
             if op in ("turn", "target"):
-                data["received"] = received
+                data["received"] = arrival.received
             if op == "target":
                 data["timings"] = {}
-            result = getattr(delta, op)(**data)
+            if op == "close" and data["session"] != arrival.session:
+                result = {"closed": True}
+            else:
+                result = getattr(delta, op)(**data)
             if op in ("target", "turn"):
                 ref = result["draft_ref"] if op == "target" else result.get("target_ref")
-                delta.returning(data["session"], ref, received)
+                delta.returning(data["session"], ref, arrival.received)
         except Expired:
             return self.reply(409, REJECT)
         except DeltaConflict as exc:
@@ -136,7 +146,8 @@ class DeltaHandler(Handler):
             self.reply(200, result)
         except OSError:
             self.close_connection = True
-            delta.invalidate(issued)
+            if op != "close":
+                delta.invalidate(issued)
             return  # Some bytes may already have left the socket.
         if op in ("turn", "target") and ref is not None:
             delta.delivered(issued, ref)

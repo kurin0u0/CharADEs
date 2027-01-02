@@ -194,6 +194,8 @@ def propose(context, target, color):
     if not isinstance(target, str) or not isinstance(color, str) or target not in TARGETS or color not in COLORS:
         raise DeltaConflict(UNSUPPORTED)
     draft = dict(context.applied)
+    if not any(draft == _template(draft.get("scope"), limit) for limit in (10, 20)):
+        raise DeltaConflict(UNSUPPORTED)
     old = TARGETS[target] + "提示文字为红色。"
     new = TARGETS[target] + "提示文字为" + COLORS[color] + "。"
     for name in ("behavior", "acceptance"):

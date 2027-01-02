@@ -160,6 +160,160 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(c.publish(draft)[0], 409)
             self.assertEqual(c.state()["spec"], draft["spec"])
 
+    def test_heartbeat_must_not_cover_an_intervening_clock_reversal(self):
+        import threading
+        from unittest.mock import patch
+
+        from delta_http import DeltaHandler
+
+        with setup() as (c, fake, clock):
+            service = c.server.delta
+            start, valid = DeltaHandler.do_POST, DeltaHandler.valid_write
+            local = threading.local()
+            for op in ("turn", "live"):
+                for offset in (0, 2, 2.9, 3, 3.1):
+                    with self.subTest(op=op, offset=offset):
+                        origin = clock.now
+                        c.open()
+                        before = len(fake.calls)
+
+                        def enter(h):
+                            local.once = True
+                            return start(h)
+
+                        def sample():
+                            if getattr(local, "once", False):
+                                local.once = False
+                                return origin + offset
+                            return clock()
+
+                        def renew(h, mime):
+                            clock.now = origin + 2
+                            service.live(c.session, c.revision)
+                            clock.now = origin + 3.2
+                            return valid(h, mime)
+
+                        with patch.object(DeltaHandler, "do_POST", enter), patch.object(service, "clock", sample), \
+                                patch.object(DeltaHandler, "valid_write", renew):
+                            status, _ = c.binary() if op == "turn" else c.post("live")
+                        live = c.post("live")[0]
+                        c.close()
+                        expected = 200 if offset <= 2 else 409
+                        self.assertEqual((status, live), (expected, expected))
+                        self.assertEqual(len(fake.calls)-before, int(op == "turn" and offset <= 2))
+
+    def test_previous_worker_exit_cannot_sample_new_session(self):
+        import threading
+        from unittest.mock import patch
+
+        with setup() as (c, _, clock), ThreadPoolExecutor(1) as pool:
+            d = c.server.delta
+            c.open()
+            release, exited, resume = (threading.Event() for _ in range(3))
+            join, decode = threading.Thread.join, d.decode
+            local, hits = threading.local(), []
+
+            def hold(pcm):
+                if not release.wait(6):
+                    raise TimeoutError
+                return decode(pcm)
+
+            def after_worker(thread, timeout=None):
+                if thread is not d.worker or exited.is_set():
+                    return join(thread, timeout)
+                release.set()
+                join(thread, 6)
+                exited.set()
+                if not resume.wait(12):
+                    raise TimeoutError
+                local.old = True
+
+            def sample():
+                if getattr(local, "old", False):
+                    hits.append(True)
+                    return float("nan")
+                return clock()
+
+            with patch.object(d, "decode", hold), patch.object(d, "clock", sample), \
+                    patch.object(threading.Thread, "join", after_worker):
+                old = pool.submit(c.binary)
+                try:
+                    self.assertTrue(exited.wait(8))
+                    self.assertFalse(d.worker.is_alive())
+                    c.close()
+                    c.open()
+                finally:
+                    resume.set()
+                self.assertEqual(old.result(5)[0], 409)
+            self.assertEqual((c.post("live")[0], hits, d.clock_fault), (200, [], False))
+
+    def test_invalid_headers_cannot_commit_the_receipt_clock(self):
+        import threading
+        from unittest.mock import patch
+
+        from delta_http import DeltaHandler
+        from serve import Handler
+
+        def reject(c, clock, op, data, header, status, offset):
+            service = c.server.delta
+            armed = threading.local()
+            start = DeltaHandler.do_POST
+            hits = []
+
+            def enter(handler):
+                armed.once = True
+                return start(handler)
+
+            def stamp():
+                if getattr(armed, "once", False):
+                    armed.once = False
+                    hits.append(service.gate.locked())
+                    return clock.now + offset
+                return clock()  # The reaper always sees the healthy clock.
+
+            grant, last, ref = service.current, service.last, service.ready_ref()
+            self.assertIsNotNone(grant)
+            extra = {header: "middle" if header == "X-Lab-Recall" else "wrong"}
+            with patch.object(DeltaHandler, "do_POST", enter), patch.object(service, "clock", stamp), \
+                    patch.object(Handler, "body", autospec=True, side_effect=Handler.body) as body:
+                result = c.binary(extra=extra) if op == "turn" else c.request(op, data, extra)
+            self.assertEqual(hits, [True])
+            body.assert_not_called()
+            self.assertEqual(result[0], status)
+            self.assertEqual(service.last, last)
+            self.assertFalse(service.clock_fault)
+            self.assertIs(service.current, grant)
+            self.assertEqual(service.ready_ref(), ref)
+            clock.now += .5
+            self.assertEqual(c.post("live")[0], 200)
+
+        for op in ("turn", "target", "action"):
+            with self.subTest(route=op), setup() as (c, fake, clock):
+                clock.now = 10
+                c.open()
+                data = dict(session=c.session, revision=c.revision)
+                if op == "target":
+                    data.update(target_ref=c.turn()["target_ref"])
+                elif op == "action":
+                    data.update(action="adopt_delta", draft_ref=c.target(c.turn())["draft_ref"])
+                before = len(fake.calls), len(fake.seen)
+                for header, status in (("Origin", 403), ("X-Lab-Token", 403), ("X-Lab-Recall", 400)):
+                    # 18 invalid requests plus one unauthenticated forward jump per route.
+                    offsets = (-1, float("nan"), 1) if header == "X-Lab-Token" else (-1, float("nan"))
+                    for offset in offsets:
+                        with self.subTest(op=op, header=header, offset=offset):
+                            reject(c, clock, op, data, header, status, offset)
+                            self.assertEqual((len(fake.calls), len(fake.seen)), before)
+                            self.assertEqual(c.server.lab.revision, c.revision)
+                            self.assertEqual(c.server.lab.spec, card())
+                # Seven healthy renewals span more than one heartbeat window.
+                if op == "turn":
+                    self.assertEqual(c.turn()["kind"], "target")
+                elif op == "target":
+                    self.assertIn("draft_ref", c.ok(c.request(op, data)))
+                else:
+                    self.assertEqual(c.ok(c.request(op, data))["revision"], c.revision + 1)
+
     def test_mixed_headers_rejected_in_both_directions_on_isolated_listener(self):
         # Only the isolated listener is under test, not the old daily handlers.
         with setup() as (c, fake, _):

@@ -603,6 +603,8 @@ class Lifetimes(unittest.TestCase):
                         with patch.object(service, "delivered", mismatched):
                             out = c.turn() if point == "turn" else c.target(answer)
                             self.assertTrue(sent.wait(3))
+                        if point == "target":
+                            self.assertNotIn("returned", service.times)
                         code = (c.post("target", target_ref=out["target_ref"])[0]
                                 if point == "turn" else c.publish(out)[0])
                         self.assertEqual(code, 409)
@@ -766,6 +768,283 @@ class Lifetimes(unittest.TestCase):
                     c.post("live")
             uncaught.assert_called_once()
             self.assertEqual(c.post("live")[0], 200)
+
+
+class RequestOrder(unittest.TestCase):
+    """Pause just one request. Heartbeats, close and later requests use the real listener."""
+
+    @contextmanager
+    def pause(self, op, point, send):
+        from delta_http import DeltaHandler
+
+        method = "valid_write" if point == "headers" else "body"
+        original = getattr(DeltaHandler, method)
+        entered, resume = threading.Event(), threading.Event()
+        hits = []
+
+        def barrier(handler, *args):
+            if handler.path != "/preview-delta/" + op or hits:
+                return original(handler, *args)
+            hits.append(point)
+            if point == "after":
+                result = original(handler, *args)
+            entered.set()
+            if not resume.wait(12):
+                raise TimeoutError
+            return result if point == "after" else original(handler, *args)
+
+        with patch.object(DeltaHandler, method, barrier), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(send)
+            job.add_done_callback(lambda _: entered.set())  # Rejected before body.
+            try:
+                self.assertTrue(entered.wait(5))
+                yield job, hits
+            finally:
+                resume.set()
+
+    def test_no_retroactive_qualification(self):
+        for op in ("prepare", "mounted", "open", "live", "turn"):
+            for point in ("headers", "before", "after"):
+                with self.subTest(op=op, point=point), setup() as (c, fake, _):
+                    c.prepare()
+                    if op in ("live", "turn"):
+                        c.mounted()
+
+                    def request():
+                        if op == "prepare":
+                            return c.request(op, dict(revision=c.revision))
+                        if op == "turn":
+                            return c.binary()
+                        return c.post(op, **({} if op == "live" else dict(mount=c.mount)))
+
+                    with self.pause(op, point, request) as (job, hits):
+                        if op == "prepare":
+                            c.close()
+                        elif op == "mounted":
+                            c.prove()
+                        elif op == "open":
+                            c.mounted()
+                        else:
+                            c.activate()
+                    self.assertEqual(job.result()[0], 409)
+                    self.assertEqual(hits, [] if op == "turn" and point != "headers" else [point])
+                    self.assertFalse(fake.calls or fake.seen)
+                    if op in ("live", "turn"):
+                        self.assertEqual(c.post("live")[0], 200)
+
+    def test_empty_slot_cannot_be_reused_or_held_after_failure(self):
+        from preview_delta import Expired
+
+        with setup() as (c, _, _):
+            d = c.server.delta
+            revision = c.state()["revision"]
+
+            def prepare():
+                return c.request("prepare", dict(revision=revision))
+
+            with self.pause("prepare", "before", prepare) as (job, _):
+                c.prepare()
+                c.close()
+            self.assertEqual(job.result()[0], 409)
+            with patch.object(d, "observe", side_effect=Expired):
+                self.assertEqual(prepare()[0], 409)
+            with ThreadPoolExecutor(1) as pool, blocked(d, "observe", "prepare") as (entered, resume):
+                pending = pool.submit(prepare)
+                self.assertTrue(entered.wait(4))
+                self.assertEqual(prepare()[0], 409)  # No waiting for the first Git snapshot.
+                resume.set()
+                self.assertEqual(pending.result(6)[0], 200)
+
+    def test_only_one_authorized_body_and_independent_live(self):
+        from delta_http import DeltaHandler
+
+        with setup() as (c, fake, _):
+            c.open()
+            old = c.session
+            c.close()
+            c.open()
+            reads, body = [], DeltaHandler.body
+
+            def count(h, maximum):
+                if h.path.endswith("/turn"):
+                    reads.append(h.headers["Content-Length"])
+                return body(h, maximum)
+
+            with patch.object(DeltaHandler, "body", count):
+                for key, value in (("Revision", str(c.revision+1)), ("Session", old)):
+                    with self.subTest(key=key):
+                        self.assertEqual(c.binary(extra={"X-Lab-"+key: value})[0], 409)
+                        self.assertEqual(reads, [])
+                    reads.clear()
+                with self.pause("turn", "before", c.binary) as (first, hits):
+                    self.assertTrue(hits)
+                    self.assertEqual(c.post("live")[0], 200)
+                    second = c.binary(pcm=bytes(320))
+                    before_resume = reads.copy()
+                replay = c.binary()
+                self.assertEqual((first.result()[0], second[0], replay[0]), (200, 409, 409))
+                self.assertEqual((before_resume, reads), ([], ["643"]))
+                self.assertEqual((fake.calls, len(fake.seen)), ([640], 1))
+
+    def test_close_and_replacement_while_reading(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace), setup() as (c, fake, _):
+                c.open()
+                with self.pause("turn", "before", c.binary) as (job, hits):
+                    self.assertTrue(hits)
+                    c.close()
+                    if replace:
+                        c.open()
+                self.assertEqual(job.result()[0], 409)
+                self.assertFalse(fake.calls or fake.seen)
+                if replace:
+                    self.assertEqual(c.post("live")[0], 200)
+                    self.assertEqual(c.turn()["kind"], "target")
+
+    def test_version_lost_before_upload_and_late_reader_failure(self):
+        from delta_http import DeltaHandler
+
+        with setup() as (c, fake, _):
+            lab, read = c.server.lab, DeltaHandler.body
+            for owner, attr, value in ((lab, "revision", lab.revision + 1), (lab.runtime, "task", object()),
+                                       (lab.runtime, "generation", lab.runtime.generation + 1),
+                                       (lab.runtime, "exit_unconfirmed", True)):
+                for restore in (False, True):
+                    with self.subTest(field=attr, restore=restore):
+                        c.open()
+                        old, reads = getattr(owner, attr), []
+
+                        def reader(h, maximum):
+                            reads.append(maximum)
+                            if restore:
+                                with lab.lock:
+                                    setattr(owner, attr, old)
+                            return read(h, maximum)
+
+                        try:
+                            with lab.lock:
+                                setattr(owner, attr, value)
+                            with patch.object(DeltaHandler, "body", reader):
+                                code, _ = c.binary()
+                        finally:
+                            with lab.lock:
+                                setattr(owner, attr, old)
+                        live = c.post("live")[0]
+                        current = c.server.delta.current
+                        c.close()
+                        counts = len(fake.calls), len(fake.seen)
+                        fake.calls.clear()
+                        fake.seen.clear()
+                        self.assertEqual((code, reads, counts, live, current), (409, [], (0, 0), 409, None))
+                        self.assertFalse(lab.keep)
+            c.open()
+
+            def failed(h, maximum):
+                if h.path.endswith("/turn"):
+                    raise TimeoutError
+                return read(h, maximum)
+
+            with patch.object(DeltaHandler, "body", failed):
+                with self.pause("turn", "before", c.binary) as (job, hits):
+                    self.assertTrue(hits)
+                    c.close()
+                    c.open()
+            self.assertEqual(job.result()[0], 400)
+            self.assertFalse(fake.calls or fake.seen)
+            self.assertEqual(c.post("live")[0], 200)
+
+    def test_body_failure_retires_only_the_upload(self):
+        from delta_http import DeltaHandler
+
+        with setup() as (c, fake, _):
+            for failure in (ValueError, TimeoutError, OSError):
+                with self.subTest(failure=failure):
+                    c.open()
+                    try:
+                        with patch.object(DeltaHandler, "body", side_effect=failure):
+                            self.assertEqual(c.binary()[0], 400)
+                        self.assertEqual(c.post("live")[0], 409)
+                        self.assertEqual(c.binary()[0], 409)
+                        self.assertFalse(fake.calls or fake.seen)
+                    finally:
+                        c.close()
+
+    def test_slow_live_tracks_the_grant_not_the_original_active_stage(self):
+        for op in ("turn", "target", "replacement", "close", "expiry", "terminal"):
+            with self.subTest(op=op), setup() as (c, fake, clock):
+                c.open()
+                if op == "target":
+                    choice = c.turn()
+                with self.pause("live", "after", lambda: c.post("live")) as (job, hits):
+                    self.assertTrue(hits)
+                    if op == "turn":
+                        c.turn()
+                    elif op == "target":
+                        c.target(choice)
+                    elif op == "terminal":
+                        fake.speech = "确认编码"
+                        self.assertEqual(c.turn()["kind"], "ignored")
+                    elif op == "expiry":
+                        clock.now = 3
+                    else:
+                        c.close()
+                        if op == "replacement":
+                            c.open()
+                self.assertEqual(job.result()[0], 200 if op in ("turn", "target") else 409)
+                if op == "replacement":
+                    self.assertEqual(c.post("live")[0], 200)
+
+    def test_close_can_cancel_a_terminal_response_before_write(self):
+        with setup() as (c, fake, _), ThreadPoolExecutor(1) as pool:
+            c.open()
+            fake.speech = "确认编码"
+            service = c.server.delta
+            entering, resume = threading.Event(), threading.Event()
+            original = service.returning
+
+            def delayed(*args):
+                entering.set()
+                if not resume.wait(12):
+                    raise TimeoutError
+                return original(*args)
+
+            with patch.object(service, "returning", delayed):
+                pending = pool.submit(c.binary)
+                try:
+                    self.assertTrue(entering.wait(5))
+                    self.assertEqual(c.post("live")[0], 409)
+                    c.close()
+                    c.open()
+                finally:
+                    resume.set()
+                self.assertEqual(pending.result(3)[0], 409)
+            self.assertEqual(c.post("live")[0], 200)
+
+    def test_terminal_turn_obeys_original_limits_before_write(self):
+        for limit in (3, 300):
+            for delta in (-.001, 0, .001):
+                with self.subTest(limit=limit, delta=delta), setup() as (c, fake, clock):
+                    d = c.server.delta
+                    c.open()
+                    fake.speech = "确认编码"
+                    if limit == 300:
+                        for tick in range(2, 300, 2):
+                            clock.now = tick
+                            d.live(c.session, c.revision)
+                    returning = d.returning
+
+                    def delayed(*args):
+                        clock.now = limit + delta
+                        return returning(*args)
+
+                    with patch.object(d, "returning", delayed):
+                        code, result = c.binary()
+                    self.assertEqual(code, 200 if delta < 0 else 409)
+                    if code == 200:
+                        self.assertEqual(result["kind"], "ignored")
+                    self.assertIsNone(d.current)
+                    self.assertFalse(d.ready_ref() or fake.seen)
+                    self.assertEqual(c.state()["spec"], card())
 
 
 class ServiceClocks(unittest.TestCase):

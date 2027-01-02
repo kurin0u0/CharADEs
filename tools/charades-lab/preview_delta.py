@@ -3,7 +3,7 @@
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from math import inf, isfinite
 
@@ -19,6 +19,30 @@ class Expired(Exception):
 
 class Unavailable(Exception):
     pass
+
+
+@dataclass(repr=False)
+class ClockInterval:
+    """The next trusted read closes this interval for all observers. No request registry."""
+    end: float = inf
+
+
+@dataclass(frozen=True, repr=False)
+class Arrival:
+    """Slow unverified senders never retain a Grant or project."""
+    received: float | None
+    interval: ClockInterval
+    deadline: float = inf
+    slot: object | None = None
+    session: str | None = None
+    revision: int | None = None
+    stage: str | None = None
+    loaded: bool = False
+    ref: str | None = None
+    checked: float | None = None
+
+
+ACTIVE = {"open", "uploading", "recognizing", "target", "proposing", "draft", "adopting"}
 
 
 @dataclass(frozen=True, repr=False)
@@ -62,8 +86,10 @@ class Session:
         self.clock = clock
         self.gate = threading.Lock()
         self.current = self.worker = None
+        self.slot = object()  # New identity after every prepare attempt, even a failed one.
         self.retired = []
         self.last = -inf
+        self.interval = ClockInterval()
         self.clock_fault = False  # Sticky observation for the offline probe.
         self.observe = lambda stage: None  # Controlled fault barrier, outside gate.
         self.times = {}
@@ -82,20 +108,32 @@ class Session:
             if not g or (session is not None and session != g.session):
                 return
             self._forget(g)
-        self.expire()
+            retired, self.retired = self.retired, []
+        for turn in retired:
+            turn.cancel()
 
-    def _now(self):
-        # Called only under gate. Do not compare a timestamp taken outside
-        # this lock with a later reading from a concurrent heartbeat.
+    def _sample(self):
+        # Always under gate. A passive observation has no authority to advance
+        # the clock, expire a grant or poison the probe.
         try:
             now = self.clock()
-            valid = type(now) in (int, float) and isfinite(now) and now >= self.last
+            if type(now) in (int, float) and isfinite(now) and now >= self.last:
+                return now
         except Exception:
-            valid = False
-        if not valid:
-            self.clock_fault = True
-            self._forget(self.current)
-            raise Expired
+            pass
+        return None
+
+    def _clock_error(self):
+        self.clock_fault = True
+        self._forget(self.current)
+        raise Expired
+
+    def _now(self):
+        now = self._sample()
+        if now is None:
+            self._clock_error()
+        self.interval.end = now
+        self.interval = ClockInterval()
         self.last = now
         return now
 
@@ -119,16 +157,18 @@ class Session:
             turn.cancel()
 
     def _check(self, g, stage=None):
+        if not g or g is not self.current:
+            raise Expired
         now = self._fresh()
-        if not g or g is not self.current or (stage and g.stage != stage):
+        if g is not self.current or (stage and g.stage != stage):
             raise Expired
         return now
 
     def _find(self, session, revision):
         g = self.current
-        self._check(g)
-        if g.session != session or g.context.revision != revision:
+        if not g or g.session != session or g.context.revision != revision:
             raise Expired
+        self._check(g)
         return g
 
     def _bound(self, g):
@@ -157,25 +197,33 @@ class Session:
                     state["actions"] = [*state["actions"], "adopt_delta"]
             return state
 
-    def _vacant(self):
-        self._fresh()
+    def _vacancy(self):
         if self.current or (self.worker and self.worker.is_alive()):
-            raise Expired
+            return None
+        return self.slot
 
-    def prepare(self, revision):
-        with self.lab.lock:
-            with self.gate:
-                self._vacant()
-            if self.lab.revision != revision:
+    def prepare(self, revision, arrival=None):
+        with self.gate:
+            slot = self._vacancy()
+            if slot is None or (arrival and arrival.slot is not slot):
                 raise Expired
-            self.observe("prepare")
-            ctx = delta_project.snapshot(self.lab)
+            if arrival:
+                self._confirm(arrival)
+            self.slot = None
+        try:
+            with self.lab.lock:
+                if self.lab.revision != revision:
+                    raise Expired
+                self.observe("prepare")
+                ctx = delta_project.snapshot(self.lab)
+                with self.gate:
+                    g = Grant(ctx, secrets.token_hex(24), secrets.token_hex(16), self._now())
+                    g.until = g.started + 5
+                    self.current = g
+                    return dict(session=g.session, mount=g.mount, **g.identity())
+        finally:
             with self.gate:
-                self._vacant()
-                g = Grant(ctx, secrets.token_hex(24), secrets.token_hex(16), self._now())
-                g.until = g.started + 5
-                self.current = g
-                return dict(session=g.session, mount=g.mount, **g.identity())
+                self.slot = object()
 
     def loaded(self, mount, runtime, fault):
         # Trusted publication double. The listener exposes no route to this method.
@@ -248,7 +296,7 @@ class Session:
     def live(self, session, revision):
         with self.gate:
             g = self._find(session, revision)
-            if g.stage in ("prepared", "bound"):
+            if g.stage not in ACTIVE:
                 raise Expired
             g.live_until = self._check(g) + 3
             return {"active": True}
@@ -296,9 +344,8 @@ class Session:
 
         with self.gate:
             g = self._find(session, revision)
-            self._check(g, "open")
-            g.stage, g.until = "recognizing", received + 25
-            self._check(g)
+            self._check(g, "uploading")
+            g.stage = "recognizing"  # Keep the deadline fixed before the first body read.
             g.turn = Turn(1)
             self.worker = worker = threading.Thread(target=run)
             try:
@@ -310,7 +357,8 @@ class Session:
         # Closing a session never releases a decoder still in native code.
         while worker.is_alive():
             worker.join(.02)
-            self.expire()
+            # A new grant may already own the slot after the old worker exits.
+            # Only the independent reaper should poll an arbitrary current grant.
             with self.gate:
                 self._check(g)
         with self.lab.lock:
@@ -331,7 +379,7 @@ class Session:
                 g.until = self._check(g, "recognizing") + 30
                 g.stage = "target"
             else:
-                self._forget(g)
+                g.stage = "terminal"  # No renewal, no reference. Keep all deadlines until write.
             return out
 
     def _writer(self, session, ref):
@@ -341,12 +389,19 @@ class Session:
         return g
 
     def returning(self, session, ref, received):
-        """Final clock check before writing, including results without a grant."""
-        with self.gate:
-            if ref is None:  # Terminal turn. It already relinquished the grant.
-                if self.current or self._now() >= received + 25:
+        """Check the same grant at the last point before writing, even without a reference."""
+        if ref is None:
+            with self.lab.lock, self.gate:
+                g = self.current
+                if not g or g.session != session or g.stage != "terminal":
                     raise Expired
-                return
+                try:
+                    self._bound(g)
+                    self._check(g)
+                finally:
+                    self._forget(g)
+            return
+        with self.gate:
             g = self._writer(session, ref)
             now = self._check(g)
             if g.stage == "draft":
@@ -358,11 +413,11 @@ class Session:
             with self.gate:
                 g = self._writer(session, ref)
                 now = self._check(g)
-                if g.stage == "draft":
-                    self.times["returned"] = now
             with self.lab.lock, self.gate:
                 self._writer(session, ref)  # A stale callback must not sample a new grant.
                 self._bound(g)
+                if g.stage == "draft":
+                    self.times["returned"] = now
                 g.deliver_by = inf
         except Expired:
             return  # Already sent. Never write another HTTP response.
@@ -378,10 +433,79 @@ class Session:
             return self._ready_ref()
 
     def receiving(self):
-        # Capture time and eligibility together, before reading the body.
-        # A slow sender holds neither the project lock nor the grant.
+        # Earliest handler point, before even valid_write. Strictly read-only.
         with self.gate:
-            return self._fresh(), self._ready_ref()
+            start, g = self._sample(), self.current
+            if not g:
+                return Arrival(start, self.interval, slot=self._vacancy())
+            return Arrival(start, self.interval, g.deadline(), session=g.session, revision=g.context.revision,
+                           stage=g.stage, loaded=g.loaded, ref=self._ready_ref())
+
+    def after_headers(self, arrival):
+        # Observe a transient spike before a slow JSON read can mask it.
+        # Only a valid request belonging to this same grant can commit a fault.
+        with self.gate:
+            checked = self._sample()
+            if arrival.received is None or arrival.received > arrival.interval.end:
+                checked = None
+            return replace(arrival, checked=checked, interval=self.interval)
+
+    def _confirm(self, arrival):
+        self._now()  # Closes the interval unless a concurrent trusted read already did.
+        if (arrival.received is None or arrival.checked is None
+                or not arrival.received <= arrival.checked <= arrival.interval.end):
+            self._clock_error()
+        if arrival.received >= arrival.deadline:
+            self._forget(self.current)
+            raise Expired
+
+    def admit(self, arrival, op, data):
+        """Revalidate the original eligibility. A turn also reserves the sole upload."""
+        # Only media requires a publication check here. Never queue live or
+        # close behind the project lock. No body read while either lock is held.
+        with (self.lab.lock if op == "turn" else nullcontext()), self.gate:
+            g = self.current
+            if (not g or g.session != arrival.session or data["session"] != g.session
+                    or data["revision"] != arrival.revision or data["revision"] != g.context.revision):
+                raise Expired
+            if op == "live":
+                if arrival.stage not in ACTIVE or g.stage not in ACTIVE:
+                    raise Expired
+            else:
+                stage = {"mounted": "prepared", "open": "bound", "turn": "open",
+                         "target": "target", "adopt": "draft"}[op]
+                if arrival.stage != stage or g.stage != stage:
+                    raise Expired
+                if op == "mounted" and not arrival.loaded:
+                    if not g.loaded:
+                        self._forget(g)
+                    raise Expired
+                if op in ("target", "adopt"):
+                    ref = data["target_ref" if op == "target" else "draft_ref"]
+                    if not arrival.ref or not secrets.compare_digest(arrival.ref, ref):
+                        raise Expired
+            self._confirm(arrival)
+            self._check(g)
+            if op == "turn":
+                self._bound(g)
+                g.stage, g.until = "uploading", arrival.received + 25
+                self._check(g)
+
+    def may_discard(self, arrival, info):
+        # Bounded transport drain for oversized requests only. No grant changes.
+        with self.lab.lock, self.gate:
+            g, now = self.current, self._sample()
+            if (not g or not g.session == arrival.session == info["session"]
+                    or not g.context.revision == arrival.revision == info["revision"]
+                    or not g.stage == arrival.stage == "open" or now is None
+                    or arrival.received is None or arrival.received > arrival.interval.end
+                    or arrival.received >= arrival.deadline or not arrival.received <= now < g.deadline()):
+                return False
+            try:
+                delta_project.check_binding(self.lab, g.context)
+            except delta_project.DeltaConflict:
+                return False
+            return True
 
     def _consume(self, session, revision, stage, ref):
         g = self._find(session, revision)
