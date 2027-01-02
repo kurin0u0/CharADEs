@@ -37,7 +37,6 @@ NEGATION = re.compile(
 # Match the raw value between cues from the fixed corpus. An absent
 # neighbour is a sentence edge. None allows any context, "" only the edge.
 # Keep common changes of time of day independent of the weekday check.
-PAUSES = "，,。；;、！？!?…"
 FIELDS = {
     "F3": ((r"第(?:一|1)杯", "泡", "只|倒"), (r"(?:七|7)分满", "倒", "")),
     "F4": ((r"周(?:三|3)", "馆", "的|又有|[上中下]午|[早晚]上|有|读书会"),
@@ -51,25 +50,28 @@ FIELDS = {
 def _mark(c):
     # After NFKC, dash/connector punctuation and mathematical operators
     # include range marks, low lines and multiple spellings of +, − and ÷.
-    return bool(c) and (c in "%٪‰‱/\\⁓负負٫" or unicodedata.category(c) in ("Pd", "Pc", "Sm"))
+    return bool(c) and (c in "%٪‰‱\u0609\u060a٫٬*/\\⁓负負"
+                        or unicodedata.category(c) in ("Pd", "Pc", "Sm"))
 
 
-def _boundary(text):
-    # Only for vetoes. A pause must not hide a sign or split a fraction.
-    # Preserve numeric status before NFKC can turn e.g. Ⅳ into letters.
-    text = "".join(c if c.isnumeric() else unicodedata.normalize("NFKC", c) for c in text)
-    return "".join(c for c in text if not unicodedata.category(c).startswith("P") or _mark(c))
+def _boundary(text, *, before_amount=False):
+    # Outside a raw token ignore punctuation for the cue check. Keep signs
+    # and numeric characters. Before a bare amount one decimal dot vetoes
+    # the match, even across another pause. An ellipsis is not one dot.
+    context = []
+    for char in text:
+        glyph = char if char.isnumeric() else unicodedata.normalize("NFKC", char)
+        if ((before_amount and glyph == ".")
+                or any(_mark(c) or not unicodedata.category(c).startswith("P") for c in glyph)):
+            context.append(glyph)
+    return "".join(context)
 
 
 def _field(pattern, prefix, suffix, compact):
+    # No normalization or punctuation removal inside the number and unit.
     for m in re.finditer(pattern, compact):
-        before = compact[:m.start()].rstrip(PAUSES)
-        # Before a bare amount, veto a single decimal mark even across a
-        # pause. An ellipsis is not a decimal. Never normalize the token.
-        if m[0][0].isnumeric() and unicodedata.normalize("NFKC", before[-1:]) in (".", "٫", "点", "點"):
-            continue
-        rest = compact[m.end():].lstrip(PAUSES + ".．")
-        left, right = _boundary(before), _boundary(rest)
+        left = _boundary(compact[:m.start()], before_amount=m[0][0].isnumeric())
+        right = _boundary(compact[m.end():])
         if (left[-1:].isnumeric() or _mark(left[-1:])
                 or left.endswith(("正", "正数", "负数", "負數", "零下", "分之", "半"))
                 or (left[-2:-1].isnumeric() and left[-1] in "至到点點")
@@ -78,10 +80,9 @@ def _field(pattern, prefix, suffix, compact):
                 or (right.startswith(("至", "到", "点", "點", "又")) and
                     (right[1:2].isnumeric() or right[1:].startswith(("半", "第", "周", "週"))))):
             continue
-        preceding = before.rstrip(PAUSES + ".．")
-        if prefix and preceding and not preceding.endswith(prefix):
+        if prefix and left and not left.endswith(prefix):
             continue
-        if not rest or (suffix and re.match(suffix, rest)):
+        if not right or (suffix and re.match(suffix, right)):
             return True
     return False
 

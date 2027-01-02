@@ -353,7 +353,8 @@ class Scoring(unittest.TestCase):
                 with self.subTest(case=case, separator=separator):
                     self.assert_bad_field(case, target, target[0] + separator + target[1:], 0)
                     self.assert_bad_field(case, amount, amount[0] + separator + amount[1:], 1)
-                    for mark in ("-", "﹪", "–", ".", "․", "﹒", "．", "٫"):
+                for mark in ("-", "﹪", "–", ".", "․", "﹒", "．", "٫", "\u0609", "\u060a", "٬", "*"):
+                    with self.subTest(case=case, separator=separator, mark=mark):
                         self.assert_bad_field(case, amount, mark + separator + amount, 1)
         self.assert_replay_excludes(pairs)
 
