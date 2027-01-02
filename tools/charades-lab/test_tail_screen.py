@@ -161,6 +161,7 @@ class Scoring(unittest.TestCase):
     def test_wrong_weekday_blocks_an_otherwise_faster_configuration(self):
         original = self.s.TEXTS["F4"].replace("/", "")
         for a, b in [(original, original.replace("周三", "周3﹪")),
+                     (original.replace("下午", "上午"), original.replace("周三", "周三个")),
                      (original.replace("下午", "上午").replace("十五", "十六"),
                       original.replace("下午", "上午").replace("周三", "周三半")),
                      (original.replace("周三", "周三的").replace("十五", "十六"),
@@ -276,7 +277,8 @@ class Scoring(unittest.TestCase):
             with self.subTest(suffix=extra):
                 self.assert_bad_field("F4", "十五分钟", "15分钟" + extra, 1)
                 self.assert_bad_field("F3", "七分满", "七分满" + extra, 1)
-        for raw in ("周三个", "周三倍", "周三点半", "Ⅳ周三", "周三…Ⅳ", "周三至拾", "周三又半"):
+        for raw in ("周三个", "周三倍", "周三点半", "Ⅳ周三", "周三…Ⅳ", "周三至拾", "周三又半",
+                    "零下周三", "周三分钟", "周三点钟"):
             with self.subTest(weekday=raw):
                 self.assert_bad_field("F4", "周三", raw, 0)
 

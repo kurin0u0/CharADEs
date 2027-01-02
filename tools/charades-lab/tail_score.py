@@ -30,52 +30,53 @@ PLAN = {f"{case}-{voice[0]}-{rate}": (case, voice, rate)
 CONFIGS = (4, 2, 3, 6)
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万]"
 NUM = re.compile(DIGIT + "+")
-NEGATION = re.compile("[不别別没沒无無未非甭莫勿毋禁否]")
-# Public units have a closed set of legal suffixes. The development fields
-# stand alone: unrelated recognition errors must not mask a changed value.
+NEGATION = re.compile(
+    r"[不别別没沒无無未非甭莫勿毋禁否]|避免|拒[绝絕]|跳[过過]|取消|停止|撤[销銷]|"
+    r"排除|省略|忽略|略[过過]|放[弃棄]|作[废廢]|免去|终止|終止"
+)
+# Exact raw token, immediate left cue, immediate right cue. Only the bare
+# amounts need a left cue: "第", "周" and the public objects are in the token.
+# None leaves the neighbour unrestricted, "" requires end of input.
 FIELDS = {
-    "F3": ((r"第(?:一|1)杯", None), (r"(?:七|7)分满", None)),
-    "F4": ((r"周(?:三|3)", None), (r"(?:十五|15)分钟", None)),
-    "V5": ((r"标题最多(?:十|10)个?(?:字符|字)", "不改后端|提示放在"),),
-    "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", ""),),
-    "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", "超过时"),),
+    "F3": ((r"第(?:一|1)杯", None, None), (r"(?:七|7)分满", "倒", "")),
+    "F4": ((r"周(?:三|3)", None, None), (r"(?:十五|15)分钟", "前", "到")),
+    "V5": ((r"标题最多(?:十|10)个?(?:字符|字)", None, "不改后端|提示放在"),),
+    "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", None, ""),),
+    "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", None, "超过时"),),
 }
 
 
 def _mark(c):
     # After NFKC, dash/connector punctuation and mathematical operators
     # include range marks, low lines and multiple spellings of +, − and ÷.
-    return bool(c) and (c in "%٪‰‱/\\⁓负" or unicodedata.category(c) in ("Pd", "Pc", "Sm"))
+    return bool(c) and (c in "%٪‰‱/\\⁓负負٫" or unicodedata.category(c) in ("Pd", "Pc", "Sm"))
 
 
 def _boundary(text):
     # Only for vetoes. A pause must not hide a sign or split a fraction.
+    # Preserve numeric status before NFKC can turn e.g. Ⅳ into letters.
+    text = "".join(c if c.isnumeric() else unicodedata.normalize("NFKC", c) for c in text)
     return "".join(c for c in text if not unicodedata.category(c).startswith("P") or _mark(c))
 
 
-def _field(pattern, suffix, compact):
+def _field(pattern, prefix, suffix, compact):
     for m in re.finditer(pattern, compact):
         before = compact[:m.start()]
-        # Compatibility normalization may veto a mark. It must never turn an
-        # unsupported digit into a permitted spelling.
-        # A pause can separate a sign from its number. Check for decimal
-        # points before trimming pauses. Never change the text used for CER.
-        raw_left = unicodedata.normalize("NFKC", before)
-        left = _boundary(raw_left)
-        if (left[-1:].isnumeric() or _mark(left[-1:])
-                or left.endswith(("正", "零下", "分之", "半"))
-                or (m[0][0].isnumeric() and raw_left.endswith((".", "点", "٫", "\ufffd")))
-                or re.search(rf"{DIGIT}[至到点]\Z", left)):
-            continue
         rest = compact[m.end():].lstrip("，,。；;、！？!?.．")
-        if suffix is not None:
-            if not rest or (suffix and re.match(suffix, rest)):
-                return True
+        left, right = _boundary(before), _boundary(rest)
+        # Keep modifier checks local. A dash between unrelated clauses
+        # neither signs a value nor changes its unit.
+        if (left[-1:].isnumeric() or _mark(left[-1:])
+                or left.endswith(("正", "正数", "负数", "負數", "零下", "分之", "半"))
+                or (prefix and before.endswith((".", "．", "点", "٫", "\ufffd")))
+                or (left[-2:-1].isnumeric() and left[-1] in "至到点")
+                or right[:1].isnumeric() or _mark(right[:1])
+                or right.startswith(("\ufffd", "半", "分之", "成", "个", "個", "倍", "分钟", "点钟"))
+                or (right[:1] in "至到点又" and (right[1:2].isnumeric() or right[1:2] == "半"))):
             continue
-        right = _boundary(unicodedata.normalize("NFKC", rest))
-        if not (rest[:1].isnumeric() or right[:1].isnumeric() or _mark(right[:1])
-                or right.startswith(("\ufffd", "٫", "半", "分之", "成"))
-                or re.match(rf"[至到点又]{DIGIT}", right)):
+        if prefix and left and not left.endswith(prefix):
+            continue
+        if suffix is None or not rest or (suffix and re.match(suffix, rest)):
             return True
     return False
 
@@ -92,9 +93,8 @@ def score(case, text):
     errors, deleted = align(norm(ref), norm(text))
     separated = re.sub(rf"(?<={DIGIT})\s+(?={DIGIT})", "\ufffd", text)
     compact = "".join(separated.split())
-    fields = [_field(p, suffix, compact) for p, suffix in FIELDS.get(case, ())]
+    fields = [_field(*boundary, compact) for boundary in FIELDS.get(case, ())]
     valid = (all(fields) and numbers(text) == numbers(ref)
-             and not (fields and any(map(_mark, unicodedata.normalize("NFKC", compact))))
              and all(c.isascii() or not c.isnumeric() or NUM.fullmatch(c) for c in text))
 
     def local_valid(part):
