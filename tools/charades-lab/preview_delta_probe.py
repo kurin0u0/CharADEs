@@ -124,14 +124,19 @@ class Meter(Client):
 def heartbeat(client):
     done, stale = threading.Event(), threading.Event()
 
+    def lost():
+        changed = client.server.delta.delivery
+        with changed:
+            stale.set()
+            changed.notify_all()
+
     def renew():
         try:
             while not done.wait(1):
                 if client.post("live")[0] != 200:
-                    stale.set()
-                    break
+                    return lost()
         except Exception:
-            stale.set()
+            lost()
 
     runner = threading.Thread(target=renew)
     runner.start()
@@ -185,6 +190,29 @@ class Observe:
             self.row["durations"]["vision"] = ms(self.timer()-start)
 
 
+def delivery_proof(client, stage, ref, stale):
+    """Wait only for this writer. Reading the HTTP body can precede its callback."""
+    delta, session, revision = client.server.delta, client.session, client.revision
+    due = inf
+    with delta.delivery:  # Same gate as delivered(). Condition.wait releases it.
+        while True:
+            require(not stale.is_set(), "lost_grant")
+            require(not delta.clock_fault, "clock_mismatch")
+            g = delta.current
+            require(g and g.session == session and g.context.revision == revision
+                    and g.stage == stage and g.receipt and g.receipt.session == session
+                    and g.receipt.context is g.context and g.receipt.ref == ref, "unproven_return")
+            now = delta._sample()  # Read only. Never advance the service clock.
+            require(valid_time(now), "clock_mismatch")
+            due = min(due, g.deliver_by)
+            remaining = min(due, g.deadline()) - now
+            require(remaining > 0, "unproven_return")
+            if delta._ready_ref() == ref:
+                return delta.times.copy() if stage == "draft" else None
+            del g
+            require(delta.delivery.wait(timeout=remaining), "unproven_return")
+
+
 def inspect_card(case, row, c, out, obs, stale, meaning):
     lab = c.server.lab
     expected = expected_card(case)
@@ -194,6 +222,7 @@ def inspect_card(case, row, c, out, obs, stale, meaning):
     # The target matches the controlled image but the whole utterance has not
     # been verified. Still stop before requesting a draft. Do not call this a misread.
     require(meaning, "unverified_intent")
+    delivery_proof(c, "target", out["target_ref"], stale)
     require(not stale.is_set(), "lost_grant")
     before = lab.diff
     row["stage"] = "target"
@@ -201,11 +230,8 @@ def inspect_card(case, row, c, out, obs, stale, meaning):
     require(lab.revision == c.revision and lab.spec == card(case.limit)
             and draft["spec"] == expected and draft["target"] == case.scene
             and draft["color"] == case.outcome, "wrong_change")
+    row["durations"]["proposal"] = proof(delivery_proof(c, "draft", draft["draft_ref"], stale))
     require(not stale.is_set(), "lost_grant")
-    # Even if the client has all the bytes, require server-side delivery
-    # evidence for this exact reference before attempting adoption.
-    row["durations"]["proposal"] = proof(c.server.delta.times.copy())
-    require(c.server.delta.ready_ref() == draft["draft_ref"], "unproven_return")
     row["stage"] = "action"
     state = c.adopt(draft)
     require(state["revision"] == c.revision+1 and state["iteration"] == 1

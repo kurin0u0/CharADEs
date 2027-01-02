@@ -1047,6 +1047,109 @@ class RequestOrder(unittest.TestCase):
                     self.assertEqual(c.state()["spec"], card())
 
 
+class ProbeDelivery(unittest.TestCase):
+    """Keep the HTTP adapter intact. Control when the in-process writer publishes its receipt."""
+
+    def test_turn_before_target(self):
+        self.check_orders("target", 25)
+
+    def test_target_before_adoption(self):
+        self.check_orders("draft", 5)
+
+    def check_orders(self, stage, limit):
+        for order in ("registered", "body_first", "just_before", "equal", "missing", "close", "replace"):
+            with self.subTest(order=order):
+                self.exercise(stage, limit, order)
+
+    def exercise(self, stage, limit, order):
+        from types import SimpleNamespace
+        from delta_cases import cases
+        from delta_client import Client
+        from preview_delta_probe import Stop, expected_card, inspect_card
+
+        case = next(c for c in cases() if c.id == "P1")
+        with setup() as (c, fake, clock), ThreadPoolExecutor(1) as pool:
+            d, lab = c.server.delta, c.server.lab
+            c.open()
+            obs = SimpleNamespace(heard=fake.speech, hint=fake.hint)
+            stale, parked = threading.Event(), threading.Event()
+            registered = {name: threading.Event() for name in ("target", "draft")}
+            issued, calls, waits = {}, [], []
+            publish, send = d.delivered, c.request
+            changed = d.delivery
+            wait = changed.wait
+
+            def writer(session, ref):
+                if session != c.session:
+                    return publish(session, ref)
+                phase = d.current.stage
+                issued[phase] = (session, ref)
+                if phase != stage or order == "registered":
+                    publish(session, ref)
+                registered[phase].set()
+
+            def request(op, *args, **kwargs):
+                calls.append(op)
+                status, value = send(op, *args, **kwargs)
+                if status == 200 and op in ("turn", "target"):
+                    if not registered[value["kind"]].wait(5):
+                        raise AssertionError("writer did not reach the barrier")
+                return status, value
+
+            def waiting(timeout=None):
+                waits.append(timeout)
+                parked.set()
+                if order == "missing":
+                    self.assertEqual(len(waits), 1)
+                    return False  # The original remaining budget elapsed with no callback.
+                return wait(timeout)
+
+            with patch.object(changed, "wait", waiting), \
+                    patch.object(d, "delivered", writer), patch.object(c, "request", request):
+                out = c.turn()
+                row = dict(durations={})
+                work = pool.submit(inspect_card, case, row, c, out, obs, stale, True)
+                work.add_done_callback(lambda _: parked.set())
+                self.assertTrue(parked.wait(8))
+                if order != "registered":
+                    self.assertTrue(waits, f"advanced before delivery: {calls}")
+                    self.assertEqual(waits[0], 3)  # Heartbeat is the earliest original cutoff.
+                    self.assertEqual(calls, ["turn"] if stage == "target" else ["turn", "target"])
+                    if order in ("close", "replace"):
+                        c.close()
+                        if order == "replace":
+                            other = Client(c.server)
+                            other.open()
+                        publish(*issued[stage])  # Late callback cannot enable another session.
+                    elif order != "missing":
+                        for t in range(2, limit, 2):
+                            clock.now = t
+                            self.assertEqual(c.post("live")[0], 200)
+                        clock.now = {"just_before": limit-.001, "equal": limit}.get(order, limit-1)
+                        publish(*issued[stage])
+                else:
+                    self.assertFalse(waits)
+
+                accepted = order in ("registered", "body_first", "just_before")
+                if accepted:
+                    work.result(6)
+                    self.assertEqual(row["durations"]["proposal"]["returned"],
+                                     round(clock.now*1000) if stage == "draft" else 0)
+                else:
+                    with self.assertRaisesRegex(Stop, "unproven_return"):
+                        work.result(4)
+                if order == "replace":
+                    self.assertEqual(other.post("live")[0], 200)
+                    other.close()
+                self.assertEqual(calls.count("turn"), 1)
+                self.assertEqual(calls.count("target"), int(accepted or stage == "draft"))
+                self.assertEqual(calls.count("action"), int(accepted))
+                self.assertEqual(lab.revision, c.revision + int(accepted))
+                self.assertEqual(lab.spec, expected_card(case) if accepted else card(case.limit))
+                self.assertEqual(len(fake.calls), 1)
+                self.assertEqual(len(fake.seen), 1)
+
+
 class ServiceClocks(unittest.TestCase):
     """Faults affect exactly one local reading, never the HTTP payload or other threads."""
 

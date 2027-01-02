@@ -63,14 +63,18 @@ class ProbeTests(unittest.TestCase):
 
         case = FIXED["P1"]
         lab = SimpleNamespace(diff="frozen", revision=3, spec=card(case.limit))
-        c = Mock(revision=3, server=SimpleNamespace(lab=lab, delta=SimpleNamespace(times={})))
+        c = Mock(revision=3, server=SimpleNamespace(lab=lab))
         observed = SimpleNamespace(heard=BLUE, hint=LABELS[case.scene])
-        out = dict(heard=BLUE, region="middle", target=case.scene, color=case.outcome)
-        c.target.return_value = dict(spec=expected_card(case), target=case.scene, color=case.outcome)
+        out = dict(heard=BLUE, region="middle", target=case.scene, color=case.outcome, target_ref="t")
+        c.target.return_value = dict(spec=expected_card(case), target=case.scene, color=case.outcome,
+                                     draft_ref="d")
         stale = Mock()
         stale.is_set.return_value = False
-        with self.assertRaisesRegex(Stop, "unproven_return"):
+        # Both refs are ready, but an incomplete timing snapshot must still stop adoption.
+        with patch("preview_delta_probe.delivery_proof", side_effect=[None, {}]), \
+                self.assertRaisesRegex(Stop, "unproven_return"):
             inspect_card(case, dict(durations={}), c, out, observed, stale, True)
+        c.target.assert_called_once_with(out)
         c.adopt.assert_not_called()
 
     def test_no_scoring_credit_for_losing_constraints(self):

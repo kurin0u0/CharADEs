@@ -85,6 +85,7 @@ class Session:
         self.lab, self.decode, self.model = lab, decode, model
         self.clock = clock
         self.gate = threading.Lock()
+        self.delivery = threading.Condition(self.gate)  # Only the local measurement driver waits.
         self.current = self.worker = None
         self.slot = object()  # New identity after every prepare attempt, even a failed one.
         self.retired = []
@@ -98,6 +99,7 @@ class Session:
         if g is not None and g is self.current:
             self.current = None
             g.receipt = g.draft = None
+            self.delivery.notify_all()
             if g.turn:
                 g.turn.cancelled.set()
                 self.retired.append(g.turn)
@@ -299,6 +301,7 @@ class Session:
             if g.stage not in ACTIVE:
                 raise Expired
             g.live_until = self._check(g) + 3
+            self.delivery.notify_all()
             return {"active": True}
 
     def close(self, session):
@@ -419,6 +422,7 @@ class Session:
                 if g.stage == "draft":
                     self.times["returned"] = now
                 g.deliver_by = inf
+                self.delivery.notify_all()
         except Expired:
             return  # Already sent. Never write another HTTP response.
 
