@@ -331,6 +331,32 @@ class Scoring(unittest.TestCase):
                 with self.subTest(case=case, pause=pause):
                     self.assertTrue(self.s.score(case, ref.replace(token, pause + other + pause))["ok"])
 
+    def test_phrase_punctuation_is_not_part_of_the_quantity(self):
+        pairs = []
+        for case, target, wrong, amount, changed in (
+                ("F3", "第一杯", "第二杯", "七分满", "八分满"),
+                ("F4", "周三", "周二", "十五分钟", "十六分钟")):
+            ref = self.s.TEXTS[case].replace("/", "").replace("冲泡，", "冲泡")
+            for pause in "，,。．.、；;：:！!？?…·“”‘’「」『』《》〈〉【】（）()[]{}'\"":
+                value = ref.replace(target, pause + target)
+                with self.subTest(case=case, pause=pause):
+                    sc = self.s.score(case, value)
+                    self.assertEqual(sc["errors"], 0)
+                    self.assertTrue(sc["ok"] and sc["checks"]["field0"])
+                if pause in "，：:·":
+                    pairs.append((case, "field0", value.replace(amount, changed), value.replace(target, wrong)))
+            for opening, closing in (("“", "”"), ("《", "》"), ("(", ")"), ("【", "】"), ('"', '"')):
+                for token in (target, amount):
+                    with self.subTest(case=case, token=token, quote=opening):
+                        self.assertTrue(self.s.score(case, ref.replace(token, opening + token + closing))["ok"])
+            for separator in ("：", ":", "·", "…", "、", "”", "）"):
+                with self.subTest(case=case, separator=separator):
+                    self.assert_bad_field(case, target, target[0] + separator + target[1:], 0)
+                    self.assert_bad_field(case, amount, amount[0] + separator + amount[1:], 1)
+                    for mark in ("-", "﹪", "–", ".", "․", "﹒", "．", "٫"):
+                        self.assert_bad_field(case, amount, mark + separator + amount, 1)
+        self.assert_replay_excludes(pairs)
+
     def test_modified_weekday_ordinal_and_decimal_block_fast_replay(self):
         f3, f4 = (self.s.TEXTS[c].replace("/", "") for c in ("F3", "F4"))
         old = f4.replace("下午", "上午").replace("十五", "十六")
