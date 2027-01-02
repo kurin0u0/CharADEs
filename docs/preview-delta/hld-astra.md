@@ -17,7 +17,7 @@
 | 拟定位置，均在 `tools/charades-lab/` | 权限上限 |
 | --- | --- |
 | `preview_delta.js`、`project.js` | 核对挂载、管理同意、展示单句倒计时、失焦即停、展示候选和字段级差异，显式采纳 |
-| 新入口专用 `AudioWorklet` | 仅在[有限的样本区间](lld-astra.md#截止与停采)内核查样本连续性、断句与插话，一次只交付一份完整首句。与原字幕和语音流隔离 |
+| 新入口专用 `AudioWorklet` | 仅在[有限的样本区间](lld-astra.md#截止与停采)内暂存并推测断句与插话。宿主逐包核验时间和连续性，通过后只交付一份完整首句。与原字幕和语音流隔离 |
 | [Vite 控制器](../../tools/charades-lab/vite/runner.mjs) | 在更新前失效旧绑定，核验当次主文档及模块的来源。通过受信进程通道回执，不能让应用脚本决定是否放行 |
 | `project_server.py`、`preview_delta.py` | 独立路由、会话互斥、输入限额、单轮识别与取消，无权调用审批或订阅 |
 | `project.py` 的 `ProjectLab` 和 [project_git.py](../../tools/charades-lab/project_git.py) | 只从当前项目验证真实上下文，使用原任务校验，漂移或校验异常按[冻结条件](lld-astra.md#漂移与冻结)保留现场，采纳时原子更新待审状态 |
