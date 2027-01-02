@@ -34,12 +34,14 @@ NEGATION = re.compile(
     r"[不别別没沒无無未非甭莫勿毋禁否]|避免|拒[绝絕]|跳[过過]|取消|停止|撤[销銷]|"
     r"排除|省略|忽略|略[过過]|放[弃棄]|作[废廢]|免去|终止|終止"
 )
-# Exact raw token, immediate left cue, immediate right cue. Only the bare
-# amounts need a left cue: "第", "周" and the public objects are in the token.
-# None leaves the neighbour unrestricted, "" requires end of input.
+# Match the raw value between cues from the fixed corpus. An absent
+# neighbour is a sentence edge. None allows any context, "" only the edge.
+# Keep common changes of time of day independent of the weekday check.
+PAUSES = "，,。；;、！？!?…"
 FIELDS = {
-    "F3": ((r"第(?:一|1)杯", None, None), (r"(?:七|7)分满", "倒", "")),
-    "F4": ((r"周(?:三|3)", None, None), (r"(?:十五|15)分钟", "前", "到")),
+    "F3": ((r"第(?:一|1)杯", "泡", "只|倒"), (r"(?:七|7)分满", "倒", "")),
+    "F4": ((r"周(?:三|3)", "馆", "的|又有|[上中下]午|[早晚]上|有|读书会"),
+           (r"(?:十五|15)分钟", "前", "到")),
     "V5": ((r"标题最多(?:十|10)个?(?:字符|字)", None, "不改后端|提示放在"),),
     "V6": ((r"备注最多(?:十五|15)个?(?:字符|字)", None, ""),),
     "V8": ((r"备注最多(?:二十|20)个?(?:字符|字)", None, "超过时"),),
@@ -61,22 +63,25 @@ def _boundary(text):
 
 def _field(pattern, prefix, suffix, compact):
     for m in re.finditer(pattern, compact):
-        before = compact[:m.start()]
-        rest = compact[m.end():].lstrip("，,。；;、！？!?.．")
+        before = compact[:m.start()].rstrip(PAUSES)
+        # Before a bare amount, veto a single decimal mark even across a
+        # pause. An ellipsis is not a decimal. Never normalize the token.
+        if m[0][0].isnumeric() and unicodedata.normalize("NFKC", before[-1:]) in (".", "٫", "点", "點"):
+            continue
+        rest = compact[m.end():].lstrip(PAUSES + ".．")
         left, right = _boundary(before), _boundary(rest)
-        # Keep modifier checks local. A dash between unrelated clauses
-        # neither signs a value nor changes its unit.
         if (left[-1:].isnumeric() or _mark(left[-1:])
                 or left.endswith(("正", "正数", "负数", "負數", "零下", "分之", "半"))
-                or (prefix and before.endswith((".", "．", "点", "٫", "\ufffd")))
-                or (left[-2:-1].isnumeric() and left[-1] in "至到点")
+                or (left[-2:-1].isnumeric() and left[-1] in "至到点點")
                 or right[:1].isnumeric() or _mark(right[:1])
-                or right.startswith(("\ufffd", "半", "分之", "成", "个", "個", "倍", "分钟", "点钟"))
-                or (right[:1] in "至到点又" and (right[1:2].isnumeric() or right[1:2] == "半"))):
+                or right.startswith(("\ufffd", "半", "分之", "成", "个", "個", "倍"))
+                or (right.startswith(("至", "到", "点", "點", "又")) and
+                    (right[1:2].isnumeric() or right[1:].startswith(("半", "第", "周", "週"))))):
             continue
-        if prefix and left and not left.endswith(prefix):
+        preceding = before.rstrip(PAUSES + ".．")
+        if prefix and preceding and not preceding.endswith(prefix):
             continue
-        if suffix is None or not rest or (suffix and re.match(suffix, rest)):
+        if not rest or (suffix and re.match(suffix, rest)):
             return True
     return False
 

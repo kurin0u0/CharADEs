@@ -308,6 +308,11 @@ class Scoring(unittest.TestCase):
                     plain, marked = (self.s.score(case, ref.replace(token, n)) for n in (number, dot + number))
                     self.assertEqual(plain["errors"], marked["errors"])
                     self.assertTrue(plain["ok"])
+                    self.assert_bad_field(case, token, dot + "，" + number, 1)
+        for case, token in (("F3", "七"), ("F4", "十五")):
+            ref = self.s.TEXTS[case].replace("/", "")
+            with self.subTest(case=case, pause="…"):
+                self.assertTrue(self.s.score(case, ref.replace(token, "…" + token))["ok"])
         for case, token, end in (("F3", "第一杯", "第二杯"), ("F4", "周三", "周五")):
             for suffix in ("点五", "點五", "点半", "點半", "点钟", "點鐘", "分半", "分钟", "分鐘",
                            "秒", "刻鐘", "小时", "小時", "毫秒", "天半", "左右", "以前", "前后",
