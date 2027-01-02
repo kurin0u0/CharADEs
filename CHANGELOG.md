@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2027-01-01 · 中文长句复听配置筛查 · Astra
+
+- 新增[隔离筛查、失败回退与提前处理对照](docs/mandarin-asr/tail-results-astra.md)。三种候选均未通过，停止正式配对，保留原配置（#107，节点 mandarin-asr）
+
 ## 2027-01-01 · 中文长句复听与回退契约 · Astra
 
 - 约定[复听配置筛查和同源配对验收](docs/mandarin-asr/tail-latency-astra.md)，分别核对超时、丢句、错误送达、重述和资源占用。提前处理限离线对照，运行时不变（#101，节点 mandarin-asr）

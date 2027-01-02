@@ -31,3 +31,10 @@ class TailTests(unittest.TestCase):
     def test_keep_failed_turns_visible(self):
         with self.assertRaises(ValueError):
             replay({"turns":[]}, lambda _: None)
+
+
+def load_tests(loader, tests, pattern):
+    # The existing offline CI target also exercises the A16–A20 harness.
+    if pattern is None:
+        tests.addTests(loader.loadTestsFromNames(["test_tail_screen", "test_tail_overlap"]))
+    return tests

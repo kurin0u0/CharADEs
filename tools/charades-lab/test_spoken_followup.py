@@ -624,3 +624,45 @@ class Followup(unittest.TestCase):
         self.assertIsNone(self.room.approval)
         self.assertEqual(self.second.call_count, 1)
         self.model.assert_not_called()
+
+    def test_tail_delivery_across_boundaries_and_rejected_second(self):
+        for headers in (CHAT, NOTES):
+            for a, b, valid in [("备注最多二", "十个字符", True), ("标题最多十个", "字符", True),
+                                ("保留提示，不", "改后端", True), ("改搜索", "框", True),
+                                ("十个字", "十个字", True), ("", "标题", False),
+                                ("标题", "", False), ("请确", "认编码", False), ("一二", "三四", False)]:
+                with self.subTest(path=headers, parts=(a, b)):
+                    self.room.close(self.sid)
+                    self.lab.selected = [] if headers == CHAT else ["form.tsx"]
+                    self.sid = self.grant()
+                    self.model.reset_mock()
+                    first = a + b if valid else "把标题改成红色"
+                    self.decode.return_value = first
+                    self.second.side_effect = [a, b]
+                    heard, *_, done = self.turn(self.sid, audio=bytes(acoustic.MAX_AUDIO + 2), **headers)
+                    self.assertEqual(heard["heard"], first)
+                    self.assertIsNone(self.room.approval)
+                    self.assertIsNone(self.room.pending)
+                    self.assertIsNone(self.lab.task)
+                    if headers == CHAT:
+                        self.assertEqual(self.model.call_args.kwargs["text"], first)
+                    else:
+                        self.model.assert_not_called()
+                    if valid:
+                        self.assertTrue(done["asr_match"])
+                        self.assertEqual(done["asr_segments"], 2)
+                        if headers == CHAT:
+                            self.assertEqual(done["asr_check"], first)
+                    else:
+                        self.assertEqual(done, {"done": True, "tokens": None})
+
+    def test_failed_answer_neither_delivers_bare_value_nor_allows_replay(self):
+        for headers in (CHAT, NOTES):
+            self.fresh_reading(headers, TITLE, OTHER)
+            done = self.say(2, "十六", "", headers, answer=1)[-1]
+            self.assertEqual(done, {"done": True, "tokens": None, "asr_notice": "unavailable"})
+            self.assertIsNone(self.room.pending)
+            self.assertFalse(self.room.history)
+            self.assertIsNone(self.room.approval)
+            self.model.assert_not_called()
+            self.turn(self.sid, 3, status=409, **(headers | {ANSWER: "1"}))

@@ -21,7 +21,20 @@ def run(mode, first, second):
     lab = ProjectLab(SimpleNamespace(root="fixture", base="main", files=["form.tsx"], vite="."), realtime="local")
     if mode == "Notes":
         lab.action({"action":"select", "file":"form.tsx", "revision":lab.revision})
-    calls = []
+    calls, final, pieces = [], [], []
+    release = threading.Event()
+    def primary(pcm):
+        final.append(pcm)
+        return first.pop(0) if isinstance(first, list) else first
+    def secondary(pcm):
+        pieces.append(pcm)
+        value = second.pop(0) if isinstance(second, list) else second
+        if value is None:
+            emit("in-flight")
+            if not release.wait(5):
+                raise TimeoutError
+            return "链接"
+        return value
     def model(turn, **kwargs):
         calls.append(["Chat", kwargs["text"]])
         yield "收到" + kwargs["text"]
@@ -30,8 +43,8 @@ def run(mode, first, second):
         calls.append(["Notes", text])
         return None, "收到" + text, None
     model.clarify = clarify
-    with ProjectServer(lab, lambda pcm:first, model, captions=lambda:lambda pcm:"模拟字幕",
-                       relisten=lambda pcm:second) as server:
+    with ProjectServer(lab, primary, model, captions=lambda:lambda pcm:"模拟字幕",
+                       relisten=secondary) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
         try:
@@ -39,11 +52,18 @@ def run(mode, first, second):
             if not sys.stdin.readline():
                 return
             room = server.room
-            emit(dict(calls=calls, history=room.history, pending=bool(room.pending),
+            release.set()
+            if not room.relisten.slot.acquire(timeout=2):
+                raise RuntimeError("Undrained relisten")
+            room.relisten.slot.release()
+            emit(dict(calls=calls, lengths=list(map(len, pieces)), closed=room.sid is None,
+                      sizes=list(map(len,final)), covered=b"".join(final)==b"".join(pieces),
+                      history=room.history, pending=bool(room.pending),
                       approval=bool(room.approval), selected=lab.selected, revision=lab.revision,
                       clean=lab.phase=="IDLE" and lab.spec is None and lab.task is None))
             sys.stdin.readline()
         finally:
+            release.set()
             server.shutdown()
             thread.join()
             lab.close()
@@ -107,6 +127,80 @@ function verify(row, first, second, ui, server, requests) {
   if (row.expected !== "观察") assert.equal(row.actual, row.expected, "routing");
 }
 
+// Additional A19 fixtures have their own denominator. Never add them to D/U/S/O.
+async function tailCases(page, child, receive, reset) {
+  const first = "给页首加个帮助链结", prefix = "给页首加个帮助", second = prefix + "链接";
+  const push = frames => page.evaluate(n => {
+    window.input.onmessage({data:new Float32Array(320*n).fill(.18)});
+    window.input.onmessage({data:new Float32Array(320*125)});
+  }, frames);
+  const ready = () => page.locator('#rtPanel[data-status="ready"]').waitFor();
+  const see = (id,hasText) => page.locator("#"+id).filter({hasText}).waitFor();
+  for (const path of ["Chat","Notes"]) {
+    for (const scenario of ["complete","missing-tail","withdrawn","failed-answer"]) {
+      const answer = scenario === "failed-answer", closed = scenario === "withdrawn";
+      const words = answer ? ["标题最多十五个字符","十六"] : [first];
+      const parts = answer ? ["标题最多五十个字符",""] :
+        [prefix, closed ? null : scenario === "complete" ? "链接" : ""];
+      child.stdin.write(JSON.stringify([path,words,parts])+"\n");
+      const url = await receive();
+      assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+      const requests = reset(url);
+      await page.goto(url);
+      await page.locator("#rtAuto").check();
+      await page.locator("#rtPreferASR").check();
+      await page.locator("#rtMic:enabled").click();
+      await page.locator("#rtLevel").waitFor();
+      await page.locator("#rtRead").uncheck();
+      await push(answer ? 17 : 650);
+      const expected = scenario === "complete" ? second : first;
+      if (closed) {
+        assert.equal(await receive(),"in-flight");
+        const closing = page.waitForResponse(r => r.url() === url+"realtime/close");
+        await page.locator("#rtEnd").click();
+        assert.equal((await closing).status(),200);
+        await page.locator("#rtMic:enabled").waitFor();
+      } else if (answer) {
+        await see("rtReply","请只补充数字");
+        await ready();
+        await push(17);
+        await see("rtReply","没能完整复听这次补答");
+        await ready();
+      } else {
+        await see("rtReply","收到"+expected);
+        await ready();
+        await see("rtASRStatus",scenario === "complete" ? "已拼接 2 段" : "本句仅有原始转写");
+        assert.equal(await page.locator("#rtHeard").textContent(),first);
+      }
+      child.stdin.write("report\n");
+      const server = await receive();
+      assert.equal(server.closed,closed);
+      assert.equal(server.lengths.length,2);
+      assert(server.covered, "relisten segments must cover the actual final bytes");
+      if (answer) assert.deepEqual(server.lengths,server.sizes);
+      else {
+        assert.equal(server.sizes.length,1);
+        assert(server.sizes[0] > 12*32000 && server.lengths.every(n => n > 0 && n <= 12*32000));
+      }
+      assert.deepEqual(requests.turns,answer ? [path,path] : [path]);
+      assert.deepEqual(requests.errors,[]);
+      assert(!server.approval && !server.pending && server.clean);
+      const delivered = !closed && !answer;
+      assert.equal(server.revision,path === "Chat" ? 1 : delivered ? 4 : 2);
+      assert.deepEqual(server.selected,path === "Chat" ? [] : ["form.tsx"]);
+      assert.deepEqual(server.calls,delivered ? [[path,expected]] : []);
+      assert.deepEqual(server.history,delivered && path === "Chat" ? [[expected,"收到"+expected]] : []);
+      assert.deepEqual(requests.actions,delivered && path === "Notes" ?
+        [{action:"clarify",notes:[expected],revision:2}] : []);
+      if (!closed) await page.locator("#rtEnd").click();
+      await page.locator("#rtMic:enabled").waitFor();
+      await page.goto("about:blank");
+      child.stdin.write("close\n");
+      console.log(JSON.stringify({path,scenario,pass:true}));
+    }
+  }
+}
+
 async function check(page, child, receive) {
   page.setDefaultTimeout(6000);
   await require("./speech_fixture.cjs")(page);
@@ -129,6 +223,7 @@ async function check(page, child, receive) {
     if (req.url().startsWith(url)) {
       if (req.method() === "GET") return route.continue();
       if (["realtime/open","realtime/caption","realtime/close"].includes(path)) return route.continue();
+      if (process.argv.includes("--tail") && path === "realtime/cancel") return route.continue();
       if (path === "realtime/turn") {
         const h = req.headers();
         requests.turns.push(h["x-lab-asr-chat"] === "1" ? "Chat" :
@@ -146,6 +241,13 @@ async function check(page, child, receive) {
   });
   const pairs = await receive();
   assert.equal(pairs.length,40);
+  if (process.argv.includes("--tail")) {
+    return tailCases(page,child,receive,origin => {
+      url = origin;
+      requests = {turns:[],actions:[],errors:[]};
+      return requests;
+    });
+  }
   for (const path of ["Chat","Notes"]) {
     const counts = {D:0,U:0,S:0,O:0};
     for (const [id,direction,first,second,expected] of pairs) {
