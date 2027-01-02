@@ -161,6 +161,8 @@ class Scoring(unittest.TestCase):
     def test_wrong_weekday_blocks_an_otherwise_faster_configuration(self):
         original = self.s.TEXTS["F4"].replace("/", "")
         for a, b in [(original, original.replace("周三", "周3﹪")),
+                     (original.replace("下午", "上午").replace("十五", "十六"),
+                      original.replace("下午", "上午").replace("周三", "周三半")),
                      (original.replace("周三", "周三的").replace("十五", "十六"),
                       original.replace("周三", "周3.5")),
                      (original.replace("下午", "上午").replace("十五", "十六"),
@@ -194,6 +196,64 @@ class Scoring(unittest.TestCase):
                 for changed in ("周四", "周3.5", "周3﹪", "周3到5", "周三十", "周3点5"):
                     self.assertFalse(self.s.score("F4", original.replace("周三", changed))["checks"]["field0"])
 
+    def test_raw_field_boundaries_before_normalization(self):
+        for mark in "‐‑‒–—―〜〰﹏﹘～∓∼⧸÷⁓":
+            for case, original, changed, field in [
+                    ("F3", "七", mark + "7", 1),
+                    ("F4", "十五", mark + "15", 1),
+                    ("F4", "周三", "周3" + mark + "5", 0)]:
+                with self.subTest(case=case, changed=changed):
+                    self.assert_bad_field(case, original, changed, field)
+        for raw in ("周三半", "周3分之一", "周三成", "周三百分之五", "周三又二分之一"):
+            with self.subTest(raw=raw):
+                self.assert_bad_field("F4", "周三", raw, 0)
+        for raw in ("十五分钟半", "15分钟半", "百分之15分钟", "千分之十五分钟",
+                    "三分之15分钟", "零下15分钟", "正十五分钟", "半15分钟",
+                    "负，15分钟", "正。15分钟", "∓、15分钟", "百分之，15分钟"):
+            with self.subTest(raw=raw):
+                self.assert_bad_field("F4", "十五分钟", raw, 1)
+        self.assert_bad_field("F3", "第一杯", "第一杯半", 0)
+        self.assert_bad_field("F3", "七分满", "百分之七分满", 1)
+
+    def test_pauses_and_unrelated_words_leave_the_value_intact(self):
+        ref = self.s.TEXTS["F4"].replace("/", "")
+        for pause in ("，", "、", ", ", " ", "。", "；"):
+            with self.subTest(pause=pause):
+                text = ref.replace("十五", pause + "15").replace("周三", "周3" + pause)
+                self.assertTrue(self.s.score("F4", text)["ok"])
+        self.assertTrue(self.s.score("F4", ref.replace("周三", "周三又有事"))["checks"]["field0"])
+
+    def assert_bad_field(self, case, original, changed, field):
+        text = self.s.TEXTS[case].replace("/", "").replace(original, changed)
+        result = self.s.score(case, text)
+        checks = result["checks"]
+        self.assertFalse(result["ok"] or checks["quantity"] or checks[f"field{field}"])
+        self.assertTrue(checks[f"field{1-field}"])
+        if case == "F4":
+            self.assertFalse(checks[f"part{field}"])
+            self.assertTrue(checks[f"part{1-field}"])
+        else:
+            self.assertFalse(checks["part3"] or checks["tail"])
+
+    def test_route_same_means_exact_readings_even_when_norm_matches(self):
+        f1 = self.s.TEXTS["F1"]
+        f4 = self.s.TEXTS["F4"].replace("/", "").replace("十五", "15")
+        for case, a, b in [("F1", f1, f1.replace("，", "")), ("F1", f1, f1.replace("，", "， ")),
+                           ("F4", f4, f4.replace("15", "-15"))]:
+            self.assertEqual(self.s.norm(a), self.s.norm(b))
+            for first, second in ((a, a), (a, b), (b, a)):
+                with self.subTest(case=case, first=first, second=second):
+                    item = measured(self.s.row(case + "-T-190", first, second, "ok", 1000))
+                    self.s.verify_record(item)
+                    self.assertEqual(item["same_text"], first == second)
+                    for route in item["paths"].values():
+                        self.assertEqual(route["choice"], "same" if first == second else "conflict")
+                    self.assertEqual(item["first"]["ok"] == item["second"]["ok"],
+                                     case == "F1" or first == second)
+                    item["same_text"] = not item["same_text"]
+                    with self.assertRaises(ValueError):
+                        self.s.verify_record(item)
+
     def test_routing_failures_stop_the_entire_screen(self):
         text = self.s.TEXTS["F1"]
         for failure in ("control_or_action", "unexpected_call", "unexpected_text", "incomplete", "missing"):
@@ -204,7 +264,7 @@ class Scoring(unittest.TestCase):
                     with patch.object(self.s, "route", side_effect=outcomes), self.assertRaises(ValueError):
                         self.s.row("F1-T-190", text, text, "ok", 100)
 
-    def test_inconsistent_or_missing_evidence_stops_even_a_fast_winner(self):
+    def fast_candidate(self):
         runs = {}
         for r in (1, 2):
             for t in self.s.CONFIGS:
@@ -214,6 +274,27 @@ class Scoring(unittest.TestCase):
                     text = self.s.TEXTS[k[:2]].replace("/", "")
                     rows.append(measured(self.s.row(k, text, text, "ok", wait)))
                 runs[r,t] = dict(rows=rows if r == 1 else rows[::-1], cpu_s=1, rss_bytes=10)
+        return runs
+
+    def test_selection_rechecks_target_stratum_across_both_rounds(self):
+        runs = self.fast_candidate()
+        for n in (48000, 127999, 128000, 192000, 192001):
+            with self.subTest(samples=n):
+                for run in runs.values():
+                    for item in run["rows"]:
+                        size = n if item["id"] == "F4-E-245" else 48000
+                        lengths = [size] if size <= 192000 else [144000, size - 144000]
+                        item.update(final_samples=size, segment_samples=lengths)
+                        item["trace"].update(budget_ms=2000 * len(lengths),
+                                             spans=[[k, i, i + 1] for i, k in enumerate(lengths, 1)])
+                if n in (128000, 192000):
+                    self.assertEqual(self.s.choose(runs)["winner"], 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "target coverage"):
+                        self.s.choose(runs)
+
+    def test_inconsistent_or_missing_evidence_stops_even_a_fast_winner(self):
+        runs = self.fast_candidate()
         self.assertEqual(self.s.choose(runs)["winner"], 2)
         for change in (dict(release_ms=3000, late=True, occupancy_ms=2999.9),
                        dict(worker_exited=None), dict(failure="error", failure_ms=500),
