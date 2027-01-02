@@ -1,0 +1,284 @@
+"""A: real loopback, temporary Git, independent doubles for the prior publication and models."""
+
+import json
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from delta_cases import BLUE, GREEN, GIT_FAULTS, GIT_STAGES, LIFE, POSITIONS, cases
+from delta_fixture import JSX, card, published
+from preview_recall import PROMPT
+from provider import LabError
+from delta_client import Client
+from delta_http import experiment
+from delta_media import evidence
+
+
+class Clock:
+    now = 0
+
+    def __call__(self):
+        return self.now
+
+
+class Fake:
+    def __init__(self):
+        self.speech, self.hint = BLUE, "任务名称过长"
+        self.calls, self.seen = [], []
+
+    def decode(self, pcm):
+        self.calls.append(len(pcm))
+        return self.speech
+
+    def __call__(self, turn, **request):
+        self.seen.append(request)
+        yield self.hint
+
+
+@contextmanager
+def setup(**options):
+    fake, clock = Fake(), Clock()
+    with published(**options) as lab, experiment(lab, fake.decode, fake, clock=clock) as server:
+        yield Client(server), fake, clock
+
+
+class PreviewTests(unittest.TestCase):
+    def test_p_y_n_matrix(self):
+        for limit in (10, 20):
+            with setup(limit=limit) as (c, fake, _):
+                lab = c.server.lab
+                before = lab.diff
+                for case in cases():
+                    if case.limit != limit:
+                        continue
+                    with self.subTest(case=case.id):
+                        fake.speech = case.speech
+                        region, frame = evidence(case.scene)
+                        fake.hint = case.injected or {
+                            "length": "任务名称过长", "duplicate": "任务名称已存在",
+                            "similar": "任务名称已存档", "control": "确认运行",
+                        }.get(case.scene, "看不到")
+                        fake.calls.clear()
+                        fake.seen.clear()
+                        c.open()
+                        old = c.revision
+                        out = c.turn(region, frame)
+                        self.assertEqual(out["kind"], case.kind)
+                        self.assertEqual(len(fake.calls), 1)
+                        self.assertEqual(len(fake.seen), case.vision)
+                        if fake.seen:
+                            args = fake.seen[0].copy()
+                            self.assertTrue(args.pop("image"))
+                            self.assertEqual(args, dict(text=PROMPT, audio=b"", history=[],
+                                                       phase="PREVIEW_ALIGN", iteration=1))
+                        self.assertEqual(lab.spec, card(limit))
+                        self.assertEqual(lab.revision, old)
+                        if case.kind != "target":
+                            self.assertEqual(set(out), {"kind", "revision", "iteration"})
+                            self.assertEqual(c.post("target", target_ref="a"*48)[0], 409)
+                            continue
+                        self.assertEqual((out["heard"], out["target"], out["region"], out["color"]),
+                                         (case.speech, case.scene, "middle", case.outcome))
+                        self.assertNotIn("adopt_delta", c.state()["actions"])
+                        draft = c.target(out)
+                        expected = card(limit)
+                        label = "超长" if case.scene == "length" else "重名"
+                        color = "深蓝色" if case.outcome == "deep_blue" else "深绿色"
+                        for key in ("behavior", "acceptance"):
+                            expected[key] = expected[key].replace(label+"提示文字为红色", label+"提示文字为"+color)
+                        self.assertEqual(draft["spec"], expected)
+                        self.assertEqual(lab.spec, card(limit))
+                        self.assertIn("adopt_delta", c.state()["actions"])
+                        self.assertEqual(c.adopt(draft)["phase"], "AWAITING_APPROVAL")
+                        self.assertEqual((lab.revision, lab.spec, lab.applied), (old+1, expected, card(limit)))
+                        self.assertEqual((lab.diff, lab.iteration), (before, 1))
+                        self.assertEqual(lab.provider.calls, ["SPEC_DRAFTING", "EXECUTING"])
+                        lab.action(dict(action="resume", revision=lab.revision))
+                        self.assertEqual(lab.spec, card(limit))
+                        self.assertEqual(lab.diff, before)
+
+    def test_j4_n_z5_reject_without_vision(self):
+        with setup() as (c, fake, _):
+            for word in ("深绿色", "十五", "重名提示", BLUE.replace("别动", "也改"), BLUE+"，确认提交"):
+                c.open()
+                fake.speech = word
+                self.assertEqual(c.turn()["kind"], "ignored" if "确认" in word else "unsupported")
+            self.assertFalse(fake.seen)
+
+    def test_k_reidentify_only_after_new_grant_and_no_replay(self):
+        with setup() as (c, fake, _):
+            for why in ("button", "voice"):
+                for stage in ("target", "draft"):
+                    c.open()
+                    fake.speech = BLUE
+                    out = c.turn()
+                    if stage == "draft":
+                        draft = c.target(out)
+                    if why == "button":
+                        c.close()
+                    else:
+                        c.server.delta.invalidate()
+                    self.assertEqual(c.post("target", target_ref=out["target_ref"])[0], 409)
+                    if stage == "draft":
+                        self.assertEqual(c.publish(draft)[0], 409)
+                    c.open()
+                    fake.speech = "不对，深绿色"
+                    self.assertEqual(c.turn()["kind"], "unsupported")
+            c.open()
+            fake.speech = "不对，" + GREEN
+            self.assertEqual(c.post("target", target_ref="d"*48)[0], 409)
+            out = c.turn()
+            draft = c.target(out)
+            self.assertEqual(c.post("target", target_ref=out["target_ref"])[0], 409)
+            self.assertEqual(draft["color"], "deep_green")
+            with ThreadPoolExecutor(2) as pool:
+                codes = sorted(pool.map(lambda _: c.publish(draft)[0], range(2)))
+            self.assertEqual(codes, [200, 409])
+            self.assertEqual(c.state()["revision"], c.revision+1)
+            self.assertEqual(c.publish(draft)[0], 409)
+            self.assertEqual(c.state()["spec"], draft["spec"])
+
+    def test_strict_routes_and_media(self):
+        with setup() as (c, fake, _):
+            self.assertTrue(c.state()["preview_delta"])
+            body = dict(revision=c.server.lab.revision)
+            for extra in (dict(files=[]), dict(approve=True), dict(revision=True), dict(revision=2**53)):
+                self.assertEqual(c.request("prepare", body | extra)[0], 400)
+            for raw in (b'{"revision":1,"revision":1}', b'[]', b'\xff', b" "*513):
+                self.assertEqual(c.request("prepare", raw, mime="application/json")[0], 400)
+            for field in ("Host", "Origin", "X-Lab-Token", "Content-Type"):
+                self.assertEqual(c.request("prepare", body, {field: "wrong"})[0], 403)
+            c.open()
+            for key in ("X-Lab-Recall", "X-Lab-Notes", "Content-Encoding", "Transfer-Encoding"):
+                self.assertEqual(c.binary(extra={key: "1"})[0], 400)
+            for key, value in (("Width", "0"), ("Height", "481"), ("Region", "unknown"),
+                               ("Revision", "0"), ("Session", "abc")):
+                self.assertEqual(c.binary(extra={"X-Lab-"+key: value})[0], 400)
+            for count in (0, 1, 384001, 384002):
+                self.assertEqual(c.binary(pcm=bytes(count))[0], 400)
+            self.assertFalse(fake.calls)
+            for n in (191999, 192000):
+                self.assertEqual(c.binary(pcm=bytes(n*2))[0], 200)
+                c.close()
+                c.open()
+            self.assertEqual(fake.calls, [383998, 384000])
+            draft = c.target(c.turn())
+            for key in ("text", "spec", "proof", "notes", "diff"):
+                self.assertEqual(c.publish(draft, **{key: "forged"})[0], 400)
+            self.assertEqual(c.server.lab.phase, "PREVIEW_ALIGN")
+
+    def test_publication_and_replay(self):
+        with setup() as (c, fake, _):
+            c.prepare()
+            self.assertEqual(c.post("open", mount=c.mount)[0], 409)
+            self.assertEqual(c.post("live")[0], 409)
+            self.assertEqual(c.post("mounted", mount=c.mount)[0], 409)  # no controller receipt
+            for why in ("missing_module", "ambiguous", "failed", "wrong_mount", "second_load"):
+                c.prepare()
+                c.prove(why)
+                self.assertEqual(c.post("mounted", mount=c.mount)[0], 409)
+            c.open()
+            old = c.session
+            self.assertEqual(c.post("open", mount=c.mount)[0], 409)
+            self.assertEqual(c.post("mounted", mount=c.mount)[0], 409)
+            self.assertEqual(c.request("prepare", dict(revision=c.revision))[0], 409)
+            c.close()
+            c.open()
+            self.assertEqual(c.request("close", dict(session=old))[0], 200)
+            self.assertEqual(c.post("live")[0], 200)
+            self.assertEqual(c.post("live", session=old)[0], 409)
+            self.assertFalse(fake.calls)
+
+    def test_g1_deadlines(self):
+        with setup() as (c, _, clock):
+            for delay in (4.999, 5, 5.001):
+                c.prepare()
+                c.prove()
+                clock.now += delay
+                self.assertEqual(c.post("mounted", mount=c.mount)[0], 200 if delay < 5 else 409)
+                c.close()
+            for delay in (59.999, 60, 60.001):
+                c.prepare()
+                c.mounted()
+                clock.now += delay
+                self.assertEqual(c.post("open", mount=c.mount)[0], 200 if delay < 60 else 409)
+                c.close()
+            for delay in (2.999, 3, 3.001):
+                c.open()
+                clock.now += delay
+                self.assertEqual(c.post("live")[0], 200 if delay < 3 else 409)
+                c.close()
+            for at in (299.999, 300, 300.2):
+                clock.now = 0
+                c.prepare()
+                c.mounted()
+                clock.now = 20
+                c.activate()
+                for sec in range(21, 291):
+                    clock.now = sec
+                    c.server.delta.live(c.session, c.revision)
+                draft = c.target(c.turn())
+                for sec in range(291, 300):
+                    clock.now = sec
+                    c.server.delta.live(c.session, c.revision)
+                clock.now = at
+                self.assertEqual(c.publish(draft)[0], 200 if at < 300 else 409)
+                if at < 300:
+                    lab = c.server.lab
+                    lab.action(dict(action="resume", revision=lab.revision))
+                c.close()
+            for position in ("target", "draft"):
+                c.open()
+                out = c.turn()
+                if position == "draft":
+                    draft = c.target(out)
+                for _ in range(29):
+                    clock.now += 1
+                    c.server.delta.live(c.session, c.revision)
+                clock.now += 1
+                code = (c.post("target", target_ref=out["target_ref"]) if position == "target"
+                        else c.publish(draft))[0]
+                self.assertEqual(code, 409)
+
+    def test_g4_real_git_faults(self):
+        for point in GIT_STAGES:
+            for fault in GIT_FAULTS:
+                with self.subTest(point=point, fault=fault), setup() as (c, fake, _):
+                    lab = c.server.lab
+
+                    def corrupt(stage):
+                        if point != stage:
+                            return
+                        if fault == "drift":
+                            (lab.task.path / JSX).write_text("drift")
+                        elif fault == "mismatch":
+                            lab.task.preview += "!"
+                        else:
+                            def fail():
+                                lab.task.can_discard = False
+                                raise LabError("private marker")
+                            lab.task.current = fail
+
+                    c.server.delta.observe = corrupt
+                    if point == "prepare":
+                        code, payload = c.request("prepare", {"revision": lab.revision})
+                    elif point == "open":
+                        c.prepare()
+                        c.mounted()
+                        code, payload = c.post("open", mount=c.mount)
+                    else:
+                        c.open()
+                        out = c.turn()
+                        if point == "adopting":
+                            code, payload = c.publish(c.target(out))
+                        else:
+                            code, payload = c.post("target", target_ref=out["target_ref"])
+                    self.assertEqual(code, 409)
+                    self.assertNotIn("private marker", json.dumps(payload))
+                    self.assertTrue(lab.keep)
+                    self.assertFalse(lab.task.can_discard)
+                    self.assertEqual((lab.phase, lab._actions()), ("FAILED", []))
+                    self.assertEqual(c.request("prepare", {"revision": lab.revision})[0], 409)
+                    self.assertEqual(len(fake.calls), int(point not in ("prepare", "open")))

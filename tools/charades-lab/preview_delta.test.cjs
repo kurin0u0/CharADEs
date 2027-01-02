@@ -1,0 +1,355 @@
+"use strict";
+// A: synthetic clocks, samples and pixels only. No tracks or browser permissions.
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const {Lease, Frames, Speech, HostAudio, limit, elapsed, select, utterance} =
+  require("./preview_delta.cjs");
+
+function mounted(end = 0, delay = 0) {
+  const lease = new Lease(0, 0);
+  assert.match(lease.notice, /一句.*12 秒.*前卷.*句尾/);
+  lease.accept(lease.prepare, delay);
+  lease.accept(lease.send("mounted", delay), end);
+  return lease;
+}
+
+function open(start = 0, delay = 0) {
+  const lease = mounted(delay, delay);
+  lease.accept(lease.send("open", start), start);
+  return lease;
+}
+
+function live(lease, until) {
+  for (let at = lease.now + 1000; at <= until; at += 1000)
+    lease.accept(lease.send("live", at), at);
+}
+
+test("G1: prepare latency is charged to mounting, opening and total time", () => {
+  for (const delay of [0, 400]) {
+    const lease = mounted(4999, delay);
+    lease.accept(lease.send("open", 20000), 59999 - 39000);
+    live(lease, 299000);
+    lease.accept(lease.send("live", 299400), 299401);
+    lease.check(299999);
+    assert.throws(() => lease.check(300000), /expired/);
+    assert.throws(() => lease.send("turn", 300200));
+  }
+  for (const at of [5000, 5200]) assert.throws(() => mounted(at, 400));
+  open(59999, 400);
+  for (const at of [60000, 60200]) assert.throws(() => open(at, 400));
+  for (const skew of [NaN, Infinity, -1]) assert.throws(() => new Lease(0, skew));
+  assert.throws(() => new Lease(0, 2).check(4998));
+  assert.throws(() => open(1).check(0));
+  assert.throws(() => new Lease(0, 0).send("open", 0));
+  for (const kind of ["mounted", "open"]) assert.throws(() => open().send(kind, 1));
+});
+
+test("G1: only a verified live receipt can refresh from the send instant", () => {
+  const lease = mounted();
+  lease.accept(lease.send("open", 0), 2800);
+  assert.throws(() => lease.check(3000));
+  for (const at of [2900, 3000, 3001]) {
+    const l = open(), receipt = l.send("live", 1000);
+    if (at < 3000) {
+      l.accept(receipt, at);
+      l.check(3999);
+      assert.throws(() => l.check(4000));
+    } else assert.throws(() => l.accept(receipt, at));
+  }
+  assert.throws(() => mounted().send("live", 1000));
+  assert.throws(() => open().accept(open().send("live", 1), 2));
+});
+
+test("G1/Z5: independent turn and draft timeouts, both 30 s references start early", () => {
+  for (const kind of ["turn", "target"]) {
+    const duration = kind === "turn" ? 25000 : 5000;
+    for (const delta of [-100, 0, 1]) {
+      const lease = open();
+      if (kind === "target") lease.accept(lease.send("turn", 0), 0);
+      const ticket = lease.send(kind, 0), end = duration + delta;
+      live(lease, end - 1);
+      if (delta >= 0) {
+        assert.throws(() => lease.accept(ticket, end), new RegExp(kind));
+      } else {
+        lease.accept(ticket, end);
+        live(lease, 29999);
+        lease.check(29999);
+        assert.throws(() => lease.check(30000));
+      }
+    }
+  }
+  const lease = open();
+  lease.accept(lease.send("turn", 0), 1);
+  live(lease, 29000);
+  assert.throws(() => lease.accept(lease.send("target", 29999), 30000));
+});
+
+test("L: cancellation at each phase is final, including late in-flight successes", () => {
+  const reasons = ["close", "revoked", "blur", "hidden", "ended", "mute", "source",
+    "restriction", "offline", "suspended", "interrupt", "stop", "hmr", "remount",
+    "runtime", "rollback", "selection", "applied", "base", "diff", "task", "unknown"];
+  for (const phase of ["turn", "target", "adopt_delta"]) for (const why of reasons) {
+    const l = open();
+    if (phase !== "turn") l.accept(l.send("turn", 1), 2);
+    if (phase === "adopt_delta") l.accept(l.send("target", 3), 4);
+    const ticket = l.send(phase, 5);
+    l.cancel(why);
+    assert.throws(() => l.accept(ticket, 6));
+    assert.throws(() => l.send("live", 7));
+    assert.equal(l.unknown, phase === "adopt_delta");
+  }
+  const l = mounted();
+  l.cancel("revoked");
+  assert.throws(() => l.send("open", 1));
+});
+
+const windows = (n, volume = 0) => new Float32Array(n * 320).fill(volume);
+const voiced = n => windows(n, 0.1);
+const concat = (...parts) => Float32Array.from(parts.flatMap(p => Array.from(p)));
+
+// Synthetic case only. Anchor samples bound each rendered quantum independently
+// from message arrival. The processor never receives the host clock.
+function rig() {
+  const lease = open(), audio = new HostAudio(lease, "a", 10), proc = new Speech("a");
+  let cursor = 0;
+  function advance() {
+    const t = cursor / 16;
+    if (lease.now >= 1000 && lease.deadline - t <= 1500)
+      lease.accept(lease.send("live", t), t);
+    const grant = audio.observe("a", cursor, cursor, t, t);
+    proc.grant(grant);
+    return grant;
+  }
+  const initial = advance();
+  function push(samples, deliver = true) {
+    const meta = proc.push(cursor, samples);
+    cursor += samples.length;
+    advance();
+    if (deliver) audio.receive(meta, cursor / 16);
+    return meta;
+  }
+  function feed(samples, quantum = 128) {
+    for (let i = 0; i < samples.length; i += quantum) push(samples.subarray(i, i + quantum));
+  }
+  return {proc, audio, lease, push, feed, initial, now:() => cursor / 16};
+}
+
+test("G1: fixed sample ceiling, missing and stale grants, suspended host", () => {
+  for (const [remaining, samples] of [[50,640],[26,256],[10,0],[9,0]])
+    assert.equal(limit(16000, 3000-remaining, 3000, 10), 16000+samples);
+  for (const m of [0, NaN, Infinity]) assert.throws(() => limit(0, 0, 3000, m));
+  const packet = new Float32Array(128);
+  assert.throws(() => new Speech("a").push(0, packet));
+  for (const change of [{source:"b"}, {}, {seq:5}]) {
+    const {proc, initial} = rig();
+    assert.throws(() => proc.grant({...initial, ...change}));
+  }
+  const {proc, audio} = rig();
+  for (let i = 0; i < 5; i++) proc.push(i * 128, packet);
+  assert.throws(() => proc.push(640, packet));
+  assert.throws(() => proc.grant(audio.observe("a", 640, 640, 40, 40)));
+  const half = rig().proc;
+  half.push(0, new Float32Array(601));
+  assert.throws(() => half.push(601, packet));
+});
+
+test("G1/G2: invalid clocks, missing anchors, calibration and stale metadata fail closed", () => {
+  for (const args of [["b",128,128,8,8],["a",128,120,8,8],["a",128,128,8,7],
+                     ["a",128,128,-1,8],["a",128,128,8,Infinity]])
+    assert.throws(() => rig().audio.observe(...args));
+  const bare = rig();
+  assert.throws(() => bare.audio.map(1));
+  for (const lag of [11, 3000]) {
+    const {proc,audio} = rig(), m = proc.push(0, new Float32Array(128));
+    assert.throws(() => {
+      audio.observe("a", 128, 128, 8, 8 + lag);
+      audio.receive(m, 8 + lag);
+    });
+  }
+  const {audio} = rig();
+  audio.observe("a", 120, 127, 7, 8);
+  audio.observe("a", 127, 130, 8, 9);
+  audio.observe("a", 130, 134, 9, 10);
+  assert.deepEqual(audio.map(128), [7,10]);
+});
+
+test("G2: actual message interval, payload continuity, source and sample sequence", () => {
+  for (const gap of [249,249.1,250,251,258.5]) {
+    const {push, audio} = rig(), messages = [];
+    for (let i = 0; i < 31; i++) messages.push(push(new Float32Array(128), false));
+    if (gap < 250) messages.forEach(m => audio.receive(m, gap));
+    else assert.throws(() => audio.receive(messages[0], gap));
+  }
+  for (const change of [{source:"b"},{seq:1},{start:1},{length:0},{length:129}]) {
+    const {audio,push} = rig(), m = push(new Float32Array(128), false);
+    assert.throws(() => audio.receive({...m,...change}, 8));
+  }
+  for (const order of [[1],[0,2],[0,0],[0,1,0]]) {
+    const {audio,push} = rig();
+    const packets = Array.from({length:3}, () => push(new Float32Array(128), false));
+    assert.throws(() => order.forEach(i => audio.receive(packets[i], 24)));
+  }
+  for (const chunk of [new Float32Array(0), Float32Array.of(NaN)]) assert.throws(() => rig().push(chunk));
+  assert.throws(() => rig().proc.push(1, new Float32Array(128)));
+});
+
+test("G2: adaptive onset, exact pre-roll, variable quantum, false starts and no partial PCM", () => {
+  const {audio,push,proc} = rig();
+  for (let n = 0; n < 65; n++) push(windows(1));
+  for (let n = 1; n <= 7; n++) {
+    const meta = push(windows(1, .003));
+    assert.equal(Object.hasOwn(meta, "pcm"), false);
+    assert.equal(audio.candidate, n < 3 ? null : 68*320);
+    assert.equal(audio.confirmed, n >= 7);
+  }
+  assert.throws(() => proc.take());
+  for (const n of [1,2]) {
+    const result = utterance(concat(voiced(n), windows(75), voiced(8), windows(50)));
+    assert.equal(result.pcm.length, (60+8+8)*640);
+    assert.equal(result.candidate, (n+75+3)*320);
+  }
+  assert.throws(() => utterance(concat(voiced(3), windows(26), voiced(10), windows(50))), /false/);
+  const varied = rig();
+  varied.feed(concat(voiced(8), windows(50)), 131);
+  assert.equal(varied.audio.read(() => varied.proc.take(), varied.now()).length, 16*640);
+});
+
+test("G2: 49 vs 50 quiet windows, mixed endpoints, no second upload", () => {
+  for (const pause of [30,49,50,51]) {
+    const input = concat(voiced(10), windows(pause), voiced(10), windows(50));
+    if (pause >= 50) assert.throws(() => utterance(input), /interrupt/);
+    else {
+      const {pcm,t0} = utterance(input);
+      assert.equal(t0, (20+pause)*320);
+      assert.equal(pcm.length, 2*(t0+2560));
+      assert.equal(pcm.readInt16LE(0), 3276);
+      assert.equal(pcm.readInt16LE(10*640), 0);
+    }
+  }
+  const mixed = concat(voiced(11).subarray(160), windows(50), voiced(11).subarray(160), windows(50));
+  assert.equal(utterance(mixed).t0, 71*320);
+});
+
+test("Z1–Z4: countdown and 12 s final limit include pre-roll, pauses and tail", () => {
+  const {audio,feed,lease} = rig();
+  feed(concat(windows(3),voiced(7)));
+  assert.equal(audio.remaining, 11.6);
+  assert.ok(lease.remaining > 299);
+  feed(concat(windows(25),voiced(25)));
+  assert.equal(audio.remaining, 10.6);
+  feed(voiced(528));
+  assert.equal(audio.remaining, 0);
+  assert.equal(audio.ready, false);
+  for (const n of [531,532,533]) {
+    const input = concat(windows(60), voiced(n), windows(50));
+    if (n > 532) assert.throws(() => utterance(input), /12/);
+    else assert.equal(utterance(input).pcm.length, (60+n+8)*640);
+  }
+  assert.throws(() => utterance(concat(voiced(592),windows(10),voiced(1),windows(50))), /12/);
+  assert.throws(() => utterance(voiced(592)), /incomplete/);
+});
+
+function ready() {
+  const r = rig();
+  r.feed(concat(voiced(10),windows(50)));
+  assert.equal(r.audio.ready, true);
+  return r;
+}
+
+test("G1/G2: no buffer read on late notice or cancellation, duration is checked", () => {
+  for (const late of [false,true]) {
+    const {audio,lease,now} = ready();
+    let reads = 0;
+    if (!late) lease.cancel("stop");
+    assert.throws(() => audio.read(() => { reads++; }, late ? 3000 : now()));
+    assert.equal(reads, 0);
+  }
+  assert.throws(() => ready().audio.read(() => Buffer.alloc(2), 1200));
+  const r = ready();
+  r.audio.read(() => r.proc.take(), r.now());
+  assert.throws(() => r.audio.read(() => r.proc.take(), r.now()));
+  const gap = ready();
+  assert.throws(() => gap.audio.receive(gap.push(windows(1), false), 1450));
+});
+
+test("K1/K2: a click needs a fresh covered quiet window, no replay after an interruption", () => {
+  for (const n of [1,2,3,5,7]) {
+    const {audio,feed,now} = ready();
+    const request = audio.click(n*320 + 60*320 - 1, now());
+    if (n >= 3) assert.throws(() => feed(voiced(n)), /interrupt/);
+    else feed(voiced(n));
+    assert.equal(audio.allowed(request, now()), false);
+    if (n < 3) {
+      feed(windows(1));
+      assert.equal(audio.allowed(request, now()), false);
+      const fresh = audio.click(now()*16, now());
+      feed(windows(1));
+      assert.equal(audio.allowed(fresh, now()), true);
+      assert.equal(audio.allowed(fresh, now()), false);
+    }
+  }
+});
+
+function pixel(at, ink = at >= 625 && at < 1345) {
+  const width = 72, height = 54, data = new Uint8ClampedArray(width*height*4).fill(255);
+  if (ink) for (let x = 4; x < 39; x += 6)
+    for (let y = 21; y < 30; y++) data.set([220,30,30,255], 4*(y*width+x));
+  return {at,width,height,data};
+}
+
+test("G2: 125 ms floor, two slots including in-progress capture, overflow rejects", () => {
+  for (const [times,expected] of [[[10,110,210],[10,210]], [[0,50,100,150,200],[0,150]]]) {
+    const frames = new Frames(), seen = [];
+    for (const t of times) frames.sample(t,t,() => { seen.push(t); return pixel(t); });
+    assert.deepEqual(seen, expected);
+    assert.equal(frames.pending, 2);
+    assert.throws(() => frames.sample(350,350,() => { seen.push(350); return pixel(350); }));
+    assert.deepEqual(seen, expected);
+  }
+  const frames = new Frames();
+  for (const t of [0,125]) frames.sample(t,t,() => pixel(t));
+  frames.advance(249);
+  frames.sample(250,250,() => pixel(250));
+  assert.equal(frames.pending, 1);
+  assert.equal(frames.peak, 6);
+});
+
+function sequence(cutoff, delay, range = [cutoff,cutoff]) {
+  const frames = new Frames();
+  for (let t = 0; t <= cutoff+delay; t += 125) {
+    frames.advance(Math.min(t-delay,range[0]));
+    frames.sample(t,t,() => pixel(t));
+  }
+  return frames.take(range);
+}
+
+test("G2: freeze at third window, never use a future restoration or ambiguous boundary", () => {
+  for (const delay of [0,100]) {
+    for (const [cutoff,kind] of [[1320,"none"],[1420,"middle"],[1845,"middle"]])
+      assert.equal(sequence(cutoff,delay).kind, kind);
+  }
+  for (const range of [[1374,1376],[1374,1375],[1375,1376],[1375,1375]])
+    assert.equal(sequence(1375,100,range).kind, "none");
+  const frames = Array.from({length:16}, (_,i) => pixel(i*125));
+  assert.equal(select(frames,1845).frame, frames[5]);
+  assert.equal(select(frames,1875).kind, "middle"); // An identical white frame adds no evidence.
+  const gap = frames.filter(f => f.at !== 250 && f.at !== 375);
+  assert.equal(select(gap,1845).kind, "none");
+});
+
+test("G2: age, sample gap, and D5 latency use outward bounds", () => {
+  for (const [t,kind] of [[3625,"middle"],[3626,"none"]]) {
+    const frames = Array.from({length:29}, (_,i) => pixel(i*125));
+    assert.equal(select(frames,t).kind, kind);
+  }
+  const frames = new Frames();
+  for (const t of [0,125,250,375,500,625,750,875,1000,1125,1250,1375]) {
+    frames.advance(t);
+    frames.sample(t, t === 1375 ? 1376 : t, () => pixel(t));
+  }
+  assert.equal(frames.take([1375,1376]).kind, "none");
+  assert.deepEqual(elapsed([2000,2002],7001), [4999,5001]);
+  assert.deepEqual(elapsed([2000,2002],7000), [4998,5000]);
+  assert.deepEqual(elapsed([2000,2002],3501), [1499,1501]);
+  assert.throws(() => elapsed(null, 7000));
+});
