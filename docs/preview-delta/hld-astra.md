@@ -4,6 +4,12 @@
 
 已有的三条路径各有用途。[固定试用](../../tools/charades-lab/recall_trial.py)没有真实任务、已应用 Spec 和累计 Diff。[框选起草](../../tools/charades-lab/project.py)的 `_draft` 会走 [project_model.draft](../../tools/charades-lab/project_model.py) 的订阅路径。普通 `clarify` 只拿发言、旧卡和范围，[关麦后仍可完成已受理整理](../03-specs/api/spec-conversation-api-astra.md#页面与服务端的分工)。三者都不能直接承担本契约的项目核对与撤权保证。
 
+## 隔离进程
+
+[#111](isolated-results-astra.md) 只在 [published](../../tools/charades-lab/delta_fixture.py) 的临时 Git 项目和发布替身上创建 [experiment](../../tools/charades-lab/delta_http.py)。它单独绑定 loopback 端口，不提供网页、项目选择、通用 action 或任何启动开关。宿主时钟、声窗和选择器在独立的 [Node 模块](../../tools/charades-lab/preview_delta.cjs)中接收合成数据。测试客户端模拟手势和授权，不读取实际媒体。
+
+前版通过现有 ProjectLab 的原动作建立，旧卡和改动内容由仅限两次调用的替身生成，Vite 发布代次为受控回执。核对、采纳和恢复使用真实项目状态，未安装或执行临时项目依赖。真实页面、真实用户手势、与其他模式共用的准入锁和真实发布证明留给 C。隔离监听器没有第二种媒体模式，不能据此证明并行模式互斥。
+
 ## 单轮数据流
 
 1. **可信宿主**先取得本人对重载的同意，做[无媒体准备](lld-astra.md#单轮授权和清退)。由受信控制器证明提供的发布代次，宿主核验新 iframe 的窗口、加载代次、预览 origin、挂载地址和可见区域。用户核实页面并分别授权后，激活成功才采样。沿用 [dialogue_frame.js](../../tools/charades-lab/dialogue_frame.js) 的限制能力和 [recall.js](../../tools/charades-lab/recall.js) 的像素选择器。预览内容、网页消息、DOM 文本、颜色和客户端区域均不可信。禁止由业务事件、按钮名、URL 参数或已知提示时刻提供答案。

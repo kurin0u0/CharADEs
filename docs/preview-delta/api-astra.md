@@ -1,6 +1,6 @@
 # API 变更范围
 
-[#97](spec-astra.md) 只提出[预览反馈 HTTP 契约](../03-specs/api/preview-delta-api-astra.md)，本次没有代码、可用参数或新增授权。拟议 `--preview-delta` 默认关闭，要求现有本机 `--realtime local` 及 [联调模式](../03-specs/api/joint-edit-api-astra.md) 的 `--stack` 与 `--edit-api`。禁止通过 URL、页面文字或启用其他功能间接打开。只允许进入已有的、用户授权的交互预览。与普通实时会话、只读回看、手动框选、笔记及语音审批互斥。
+[#97](spec-astra.md) 只提出[预览反馈 HTTP 契约](../03-specs/api/preview-delta-api-astra.md)，[#111](isolated-results-astra.md) 的 [HTTP adapter](../../tools/charades-lab/delta_http.py) 只由测试进程挂载。现行服务不增加路由、字段、可用参数或授权。拟议 `--preview-delta` 默认关闭，要求现有本机 `--realtime local` 及 [联调模式](../03-specs/api/joint-edit-api-astra.md) 的 `--stack` 与 `--edit-api`。禁止通过 URL、页面文字或启用其他功能间接打开。只允许进入已有的、用户授权的交互预览。与普通实时会话、只读回看、手动框选、笔记及语音审批互斥。
 
 | 接口 | 分界 |
 | --- | --- |

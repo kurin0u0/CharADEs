@@ -1,6 +1,6 @@
 # 本机预览反馈 HTTP 契约
 
-[#97 设计稿](../../preview-delta/spec-astra.md) · [状态和时限](../../preview-delta/lld-astra.md) · [调用方](../../preview-delta/api-astra.md)。以下为拟新增接口，尚未提供。关闭时无新增字段或动作，入口不可用。
+[#97 设计稿](../../preview-delta/spec-astra.md) · [状态和时限](../../preview-delta/lld-astra.md) · [调用方](../../preview-delta/api-astra.md)。以下接口仅在 [#111 隔离验证](../../preview-delta/isolated-results-astra.md) 的测试监听器提供。日常服务未接入。关闭时无新增字段或动作，入口不可用。
 
 ## 传输和来源
 

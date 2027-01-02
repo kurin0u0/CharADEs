@@ -15,6 +15,10 @@
 
 - 新增：README，顶部是固定的开场白，下面是每日更新；[项目 spec v0.1](docs/01-requirements/project-spec-opus.md)；从 [Large-Lunch-Model](https://github.com/kurin0u0/Large-Lunch-Model) 搬来的[多 Agent 协作流程](docs/00-workflow/collaboration-process-opus.md)、[提交规范](CONTRIBUTING.md)、PR 和 Issue 模板；CI 的 `repo-hygiene` 检查（#1）
 
+## 2027-01-02 · 隔离验证短提示与待审卡变更 · Astra
+
+- 新增[临时项目和本机合成验证](docs/preview-delta/isolated-results-astra.md)，覆盖单轮授权、口述和单帧指认、Git 漂移冻结、目标核对和两处字段变更。原组任务命中 48/56，追加不受信页面 5/5。D6、D7 未通过，未接入日常路由、UI 或用户设备（#111，节点 preview-delta）
+
 ## 2027-01-02 · 预览指认与增量 Spec 契约 · Astra
 
 - 新增[本机预览反馈设计](docs/preview-delta/spec-astra.md)，约定独立同意、短提示指认、已应用 Spec 与累计 Diff 核对、最小字段变化、撤销及分层验收。补充[日常说法和反例](docs/preview-delta/tdd-astra.md#日常说法和拒绝对照)、单句 12 秒提示及[挂载、双端时限、样本准入、音画对齐和清退检查](docs/preview-delta/tdd-astra.md#交错与时序反例)。未开放新入口，旧回看仍只读（#97，节点 preview-delta）

@@ -22,7 +22,7 @@
 
 ## #73 · 从短提示指认到增量 Spec
 
-[Spec](preview-delta/spec-astra.md) · [AC](preview-delta/ac-astra.md) · [测试设计](preview-delta/tdd-astra.md) · [HLD](preview-delta/hld-astra.md) · [LLD](preview-delta/lld-astra.md) · [API 影响](preview-delta/api-astra.md) · [HTTP 契约](03-specs/api/preview-delta-api-astra.md) · [ADR 0031](adr/0031-preview-delta-astra.md) · [交付安排](05-delivery/preview-delta-astra.md)
+[Spec](preview-delta/spec-astra.md) · [AC](preview-delta/ac-astra.md) · [测试设计](preview-delta/tdd-astra.md) · [HLD](preview-delta/hld-astra.md) · [LLD](preview-delta/lld-astra.md) · [API 影响](preview-delta/api-astra.md) · [HTTP 契约](03-specs/api/preview-delta-api-astra.md) · [ADR 0031](adr/0031-preview-delta-astra.md) · [交付安排](05-delivery/preview-delta-astra.md) · [A 与 B 隔离记录](preview-delta/isolated-results-astra.md)
 
 ## #73 刚才那条提示
 
