@@ -21,7 +21,7 @@
 
 每张单一条短分支，先对照最新 main 核对接口和 ADR 编号。变更涉及接口、权限、算法和数据，同一最终 SHA 按 Owner 指定渠道由 Antigravity Gemini Neon XHigh 和 Claude Code 独立审阅。额度不足按既有规则交总控核实，禁止代签。改动后重新双审，核对 connector bot、04 独立验收、自动检查和 01 明确放行后作者合并。记录 merge 和主干检查。严禁用旧回执代替新版本。
 
-C 前还须用实测的样本位置上界接入点击保护，并在原有 handlers 上验证[双向混用拒绝](../03-specs/api/preview-delta-api-astra.md#传输和来源)。目前旧入口可能忽略新头，隔离端口上的拒绝不能证明共用安全。B 的新批次按[候选复验预登记](../preview-delta/isolated-results-astra.md#候选复验的预登记)另计，未过的项继续阻止联调。
+C 前还须用实测的样本位置上界接入点击保护，并在原有 handlers 上验证[双向混用拒绝](../03-specs/api/preview-delta-api-astra.md#传输和来源)。目前旧入口可能忽略新头，隔离端口上的拒绝不能证明共用安全。在服务端确认响应完整返回前，已收到的目标或草案也不可消费。宿主须自行检查到期和页面归属。遇 409 或回执不确定只读核对状态，不补发请求。B 的新批次按[候选复验预登记](../preview-delta/isolated-results-astra.md#候选复验的预登记)另计，未过的项继续阻止联调。
 
 ## 建议分两张实现单
 

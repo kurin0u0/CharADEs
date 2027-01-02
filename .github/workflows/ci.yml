@@ -125,6 +125,7 @@ jobs:
           unittest.main(module=None)
           ' -v test_delta_project test_delta_regressions test_delta_lifecycle test_preview_delta.PreviewTests \
             test_delta_context_http.ContextHttpTests.test_prepare_requires_a_directly_mounted_form \
+            test_delta_context_http.ContextHttpTests.test_prior_api_change_is_unsupported_not_frozen \
             test_delta_context_http.ContextHttpTests.test_prepare_direct_form_control \
             test_delta_probe.ProbeTests.test_no_scoring_credit_for_losing_constraints \
             test_delta_probe.ProbeTests.test_anonymous_diagnostics_never_credit_or_echo \

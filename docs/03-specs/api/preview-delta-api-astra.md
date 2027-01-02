@@ -10,6 +10,8 @@
 
 仅显式启用时，原 `GET /state` 可增加 `preview_delta: true` 表示支持。原 `actions` 仅在当前草案有效时增加 `adopt_delta`。不经该快照传输任何媒体、会话引用、识别过程或未采纳草案。刷新不能接管已有会话。宿主在每次显示和提交前核对项目状态及本页挂载。预览 iframe 不接收令牌或快照。
 
+隔离端的状态轮询要求唯一 Host 和令牌，如带 Origin 也须唯一且同源。轮询不续期。正常鉴权的轮询在各阶段发现发布失配时仍为 200，返回当前项目状态，去掉本轮动作并使旧会话失效。turn 与 target 返回的引用只在服务器确认[完整写出](../../preview-delta/lld-astra.md#竞争和提交点)后才可消费。提前使用、到期或错配均为 409，不交付候选或改卡。服务器不承诺召回已发送的字节。
+
 ## 单次调用
 
 | POST 路径 | 唯一允许的请求内容 | 成功回执与作用 |
@@ -23,7 +25,7 @@
 | `/preview-delta/close` | `session` | 返回 `closed: true`，释放本次授权。准备中也可取消。已关闭时幂等，不作用于新 session。可在其他请求执行中先行取消 |
 | `/action` | 仅新动作 `action: "adopt_delta"` 加 `revision, session, draft_ref` | 只允许同一已核对草案，成功一次即结束会话，返回原项目状态格式，进入下一 revision 的待审卡。不能携带 text、notes、Spec、diff、proof 或其他动作 |
 
-`turn` 只收 `application/octet-stream`。附唯一的 `X-Lab-Session`、`X-Lab-Revision`、`X-Lab-Delta-Region`、`X-Lab-Width`、`X-Lab-Height`。尺寸与 revision 为 ASCII 十进制整数。区域为 `top/middle/bottom` 时宽高各 1–480，`none/multiple` 时宽高均为 0。正文依次为 2–384000 偶数字节的单声道 16 kHz PCM16LE 和恰好宽 × 高 × 3 字节逐行 RGB，无其他数据。无图不得入视觉模型。上限包含前卷、句中停顿和句尾。[宿主倒计时](../../preview-delta/lld-astra.md#短句预算与退出)结束后不得截断上传，超限不发 turn。服务端按正文扣除 RGB 后判断音频长度，超过 384000 字节返回 400 和固定提示「整段录音超过 12 秒，本次未采用」。不进 ASR 或视觉模型。不接受旧 `X-Lab-Recall`、字幕、Notes、复听、补答、批准或其他模式头。反向混用同样拒绝。
+`turn` 只收 `application/octet-stream`。附唯一的 `X-Lab-Session`、`X-Lab-Revision`、`X-Lab-Delta-Region`、`X-Lab-Width`、`X-Lab-Height`。尺寸与 revision 为 ASCII 十进制整数。区域为 `top/middle/bottom` 时宽高各 1–480，`none/multiple` 时宽高均为 0。正文依次为 2–384000 偶数字节的单声道 16 kHz PCM16LE 和恰好宽 × 高 × 3 字节逐行 RGB，无其他数据。无图不得入视觉模型。上限包含前卷、句中停顿和句尾。[宿主倒计时](../../preview-delta/lld-astra.md#短句预算与退出)结束后不得截断上传，超限不发 turn。服务端按正文扣除 RGB 后判断音频长度，超过 384000 字节返回 400 和固定提示「整段录音超过 12 秒，本次未采用」。不进 ASR 或视觉模型。隔离端对超出至多 32000 字节的请求按块读完丢弃，给 loopback 发送端机会接收 400。更大的正文直接拒绝，不为保证送达而无限读取。超时、对端提前断开或仍在发送超大正文时，客户端可能仅观察到断连。不得截短重发。不接受旧 `X-Lab-Recall`、字幕、Notes、复听、补答、批准或其他模式头。反向混用同样拒绝。
 
 成功均为 200 JSON，正文一次给全，不消费半包。目标和草案响应带当前 `revision, iteration`，页内只交给发起请求时仍存活的同一 session。
 

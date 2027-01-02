@@ -183,7 +183,7 @@ class Lifetimes(unittest.TestCase):
             c.close()
 
     def test_rollback_and_expiry_cancel_an_active_model(self):
-        for event in ("rollback", "expiry", "close"):
+        for event in ("rollback", "expiry", "close", "state"):
             with self.subTest(event=event), setup() as (c, _, clock), ThreadPoolExecutor(1) as pool:
                 service = c.server.delta
                 entered, cancelled = threading.Event(), threading.Event()
@@ -201,6 +201,12 @@ class Lifetimes(unittest.TestCase):
                 self.assertTrue(entered.wait(3))
                 if event == "close":
                     c.close()
+                elif event == "state":
+                    runtime = c.server.lab.runtime
+                    runtime.generation += 1
+                    self.assertNotIn("adopt_delta", c.state()["actions"])
+                    runtime.generation -= 1
+                    self.assertEqual(c.post("live")[0], 409)
                 else:
                     clock.now = 0 if event == "rollback" else 4
                     self.assertEqual(c.post("live")[0], 409)
@@ -216,10 +222,11 @@ class Lifetimes(unittest.TestCase):
         from http.client import RemoteDisconnected
         from delta_http import DeltaHandler
 
-        for endpoint in ("/preview-delta/target", "/action"):
+        for endpoint in ("/preview-delta/turn", "/preview-delta/target", "/action"):
             with self.subTest(endpoint=endpoint), setup() as (c, fake, _):
                 c.open()
-                out = c.turn()
+                if endpoint != "/preview-delta/turn":
+                    out = c.turn()
                 if endpoint == "/action":
                     draft = c.target(out)
                 original, sent = DeltaHandler.reply, []
@@ -235,6 +242,8 @@ class Lifetimes(unittest.TestCase):
                     with self.assertRaises(RemoteDisconnected):
                         if endpoint == "/action":
                             c.adopt(draft)
+                        elif endpoint == "/preview-delta/turn":
+                            c.turn()
                         else:
                             c.target(out)
                     state = c.state()  # only recovery allowed
@@ -420,3 +429,108 @@ class Lifetimes(unittest.TestCase):
                     self.assertIsNone(c.server.delta.current)
                     self.assertEqual(c.post("live")[0], 409)
                     self.assertEqual(c.publish(shown)[0], 409)
+
+    def test_reply_deadlines_include_write_completion(self):
+        from delta_http import DeltaHandler
+        for op, limit in (("turn", 25), ("target", 5)):
+            for delta in (-.001, 0, .001):
+                with self.subTest(op=op, delta=delta), setup() as (c, _, clock):
+                    c.open()
+                    if op == "target":
+                        choice = c.turn()
+                    service = c.server.delta
+                    original, finish = DeltaHandler.reply, DeltaHandler.finish
+                    done = threading.Event()
+
+                    def delayed(handler, code, payload):
+                        if handler.path == "/preview-delta/" + op and code == 200:
+                            for tick in range(2, limit, 2):
+                                clock.now = tick
+                                service.live(c.session, c.revision)
+                            clock.now = limit + delta
+                        return original(handler, code, payload)
+
+                    def finished(handler):
+                        finish(handler)
+                        if handler.path == "/preview-delta/" + op:
+                            done.set()
+
+                    with patch.object(DeltaHandler, "reply", delayed), patch.object(DeltaHandler, "finish", finished):
+                        out = c.turn() if op == "turn" else c.target(choice)
+                        self.assertTrue(done.wait(3))
+                    result = c.post("target", target_ref=out["target_ref"]) if op == "turn" else c.publish(out)
+                    self.assertEqual(result[0], 200 if delta < 0 else 409)
+                    if delta >= 0:
+                        self.assertIsNone(service.current)
+                        self.assertEqual(c.server.lab.spec, card())
+
+    def test_no_consumption_before_delivery_or_stale_callback_on_next_session(self):
+        from delta_http import DeltaHandler
+        for op, limit in (("turn", 25), ("target", 5)):
+            for elapsed in (limit - .001, limit):
+                with self.subTest(op=op, elapsed=elapsed), setup() as (c, _, clock):
+                    c.open()
+                    choice = c.turn() if op == "target" else None
+                    lab, service = c.server.lab, c.server.delta
+                    held, release, finished = (threading.Event() for _ in range(3))
+                    original = DeltaHandler.reply
+
+                    def pause(handler, code, payload):
+                        original(handler, code, payload)
+                        if handler.path == "/preview-delta/" + op and code == 200 and not held.is_set():
+                            held.set()
+                            release.wait(15)
+
+                    finish = DeltaHandler.finish
+
+                    def complete(handler):
+                        finish(handler)
+                        if handler.path == "/preview-delta/" + op and release.is_set():
+                            finished.set()
+
+                    with patch.object(DeltaHandler, "reply", pause), patch.object(DeltaHandler, "finish", complete):
+                        try:
+                            out = c.turn() if op == "turn" else c.target(choice)
+                            self.assertTrue(held.wait(2))
+                            for tick in range(2, limit, 2):
+                                clock.now = tick
+                                self.assertEqual(c.post("live")[0], 200)
+                            clock.now = elapsed
+                            actions = c.state()["actions"]
+                            reply = c.publish(out) if choice else c.post("target", target_ref=out["target_ref"])
+                            self.assertEqual(reply[0], 409)
+                            self.assertNotIn("adopt_delta", actions)
+                            self.assertEqual((lab.revision, lab.spec), (c.revision, card()))
+                            c.close()
+                            c.open()
+                            new = c.target(c.turn())
+                            times = service.times.copy()
+                            clock.now = elapsed + .1
+                        finally:
+                            release.set()
+                        self.assertTrue(finished.wait(3))
+                    self.assertEqual(service.times, times)
+                    self.assertEqual(c.post("live")[0], 200)
+                    self.assertEqual(c.adopt(new)["spec"], new["spec"])
+
+    def test_early_request_cannot_wait_for_delivery_in_body(self):
+        from delta_http import DeltaHandler
+        for op in ("turn", "target"):
+            with self.subTest(op=op), setup() as (c, _, _), ThreadPoolExecutor(1) as pool:
+                c.open()
+                choice = c.turn() if op == "target" else None
+                service = c.server.delta
+                with blocked(DeltaHandler, "reply") as (sent, finish), blocked(service, "delivered") as (ready, leave):
+                    out = c.target(choice) if choice else c.turn()
+                    self.assertTrue(sent.wait(3))
+                    with blocked(DeltaHandler, "body") as (received, resume):
+                        job = (pool.submit(c.publish, out) if choice else
+                               pool.submit(c.post, "target", target_ref=out["target_ref"]))
+                        self.assertTrue(received.wait(3))
+                        finish.set()
+                        self.assertTrue(ready.wait(3))
+                        leave.set()
+                        resume.set()
+                        self.assertEqual(job.result(6)[0], 409)
+                self.assertEqual(c.server.lab.spec, card())
+                self.assertEqual(c.server.lab.revision, c.revision)

@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import threading
 from contextlib import contextmanager
 
@@ -42,12 +43,10 @@ class DeltaHandler(Handler):
 
     def do_GET(self):
         if (self.path != "/state" or self.headers.get_all("Host") != [self.server.host]
+                or self.headers.get_all("Origin") not in (None, [self.server.origin])
                 or not self.valid_token()):
             return self.reply(403, REJECT)
-        try:
-            self.reply(200, self.server.delta.state())
-        except Expired:
-            self.reply(409, REJECT)
+        self.reply(200, self.server.delta.state())
 
     def number(self, key):
         value = self.headers.get(key, "")
@@ -67,6 +66,15 @@ class DeltaHandler(Handler):
             raise ValueError
         size = self.number("Content-Length") - w*h*3
         if size > 384000:
+            # Let a bounded loopback sender finish writing before we close.
+            # Drop at most one extra second, in chunks, never decode or echo.
+            if size <= 384000 + 32000:
+                remaining = size + w*h*3
+                while remaining:
+                    chunk = self.rfile.read(min(16384, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
             raise ValueError(TOO_LONG)
         if size <= 0 or size % 2:
             raise ValueError
@@ -87,6 +95,8 @@ class DeltaHandler(Handler):
             if (len(set(names)) != len(names) or "content-encoding" in names or "transfer-encoding" in names
                     or modes != (TURN_HEADERS if op == "turn" else set())):
                 raise ValueError
+            if op in ("target", "adopt"):
+                ready = delta.ready_ref()
             if op == "turn":
                 data = self.media()
             else:
@@ -96,20 +106,27 @@ class DeltaHandler(Handler):
             message = TOO_LONG if str(error) == TOO_LONG else "无效的预览反馈请求。"
             return self.reply(400, {"error": message})
         try:
+            if op in ("target", "adopt"):
+                ref = data["target_ref" if op == "target" else "draft_ref"]
+                if ready is None or not secrets.compare_digest(ref, ready):
+                    raise Expired
             if op in ("turn", "target"):
                 data["received"] = received
+            if op == "target":
+                timings = data["timings"] = {}
             result = getattr(delta, op)(**data)
             if op in ("target", "turn"):
                 if delta.clock() >= received + (5 if op == "target" else 25):
                     delta.invalidate(data["session"])
                     raise Expired
                 if op == "target":
-                    delta.times["returning"] = delta.clock()
+                    timings["returning"] = delta.clock()
             self.reply(200, result)
             if op == "target":
-                delta.times["returned"] = delta.clock()
-                if delta.times["returned"] >= received + 5:
-                    delta.invalidate(data["session"])
+                timings["returned"] = delta.clock()
+                delta.delivered(data["session"], result["draft_ref"])
+            elif op == "turn" and "target_ref" in result:
+                delta.delivered(data["session"], result["target_ref"])
         except Expired:
             self.reply(409, REJECT)
         except DeltaConflict as exc:

@@ -42,6 +42,7 @@ class Grant:
     loaded: bool = False
     live_until: float = inf
     until: float = inf
+    deliver_by: float = inf
     receipt: Receipt | None = None
     draft: dict | None = None
     turn: Turn | None = None
@@ -50,7 +51,7 @@ class Grant:
         return dict(revision=self.context.revision, iteration=self.context.iteration)
 
     def deadline(self):
-        return min(self.started + 300, self.until, self.live_until)
+        return min(self.started + 300, self.until, self.live_until, self.deliver_by)
 
 
 class Session:
@@ -139,10 +140,15 @@ class Session:
             state = self.lab.state()
             state["preview_delta"] = True
             with self.gate:
-                self._fresh()
                 g = self.current
-                if g and g.stage == "draft":
+                if not g:
+                    return state
+                try:
                     self._bound(g)
+                except Expired:
+                    # Project state remains readable after losing a grant.
+                    return state
+                if g.stage == "draft" and g.deliver_by == inf:
                     state["actions"] = [*state["actions"], "adopt_delta"]
             return state
 
@@ -170,9 +176,11 @@ class Session:
         # Trusted publication double. The listener exposes no route to this method.
         with self.gate:
             g = self.current
-            if not g or mount != g.mount:
+            # Another load on our runtime invalidates this binding. Only an
+            # event unrelated by both publication and mount is safely stale.
+            if not g or (runtime is not g.context.runtime and mount != g.mount):
                 return
-            if (fault or g.loaded or g.stage != "prepared" or runtime is not g.context.runtime
+            if (mount != g.mount or fault or g.loaded or g.stage != "prepared" or runtime is not g.context.runtime
                     or runtime.generation != g.context.generation):
                 self._forget(g)
             else:
@@ -303,30 +311,54 @@ class Session:
             if out["kind"] == "target":
                 out["target_ref"] = secrets.token_hex(24)
                 g.receipt = Receipt(g.session, g.context, out["target_ref"], out["target"], out["color"])
+                g.deliver_by = g.until
                 g.until = self._check(g, "recognizing") + 30
                 g.stage = "target"
             else:
                 self._forget(g)
             return out
 
+    def delivered(self, session, ref):
+        """Only the writer of this exact response may release its reference."""
+        with self.lab.lock, self.gate:
+            g = self.current
+            if not g or g.session != session or not g.receipt or g.receipt.ref != ref:
+                return
+            try:
+                self._bound(g)
+            except Expired:
+                return  # Already sent. Never write another HTTP response.
+            g.deliver_by = inf
+
+    def ready_ref(self):
+        # Snapshot only the random value. Never pin a retired project or draft
+        # while a client is still sending the request body.
+        with self.gate:
+            g = self.current
+            if g and g.deliver_by == inf and g.receipt:
+                return g.receipt.ref
+            return None
+
     def _consume(self, session, revision, stage, ref):
         g = self._find(session, revision)
         self._check(g, stage)
         receipt = g.receipt
-        if (not receipt or receipt.session != session or receipt.context is not g.context
+        if (g.deliver_by != inf or not receipt or receipt.session != session
+                or receipt.context is not g.context
                 or not secrets.compare_digest(receipt.ref, ref)):
             raise Expired
         g.receipt = None
         return g, receipt
 
-    def target(self, session, revision, target_ref, received):
+    def target(self, session, revision, target_ref, received, timings):
         with self.gate:
             g, choice = self._consume(session, revision, "target", target_ref)
             g.stage, g.until = "proposing", received + 5
-            self.times = dict(received=received, queued=self._now())
+            timings.update(received=received, queued=self._now())
+            self.times = timings
             self._check(g)
         with self.lab.lock:
-            self.times["started"] = self.clock()
+            timings["started"] = self.clock()
             try:
                 self._verify(g, "proposing")
                 draft = delta_project.propose(choice.context, choice.target, choice.color)
@@ -334,6 +366,7 @@ class Session:
                 with self.gate:
                     self._bound(g)
                     ref = secrets.token_hex(24)
+                    g.deliver_by = g.until
                     g.until = self._check(g, "proposing") + 30
                     g.receipt = replace(choice, ref=ref, fields=tuple(draft.items()))
                     g.stage, g.draft = "draft", draft.copy()
