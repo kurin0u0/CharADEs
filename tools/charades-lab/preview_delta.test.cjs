@@ -467,3 +467,85 @@ test("G2: delaying candidate and last-voice notices does not move their source b
     }
   }
 });
+
+test("G2: delayed first receipt and independent next gap, 31 phases × 12 gaps", () => {
+  const gaps = [12,40,125,200,232,240,248,249,249.1,249.9,250,251];
+  const silence = new Float32Array(128);
+  const counts = {admitted:0, earlyStop:0, stopped:0, latePass:0};
+  for (let first = 8; first <= 248; first += 8) for (const gap of gaps) {
+    const r = rig(), pending = [];
+    function render(until) {
+      while (r.now() + 8 <= until) pending.push(r.push(silence,false));
+    }
+    render(first);
+    r.audio.receive(pending.shift(),first);
+    render(first + gap);
+    try {
+      for (const m of pending) r.audio.receive(m,first + gap);
+      assert.equal(r.audio.next,r.now()*16);
+      counts[gap < 250 ? "admitted" : "latePass"]++;
+    } catch (error) {
+      if (!r.lease.closed) throw error;
+      counts[gap < 250 ? "earlyStop" : "stopped"]++;
+    }
+  }
+  assert.deepEqual(counts,{admitted:310, earlyStop:0, stopped:62, latePass:0});
+});
+
+test("G2: a trickle cannot revive obsolete grants or grow timing metadata indefinitely", () => {
+  const r = rig(), pending = [], silence = new Float32Array(128);
+  for (const at of [248,496]) {
+    while (r.now() < at) pending.push(r.push(silence,false));
+    r.audio.receive(pending.shift(),at);
+  }
+  assert.throws(() => r.audio.receive(pending.shift(),516), /backlog/);
+  assert.equal(r.audio.anchors.length,0);
+
+  const repeated = rig();
+  assert.throws(() => {
+    for (let i = 0; i < 8002; i++) repeated.audio.observe("a",0,0,0,0);
+  }, /backlog/);
+  assert.equal(repeated.audio.anchors.length,0);
+});
+
+test("G2: unread metadata blocks PCM access and cannot authorize a click", () => {
+  const early = ready();
+  early.push(voiced(1),false);
+  let reads = 0;
+  assert.throws(() => early.audio.read(() => { reads++; return early.proc.take(); },early.now()));
+  assert.equal(reads,0);
+
+  const late = ready();
+  assert.throws(() => late.audio.read(() => {
+    const pcm = late.proc.take();
+    late.push(voiced(1),false);
+    return pcm;
+  },late.now()));
+
+  const r = ready(), ticket = r.audio.click(r.now()*16,r.now());
+  r.push(windows(1));
+  const pending = r.push(voiced(1),false);
+  assert.equal(r.audio.allowed(ticket,r.now()),false);
+  assert.equal(r.audio.click(r.now()*16-1,r.now()),null);
+  r.audio.receive(pending,r.now());
+  r.push(windows(1));
+  assert.equal(r.audio.allowed(ticket,r.now()),false);
+  const fresh = r.audio.click(r.now()*16,r.now());
+  r.push(windows(1));
+  assert.equal(r.audio.allowed(fresh,r.now()),true);
+});
+
+test("G2: a click spanning two windows needs quiet through its upper bound", () => {
+  for (const scenario of ["pending", "interrupted", "quiet"]) {
+    const {audio, proc, feed, now} = ready();
+    const nominal = now()*16, upper = nominal + 320;
+    proc.grant(audio.observe("a", nominal, upper, now(), now()));
+    assert.equal(audio.click(nominal, now()), null);
+    const ticket = audio.click(upper, now());
+    assert.ok(ticket);
+    feed(windows(1), 320);
+    if (scenario === "interrupted") feed(voiced(1));
+    if (scenario === "quiet") feed(windows(1));
+    assert.equal(audio.allowed(ticket, now()), scenario === "quiet");
+  }
+});

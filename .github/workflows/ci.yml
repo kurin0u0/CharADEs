@@ -127,4 +127,5 @@ jobs:
             test_delta_context_http.ContextHttpTests.test_prepare_requires_a_directly_mounted_form \
             test_delta_context_http.ContextHttpTests.test_prepare_direct_form_control \
             test_delta_probe.ProbeTests.test_no_scoring_credit_for_losing_constraints \
+            test_delta_probe.ProbeTests.test_anonymous_diagnostics_never_credit_or_echo \
             test_delta_probe.ProbeTests.test_y15_fixed_pause

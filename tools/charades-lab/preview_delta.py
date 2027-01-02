@@ -193,8 +193,15 @@ class Session:
         self.observe(stage)
         with self.gate:
             self._check(g)
+
+        def revoke():
+            # Invalidate under the short gate. The reaper owns cancellation
+            # callbacks, so neither lock must wait for model/socket cleanup.
+            with self.gate:
+                self._forget(g)
+
         try:
-            delta_project.snapshot(self.lab, g.context)
+            delta_project.snapshot(self.lab, g.context, revoke=revoke, final=stage == "adopting")
         except Exception:
             self.invalidate(g.session)
             raise
@@ -356,8 +363,8 @@ class Session:
                     yield
 
             try:
-                self._verify(g, "adopting")
-                delta_project.adopt(self.lab, shown.context, expected, shown.target, shown.color, admit)
+                delta_project.adopt(self.lab, shown.context, expected, shown.target, shown.color,
+                                    admit, verify=lambda: self._verify(g, "adopting"))
             finally:
                 with self.gate:
                     self._forget(g)

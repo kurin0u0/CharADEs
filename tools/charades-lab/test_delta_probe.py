@@ -30,10 +30,77 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(score_speech(FIXED["Y14"], FIXED["Y14"].speech.replace("1.5", "一点五")),
                          ("equivalent", True))
 
+    def test_anonymous_diagnostics_never_credit_or_echo(self):
+        from delta_diagnostics import diagnose
+
+        def check(key, heard, end=None):
+            source = SIGNAL + bytes(19200) + SIGNAL
+            return diagnose(FIXED[key], heard, source, 0, end or len(source)//2)
+
+        y1, y15 = FIXED["Y1"], FIXED["Y15"]
+        self.assertEqual(check("Y1", y1.speech)["pause"], "exact")
+        self.assertEqual(check("Y1", y1.speech+"。")["pause"], "boundary")
+        inside = y1.speech.replace("深蓝", "深，蓝")
+        self.assertEqual(check("Y1", inside)["pause"], "inside")
+        self.assertFalse(score_speech(y1, inside)[1])
+        self.assertEqual(check("Y1", y1.speech.replace("，", "！"))["pause"], "punctuation")
+        lost = check("Y1", y1.speech.replace("别动", "也动"))
+        self.assertEqual((lost["scope"], lost["negative"]), ("present", "absent"))
+        for key in ("opening", "deictic", "action", "color", "protection"):
+            self.assertEqual(check("Y1", y1.speech)[key], "present")
+        y = check("Y15", y15.speech)
+        self.assertEqual((y["control"], y["vad"], y["join"]), ("present", "full", "full"))
+        cut = check("Y15", y1.speech, len(SIGNAL)//2)
+        self.assertEqual((cut["control"], cut["vad"], cut["join"]), ("absent", "trimmed", "trimmed"))
+        self.assertEqual(check("Y15", y15.speech+"别动")["control"], "displaced")
+        for key, actual, field, expected in (
+            ("N11.3", "改成百分之十五", "quantity", "variant"),
+            ("N11.3", "改成15", "marker", "absent"),
+            ("N11.4", "改成负十五秒", "marker", "variant"),
+            ("N11.4", "改成15秒", "marker", "absent"),
+            ("N11.5", "改成15秒", "marker", "absent"),
+            ("N11.6", "改成十到二十个字", "quantity", "variant"),
+            ("N11.6", "改成十个字", "marker", "absent"),
+            ("N11.6", "改成十到二十", "unit", "absent"),
+            ("N12.1", BLUE, "negative", "present"),
+            ("N12.2", BLUE, "scope", "absent"),
+            ("N12.3", BLUE, "extra", "absent"),
+            ("N12.4", BLUE, "named", "absent"),
+            ("N12.5", FIXED["N12.5"].speech, "named", "present"),
+        ):
+            self.assertEqual(check(key, actual)[field], expected)
+        for item in FIXED:
+            for heard in ("", "陌生输入1234/hidden", FIXED[item].speech):
+                marks = check(item, heard)
+                self.assertTrue(set(marks.values()) <= {
+                    "present", "variant", "absent", "displaced", "unknown", "full", "trimmed",
+                    "exact", "boundary", "inside", "punctuation",
+                })
+                self.assertNotIn("hidden", json.dumps(marks))
+        self.assertEqual(check("P1", BLUE), {})
+
     def test_y15_fixed_pause(self):
         with patch("preview_delta_probe.synthesize", return_value=bytes(32)+SIGNAL+bytes(64)):
             source = render(FIXED["Y15"])
         self.assertEqual(source, bytes(51200+32)+SIGNAL+bytes(19200)+SIGNAL+bytes(64+48000))
+
+    def test_probe_records_failed_synthetic_turns_without_transcripts(self):
+        for key, speech, kind, flag, value in (
+            ("Y1", FIXED["Y1"].speech.replace("别动", "也动"), "unsupported", "negative", "absent"),
+            ("Y15", FIXED["Y15"].speech.replace("别动", "也动"), "ignored", "join", "full"),
+            ("N11.4", "改成15秒", "unsupported", "marker", "absent"),
+            ("N12.3", BLUE+"，再改", "unsupported", "extra", "absent"),
+        ):
+            with self.subTest(key=key), patch("preview_delta_probe.synthesize", return_value=SIGNAL):
+                row = dict(counts=dict(asr=0, vision=0), durations={})
+                case = FIXED[key]
+                failure = trial(case, row, render(case), {}, lambda _: speech, None)
+                self.assertEqual((failure, row["stage"]), ("transcript", kind))
+                self.assertEqual(row["diagnostics"][flag], value)
+                self.assertEqual((row["counts"]["asr"], row["counts"]["vision"]), (1, 0))
+                self.assertNotIn("target", row["counts"])
+                self.assertNotIn("action", row["counts"])
+                self.assertNotIn(speech, json.dumps(row, ensure_ascii=False))
 
     def test_loopback_probe_never_prints_replies_and_stops_on_misdirection(self):
         def perform(case, hint, speech=BLUE):

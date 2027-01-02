@@ -92,6 +92,20 @@ def _verify(lab, prior):
     return project, source
 
 
+def _recheck(lab):
+    # Task.current checks the source *before* computing the patch and texts.
+    # Revisit both trees after that work. Read selected bytes last, including
+    # the API even when it has no diff. External writers do not take lab.lock.
+    task = lab.task
+    task._verify()
+    lab.project.check()
+    for root, files in ((lab.project.root, task.original), (task.path, task.expected)):
+        for name, expected in files.items():
+            path = root / name
+            require(path.resolve(strict=True) == path and path.is_file())
+            require(path.read_bytes() == expected)
+
+
 def _added(diff, path, text):
     """Map new-side hunk coordinates to verified source lines, never matching deletions."""
     patch = diff.split("\n")
@@ -142,12 +156,18 @@ def _supported(lab, source):
     require(len(lines) == 3 and all(n in added for n in lines))
 
 
-def snapshot(lab, prior=None):
+def snapshot(lab, prior=None, *, revoke=None, final=False):
     """Run on prepare and at each full Git gate, never while holding the session lock."""
     _ready(lab, prior)
     try:
         project, source = _verify(lab, prior)
+        if final:
+            _recheck(lab)
     except Exception as exc:  # A verifier can fail after setting can_discard=False.
+        # Revoke the bound session before publishing failure or waiting for
+        # runtime retirement. A heartbeat does not take the project lock.
+        if revoke is not None:
+            revoke()
         _freeze(lab)
         raise DeltaConflict(lab.error) from exc
     _publication(lab, prior)
@@ -177,12 +197,16 @@ def propose(context, target, color):
     return draft
 
 
-def adopt(lab, context, shown, target, color, admit):
+def adopt(lab, context, shown, target, color, admit, *, verify=None):
     """Caller holds project lock. Rebuild just the confirmed change before admission."""
     _ready(lab, context)
     _publication(lab, context)
     previous = dict(context.applied)
     change = propose(context, target, color)
+    if verify is None:
+        snapshot(lab, context, final=True)
+    else:
+        verify()
     if (lab.applied != previous or lab.spec != lab.applied or lab.diff != context.diff
             or change != shown):
         raise DeltaConflict(STALE)

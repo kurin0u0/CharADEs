@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 from delta_cases import LIFE, POSITIONS
-from delta_fixture import JSX, card
+from delta_fixture import API, JSX, card
 from test_preview_delta import setup
 
 
@@ -349,3 +349,74 @@ class Lifetimes(unittest.TestCase):
                     c.open()
                     self.assertEqual(c.publish(shown)[0], 409)
                     self.assertEqual(c.post("live")[0], 200)
+
+    def test_revoke_before_freeze_waits_for_preview_retirement(self):
+        for stage in ("before_decode", "proposing", "returning", "adopting"):
+            with self.subTest(stage=stage), setup() as (c, _, clock), ThreadPoolExecutor(1) as pool:
+                lab, service = c.server.lab, c.server.delta
+                c.open()
+                if stage != "before_decode":
+                    out = c.turn()
+                    if stage == "adopting":
+                        shown = c.target(out)
+
+                def inject(point):
+                    if stage == point:
+                        (lab.task.path / JSX).write_text("drift")
+
+                service.observe = inject
+                grant = service.current
+                with blocked(lab.runtime, "close") as (closed, release):
+                    if stage == "before_decode":
+                        job = pool.submit(c.binary)
+                    elif stage == "adopting":
+                        job = pool.submit(c.publish, shown)
+                    else:
+                        job = pool.submit(c.post, "target", target_ref=out["target_ref"])
+                    self.assertTrue(closed.wait(5))
+                    self.assertTrue(lab.keep)
+                    self.assertEqual(lab.phase, "FAILED")
+                    self.assertFalse(lab.runtime.running)
+                    clock.now = 1
+                    self.assertEqual(c.post("live")[0], 409)
+                    self.assertEqual(grant.live_until, 3)
+                    self.assertIsNone(service.current)
+                    self.assertIsNone(grant.receipt)
+                    self.assertIsNone(grant.draft)
+                    self.assertTrue(grant.turn.cancelled.is_set())
+                    self.assertFalse(job.done())
+                    release.set()
+                    self.assertEqual(job.result(4)[0], 409)
+                self.assertEqual(lab.spec, card())
+                self.assertFalse(lab.task.can_discard)
+
+    def test_both_trees_rechecked_after_collecting_context(self):
+        import delta_project
+        for tree in ("source", "task"):
+            for point in ("_verify", "_diff", "_texts", "validate_spec"):
+                with self.subTest(tree=tree, point=point), setup() as (c, _, _):
+                    lab = c.server.lab
+                    c.open()
+                    shown = c.target(c.turn())
+                    owner = delta_project if point == "validate_spec" else lab.task
+                    path = (lab.project.root if tree == "source" else lab.task.path) / API
+                    original = getattr(owner, point)
+                    changed = False
+
+                    def once(*args):
+                        nonlocal changed
+                        value = original(*args)
+                        if not changed:
+                            changed = True
+                            path.write_text("drift")
+                        return value
+
+                    with patch.object(owner, point, once):
+                        status, _ = c.publish(shown)
+                    self.assertTrue(changed)
+                    self.assertEqual(status, 409)
+                    self.assertEqual((lab.phase, lab.keep, lab.task.can_discard), ("FAILED", True, False))
+                    self.assertEqual(lab.spec, card())
+                    self.assertIsNone(c.server.delta.current)
+                    self.assertEqual(c.post("live")[0], 409)
+                    self.assertEqual(c.publish(shown)[0], 409)

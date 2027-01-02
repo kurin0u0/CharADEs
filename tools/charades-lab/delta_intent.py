@@ -25,7 +25,7 @@ def parse_request(text):
     if (acoustic.excluded(text, limit=500) or acoustic.SENSITIVE.search(compact)
             or any(word in compact for word in CONTROL)):
         return "ignored"
-    if re.fullmatch(r"改成(?:十五还是五十个字|十五|15)。?", text):
+    if re.fullmatch(rf"改成{PAUSE}(?:十五还是五十个字|十五|15)。?", text):
         return "clarify_number"
     if acoustic.NUMBER.search(text):
         return "unsupported"

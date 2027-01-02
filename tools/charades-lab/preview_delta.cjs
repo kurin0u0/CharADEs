@@ -234,6 +234,10 @@ class Speech extends Boundaries {
   }
 }
 
+// The first delivered packet and the next batch can each wait just under
+// one message interval. Limit outstanding metadata separately from that gap.
+const gapMs = 250, backlogMs = 2 * gapMs, backlogSamples = 16 * backlogMs;
+
 // No foreign absolute clock enters this object. The injected observations
 // already include outward rounding, render-quantum and read precision bounds.
 class HostAudio extends Boundaries {
@@ -258,13 +262,23 @@ class HostAudio extends Boundaries {
         !finite(lo) || lo > hi || (prev && (prev.from > from || prev.to > to || prev.hi > lo)))
       l.fail("clock");
     const end = limit(from, hi, l.deadline, this.margin);
-    if (end <= from || hi - this.last >= 250) l.fail("stalled");
+    if (end <= from || hi - this.last >= gapMs) l.fail("stalled");
     const g = Object.freeze({source, from, to, lo, hi, end, deadline:l.deadline, seq:this.serial++});
     // The first grant declares the exact first sample of this synthetic source.
     this.next ??= from;
+    // Retire grants only after progress rules out their reuse. Keep the
+    // predecessor for the next end mapping, subject to the absolute age cap.
+    while (this.anchors.length) {
+      const [first,second] = this.anchors;
+      const retired = first.seq < this.usedGrant || first.end <= this.next;
+      if (hi - first.hi < backlogMs && !(retired && second?.to <= this.next)) break;
+      this.anchors.shift();
+    }
+    // One observation per sample plus the two bracketing points is enough
+    // even for 1-sample packets. Repeated readings cannot grow without bound.
+    if (to - this.next > backlogSamples || this.anchors.length >= backlogSamples + 2)
+      l.fail("backlog");
     this.anchors.push(g);
-    // Keep timing metadata for interrupted delivery, never retain pixels or PCM here.
-    while (this.anchors.length > 2 && this.anchors[1].hi < hi - 250) this.anchors.shift();
     return g;
   }
   map(end) {
@@ -278,11 +292,12 @@ class HostAudio extends Boundaries {
     l.check(now);
     const g = this.anchors.find(a => a.seq === m?.grant);
     if (!g || !finite(arrived) || arrived < g.hi || arrived > now || arrived < this.last ||
-        arrived - this.last >= 250 || now - arrived >= 250 || m.grant < this.usedGrant ||
+        arrived - this.last >= gapMs || now - arrived >= gapMs || m.grant < this.usedGrant ||
         m.source !== this.source || m.seq !== this.seq ||
         !position(m.start) || !position(m.length) || !m.length || m.end !== m.start + m.length ||
         m.start < g.from || m.end > g.end || m.start !== this.next ||
         !Array.isArray(m.windows)) l.fail("continuity");
+    if (now - g.hi >= backlogMs) l.fail("backlog");
     const [, latest] = this.map(m.end);
     if (latest >= g.deadline || latest > g.hi + (m.end - g.from)/16 + this.margin)
       l.fail("calibration");
@@ -306,21 +321,24 @@ class HostAudio extends Boundaries {
   }
   check(at) {
     this.lease.check(at);
-    if (at - this.last >= 250) this.lease.fail("stalled");
+    if (at - this.last >= gapMs) this.lease.fail("stalled");
   }
+  get caughtUp() { return this.next >= this.anchors.at(-1)?.to; }
   read(fetch, at) {
     this.check(at);
-    if (!this.ready || this.readOnce || this.loud) this.lease.fail("incomplete");
+    if (!this.ready || this.readOnce || this.loud || !this.caughtUp) this.lease.fail("incomplete");
     this.readOnce = true;
     const pcm = fetch();
     this.check(this.lease.now);
+    if (!this.caughtUp || this.loud) this.lease.fail("incomplete");
     if (!Buffer.isBuffer(pcm) || pcm.length !== 2*(this.t0 + tail - this.start))
       this.lease.fail("length");
     return pcm;
   }
+  // frame is the upper bound of the click position, never a nominal sample.
   click(frame, at) {
     this.check(at);
-    this.gesture = this.ready && !this.loud && position(frame) && frame >= this.covered
+    this.gesture = this.ready && !this.loud && position(frame) && frame >= this.anchors.at(-1)?.to
       ? {frame, interruptions:this.interrupts} : null;
     return this.gesture;
   }
@@ -328,7 +346,8 @@ class HostAudio extends Boundaries {
     if (this.lease.closed || !ticket || ticket !== this.gesture) return false;
     this.check(at);
     this.gesture = null;
-    return ticket.interruptions === this.interrupts && !this.loud && this.covered > ticket.frame;
+    return this.caughtUp && ticket.interruptions === this.interrupts &&
+      !this.loud && this.covered > ticket.frame;
   }
 }
 

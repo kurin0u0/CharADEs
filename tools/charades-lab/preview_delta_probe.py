@@ -10,6 +10,7 @@ from subprocess import SubprocessError
 
 from delta_cases import cases
 from delta_client import Client
+from delta_diagnostics import diagnose
 from delta_extra import additional
 from delta_fixture import card, published
 from delta_http import experiment
@@ -223,6 +224,11 @@ def trial(case, row, samples, paired, decode, model):
         with heartbeat(c) as stale:
             row["stage"] = "turn"
             status, out = c.binary(info["kind"], frame, pcm)
+            # Read-only observations after routing. Never emit text or media.
+            if not obs.violation and row["counts"]["asr"] == 1:
+                flags = diagnose(case, obs.heard, samples, start, end)
+                if flags:
+                    row["diagnostics"] = flags
             if obs.heard:
                 row["lexical"], _ = score_speech(case, obs.heard)
             if row["counts"]["vision"]:

@@ -1,5 +1,6 @@
 """A: real loopback, temporary Git, independent doubles for the prior publication and models."""
 
+import http.client
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -99,6 +100,25 @@ class MacFrames(unittest.TestCase):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_n11_pauses_only_between_complete_components(self):
+        with setup() as (c, fake, _):
+            for word, expected in (
+                ("改成，十五", "clarify_number"), ("改成 15。", "clarify_number"),
+                ("改成, 十五还是五十个字", "clarify_number"),
+                ("改成十，五", "unsupported"), ("改成1，5", "unsupported"),
+                ("改成，15%", "unsupported"), ("改成，-15秒", "unsupported"),
+                ("改成，1.5秒", "unsupported"), ("改成，10到20个字", "unsupported"),
+                ("改成，十五，确认编码", "ignored"), ("改成，十五，先停下", "ignored"),
+            ):
+                with self.subTest(word=word):
+                    fake.speech = word
+                    c.open()
+                    out = c.turn()
+                    self.assertEqual(out, dict(kind=expected, revision=c.revision, iteration=1))
+                    self.assertIsNone(c.server.delta.current)
+                    self.assertEqual(c.server.lab.spec, card())
+                    self.assertFalse(fake.seen)
+
     def test_j4_n_z5_reject_without_vision(self):
         with setup() as (c, fake, _):
             for word in ("深绿色", "十五", "重名提示", BLUE.replace("别动", "也改"), BLUE+"，确认提交"):
@@ -139,6 +159,31 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(c.state()["revision"], c.revision+1)
             self.assertEqual(c.publish(draft)[0], 409)
             self.assertEqual(c.state()["spec"], draft["spec"])
+
+    def test_mixed_headers_rejected_in_both_directions_on_isolated_listener(self):
+        # Only the isolated listener is under test, not the old daily handlers.
+        with setup() as (c, fake, _):
+            c.open()
+            for key in ("Recall", "Notes", "Prefer-ASR", "ASR-Chat", "ASR-Check",
+                        "ASR-Answer", "Voice", "Partial", "Turn", "Chunk"):
+                header = {"X-Lab-" + key: "middle" if key == "Recall" else "1"}
+                self.assertEqual(c.binary(extra=header)[0], 400)
+            server = c.server
+            headers = {"Host": server.host, "Origin": server.origin, "X-Lab-Token": server.token,
+                       "Content-Type": "application/octet-stream", "X-Lab-Revision": str(c.revision),
+                       "X-Lab-Delta-Region": "none"}
+            for path in ("/speech", "/utterance", "/realtime/turn", "/realtime/caption"):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    conn.request("POST", path, bytes(640), headers)
+                    self.assertEqual(conn.getresponse().status, 403)
+                finally:
+                    conn.close()
+            self.assertFalse(fake.calls or fake.seen)
+            self.assertEqual(server.lab.spec, card())
+            self.assertEqual(server.lab.revision, c.revision)
+            self.assertEqual(c.turn()["kind"], "target")  # Same session works on its own route.
+            self.assertEqual((fake.calls, len(fake.seen)), ([640], 1))
 
     def test_strict_routes_and_media(self):
         with setup() as (c, fake, _):

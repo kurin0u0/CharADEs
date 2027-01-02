@@ -6,6 +6,8 @@
 
 沿用[项目协议](project-voice-api-astra.md)的随机 loopback 端口、唯一 Host、同源 Origin、`X-Lab-Token`、精确类型和无缓存。仅 POST，禁止重定向、压缩、分块、额外参数、重复头或 JSON 键。单一十进制 Content-Length 与实际正文一致。控制请求为 UTF-8 `application/json`，至多 512 字节，顶层对象只接收下表字段。拒绝隐式转换。正整数至多为 JS 安全整数，布尔值不能充当整数。session、target_ref、draft_ref 各用独立的 24 个随机字节，编码为 48 位小写十六进制。禁止用作 URL 参数、审批 proof 或跨会话引用。
 
+**#111 的实测边界。** 隔离监听器的 `turn` 拒收旧模式头，旧 `/speech`、`/utterance`、`/realtime/turn`、`/realtime/caption` 路径在此端口根本不提供，带区域头时一律拒绝。原日常服务是另一监听器，[独立观察](https://github.com/kurin0u0/CharADEs/pull/112#issuecomment-8300995248)发现旧普通语音 handler 仍可能忽略 `X-Lab-Delta-Region` 后解码。本单不修改它。C 共用端口之前必须在真实旧路由上分别验证合法原请求照常工作、仅加入新模式头即 4xx 且零解码、零视觉与零动作，再反向验证新入口拒收旧模式头。未满足不得共用。
+
 仅显式启用时，原 `GET /state` 可增加 `preview_delta: true` 表示支持。原 `actions` 仅在当前草案有效时增加 `adopt_delta`。不经该快照传输任何媒体、会话引用、识别过程或未采纳草案。刷新不能接管已有会话。宿主在每次显示和提交前核对项目状态及本页挂载。预览 iframe 不接收令牌或快照。
 
 ## 单次调用
